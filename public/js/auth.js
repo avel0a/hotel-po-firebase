@@ -4,12 +4,12 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.8.0';
-import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.8.0';
+import state, { mergePaginatedCache } from './state.js?v=3.9.0';
+import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.9.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, setDoc, serverTimestamp, limit
-} from './firebase.js?v=3.8.0';
+} from './firebase.js?v=3.9.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -20,7 +20,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.8.0';
+} from './ui.js?v=3.9.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -276,8 +276,8 @@ function attachFirestoreListeners() {
     }, error => console.error("Error listening to inventory:", error));
     state.unsubscribers.push(invUnsub);
 
-    // Budgets (restricted to budget managers)
-    if (hasPermission(state.userRole, 'manage_budgets')) {
+    // Budgets (restricted to view_budgets or manage_budgets)
+    if (hasPermission(state.userRole, 'view_budgets') || hasPermission(state.userRole, 'manage_budgets')) {
         const budgetsUnsub = onSnapshot(query(collection(state.db, 'budgets')), (snapshot) => {
             state.budgetsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
             renderBudgets(state.budgetsCache, state.allRequestsCache);
@@ -300,7 +300,7 @@ function attachFirestoreListeners() {
 
     // Stock Movements Audit Trail (restricted to Storekeeper, full-request Reports, GM, Finance Manager, Admin)
     // Bounded to latest 500 movements live tail + cursor Load More pagination
-    if (hasPermission(state.userRole, 'manage_inventory') || (canViewAllRequests && hasPermission(state.userRole, 'view_reports')) || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
+    if (hasPermission(state.userRole, 'view_audit_logs') || hasPermission(state.userRole, 'manage_inventory') || (canViewAllRequests && hasPermission(state.userRole, 'view_reports')) || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
         const movementsQuery = query(
             collection(state.db, 'stock_movements'),
             orderBy("timestamp", "desc"),
@@ -346,6 +346,9 @@ function attachFirestoreListeners() {
         state.rolePermissions = snapshot.exists() ? snapshot.data() : {};
         updateUIVisibility();
         renderPermissionsMatrix();
+        renderInventory(state.inventoryItemsCache, document.getElementById('inventory-search')?.value || '');
+        renderStoreOperations();
+        updateSidebarBadges();
     }, error => console.error("Error listening to role permissions:", error));
     state.unsubscribers.push(permUnsub);
 
@@ -361,8 +364,8 @@ function attachFirestoreListeners() {
     }, error => console.error("Error listening to general settings:", error));
     state.unsubscribers.push(generalUnsub);
 
-    // Admin-only Backup Config & History Listener
-    if (normRole === 'System Administrator') {
+    // Backup Config & History Listener (Admin or manage_backups permission)
+    if (hasPermission(state.userRole, 'manage_backups')) {
         const backupsUnsub = onSnapshot(collection(state.db, 'backups'), (snapshot) => {
             let cfg = null;
             const logs = [];

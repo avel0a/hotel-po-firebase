@@ -1,8 +1,8 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.8.0`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.9.0`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.8.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.9.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
 
 ---
 
@@ -60,7 +60,7 @@ The system enforces separation of duties and financial audit controls across two
 | Manage Budgets & View Executive Reports | — | Reports | Reports | Reports | Yes | Yes |
 | Manage Users, Branding & Encrypted Backups | — | — | — | — | Settings | Yes |
 
-*(Configurable per hotel via Settings -> Role Permissions Matrix, persisted in `settings/permissions` with fail-safe Admin protection and `firestore.rules` enforcement.)*
+*(22 permissions grouped into 6 categories — Requests, Approvals, Purchasing, Store/Warehouse, Finance/Reports, System/Security — and 5 privilege tiers: Basic, Operational, Supervisory, Executive, Critical, persisted in `settings/permissions` and enforced via `hasGranularPerm` in `firestore.rules`.)*
 
 ---
 
@@ -75,7 +75,7 @@ The system enforces separation of duties and financial audit controls across two
 ### 4.2 `inventory`, `stock_movements`, `vendors`, `budgets`, `departments`, `settings`, `notifications`
 * **`inventory`:** `name`, `category`, `unit`, `packageSize`, `stock`, `min`, `price`, `reorderPoint`.
 * **`stock_movements` (Immutable):** `itemId`, `itemName`, `category`, `type` (`'IN'` | `'OUT'`), `quantity`, `previousStock`, `newStock`, `unitPrice`, `department`, `recipient`, `supplier`, `deliveryNote`, `reason`, `issuedBy`, `issuedByEmail`, `timestamp`.
-* **`vendors`:** `name`, `tinNumber`, `contactPerson`, `phone`, `email`, `category`, `paymentTerms` (`Cash on Delivery`, `Net 7`, `Net 15`, `Net 30`, `Net 60`, `Advance Payment`), `orderCount`, `status`.
+* **`vendors`:** `name`, `tinNumber`, `contactPerson`, `phone`, `email`, `paymentTerms` (`Cash on Delivery`, `Advance Payment`, `50% Advance / 50% on Delivery`, `Pay Within 7 Days`, `Pay Within 15 Days`, `Pay Within 30 Days`, `Monthly Credit (End of Month)`, `Bank Transfer on Invoice`, `Petty Cash Reimbursement`), `orderCount`, `status`.
 * **`budgets`:** `department`, `month` (`YYYY-MM`), `year`, `month_num`, `amount`.
 * **`settings`:** `settings/hotel` (branding, currency, tax label, amendment tolerance, budget inclusion flags), `settings/permissions` (role matrix), `settings/backup` (Admin-only last backup & optional Cloudinary settings).
 * **`notifications`:** `recipientRole`, `recipientRoles[]`, `recipientUserId`, `title`, `message`, `type`, `requestId`, `requestType`, `department`, `readBy[]`, `createdAt`.
@@ -98,4 +98,4 @@ firebase deploy --only "hosting,firestore:rules"
 
 ---
 
-*Technical Documentation updated for v3.8.0 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.9.0 — Hotel PO System (`purchase-70a3f`).*

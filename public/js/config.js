@@ -61,8 +61,33 @@ export function formatUnitLabel(unit) {
     return UNIT_LABELS[unit] || unit || 'Each';
 }
 
-/** Standard supplier payment terms */
-export const PAYMENT_TERMS = ['Cash on Delivery', 'Net 7', 'Net 15', 'Net 30', 'Net 60', 'Advance Payment'];
+export const DEFAULT_PAYMENT_TERM = 'Cash on Delivery';
+
+const LEGACY_PAYMENT_TERM_ALIASES = {
+    'Net 7': 'Pay Within 7 Days',
+    'Net 15': 'Pay Within 15 Days',
+    'Net 30': 'Pay Within 30 Days',
+    'Net 60': 'Monthly Credit (End of Month)'
+};
+
+/** Plain-language hotel supplier payment options */
+export const PAYMENT_TERMS = [
+    'Cash on Delivery',
+    'Advance Payment',
+    '50% Advance / 50% on Delivery',
+    'Pay Within 7 Days',
+    'Pay Within 15 Days',
+    'Pay Within 30 Days',
+    'Monthly Credit (End of Month)',
+    'Bank Transfer on Invoice',
+    'Petty Cash Reimbursement'
+];
+
+export function normalizePaymentTerm(term) {
+    const clean = String(term || '').trim();
+    if (!clean) return DEFAULT_PAYMENT_TERM;
+    return LEGACY_PAYMENT_TERM_ALIASES[clean] || clean;
+}
 
 /**
  * Default package conversion factors if not explicitly specified on the item.
@@ -140,43 +165,104 @@ export function getUnitConversionFactor(selectedUnit, baseUnit = 'Each', package
 /** Request priority levels */
 export const PRIORITIES = ['Normal', 'High', 'Urgent'];
 
-/** Configurable granular permissions across the application */
-export const AVAILABLE_PERMISSIONS = [
-    { id: 'create_request', label: 'Create Purchase Requests & Requisitions', desc: 'Can submit new itemized purchase requests or store requisitions' },
-    { id: 'view_all_requests', label: 'View All Requests', desc: 'Can view requests across all hotel departments' },
-    { id: 'approve_requisitions', label: 'Approve Store Requisitions', desc: 'Can review, approve, or reject internal Store Requisitions' },
-    { id: 'approve_requests', label: 'Approve Purchase Orders', desc: 'Can approve, reject, or authorize price amendments on external vendor Purchase Orders' },
-    { id: 'manage_inventory', label: 'Manage Inventory & Fill Store', desc: 'Can receive vendor shipments, fill store stock, issue goods to staff, and edit SKUs' },
-    { id: 'manage_budgets', label: 'Manage Department Budgets', desc: 'Can set and view monthly department spending limits' },
-    { id: 'view_reports', label: 'View Reports & Exports', desc: 'Can view report summaries and export PDF/CSV files' },
-    { id: 'manage_vendors', label: 'Manage Vendors & Suppliers', desc: 'Can add, edit, or remove approved hotel suppliers' },
-    { id: 'manage_users', label: 'Manage Users & Accounts', desc: 'Can create, edit, suspend, and reset staff accounts' },
-    { id: 'manage_settings', label: 'Manage Hotel Settings', desc: 'Can add departments and customize role permissions' }
+/** Classified permission categories displayed in Settings -> Role & Permissions Control */
+export const PERMISSION_CATEGORIES = [
+    { id: 'requests', label: 'Requests & Visibility', icon: 'fa-file-alt', color: 'blue' },
+    { id: 'approvals', label: 'Approvals & Escalations', icon: 'fa-check-double', color: 'amber' },
+    { id: 'purchasing', label: 'Purchasing & Suppliers', icon: 'fa-shopping-cart', color: 'purple' },
+    { id: 'inventory', label: 'Store & Warehouse Operations', icon: 'fa-boxes', color: 'emerald' },
+    { id: 'finance', label: 'Budgets, Finance & Reports', icon: 'fa-chart-line', color: 'teal' },
+    { id: 'admin', label: 'System & Security Controls', icon: 'fa-shield-alt', color: 'rose' }
 ];
 
-/** Default permissions map per role (used when not customized in Firestore) */
+/** Maps newly added granular permissions to legacy parent keys for backwards-compatible Firestore matrices */
+export const LEGACY_PERMISSION_FALLBACK = {
+    cancel_any_request: null,
+    override_qty_consent: 'approve_requests',
+    place_purchase_orders: null,
+    view_vendors: 'manage_vendors',
+    issue_store_stock: 'manage_inventory',
+    receive_po_goods: 'manage_inventory',
+    adjust_inventory_stock: 'manage_inventory',
+    delete_inventory_items: 'manage_inventory',
+    view_budgets: 'manage_budgets',
+    export_reports: 'view_reports',
+    view_audit_logs: 'manage_inventory',
+    manage_backups: null
+};
+
+/** Configurable multi-level permissions classified by domain */
+export const AVAILABLE_PERMISSIONS = [
+    // Category 1: Requests & Visibility
+    { id: 'create_request', category: 'requests', level: 'Basic', label: 'Create Requests & Requisitions', desc: 'Submit new Store Requisitions, Purchase Orders, and Low-Stock restock orders' },
+    { id: 'view_all_requests', category: 'requests', level: 'Operational', label: 'View All Hotel Requests', desc: 'Read requests and PO pipelines across all hotel departments' },
+    { id: 'cancel_any_request', category: 'requests', level: 'Supervisory', label: 'Cancel Pending / Shortage POs (Any Dept)', desc: 'Withdraw Pending requests or cancel Qty Consent Pending POs across departments' },
+
+    // Category 2: Approvals & Escalations
+    { id: 'approve_requisitions', category: 'approvals', level: 'Supervisory', label: 'Approve Store Requisitions (Flow A)', desc: 'Approve, reject, or pin out individual items on internal warehouse Store Requisitions' },
+    { id: 'approve_requests', category: 'approvals', level: 'Executive', label: 'Approve Purchase Orders & Amendments (Flow B)', desc: 'Approve/reject external Purchase Orders, pin out items, and sign off Amendment Pending quotes' },
+    { id: 'override_qty_consent', category: 'approvals', level: 'Executive', label: 'Override Cash-Shortage Partial Qty Consent', desc: 'Accept, hold, or cancel Qty Consent Pending partial purchases on behalf of departments' },
+
+    // Category 3: Purchasing & Suppliers
+    { id: 'place_purchase_orders', category: 'purchasing', level: 'Operational', label: 'Place POs, Quote Prices & Assign Multi-Vendors', desc: 'Place approved POs, enter prices/VAT/discounts, assign per-item vendors, and propose partial qtys' },
+    { id: 'view_vendors', category: 'purchasing', level: 'Basic', label: 'View Vendors & Suppliers Directory', desc: 'Read supplier profiles, TIN numbers, contact details, and payment terms' },
+    { id: 'manage_vendors', category: 'purchasing', level: 'Operational', label: 'Add, Edit & Manage Vendors', desc: 'Register new suppliers and update vendor contacts, terms, or active status' },
+
+    // Category 4: Store & Warehouse Operations
+    { id: 'manage_inventory', category: 'inventory', level: 'Operational', label: 'Access Store & Edit Inventory SKUs', desc: 'Create new SKU items and edit catalog names, categories, units, prices, and minimum levels' },
+    { id: 'issue_store_stock', category: 'inventory', level: 'Operational', label: 'Issue Store Stock to Departments (OUT)', desc: 'Dispense approved Store Requisitions and perform direct store-to-department issuances' },
+    { id: 'receive_po_goods', category: 'inventory', level: 'Operational', label: 'Receive Vendor POs & Direct Dept Handover (IN)', desc: 'Receive delivered PO shipments into store, fill store stock, and direct-issue on receipt' },
+    { id: 'adjust_inventory_stock', category: 'inventory', level: 'Supervisory', label: 'Manual Stock Adjustments, Stocktake & Baseline', desc: 'Post physical stocktake variances, edit stock balances manually, and auto-baseline opening stock' },
+    { id: 'delete_inventory_items', category: 'inventory', level: 'Critical', label: 'Delete & Write-Off Inventory SKUs', desc: 'Permanently remove inventory items and record store write-off ledger movements' },
+
+    // Category 5: Budgets, Finance & Reports
+    { id: 'view_budgets', category: 'finance', level: 'Operational', label: 'View Department Budgets & Utilization', desc: 'Monitor monthly department spending caps, progress bars, and budget-vs-actual charts' },
+    { id: 'manage_budgets', category: 'finance', level: 'Executive', label: 'Set & Edit Department Budgets', desc: 'Create and update monthly department budget allocations' },
+    { id: 'view_reports', category: 'finance', level: 'Operational', label: 'View Executive Procurement Reports', desc: 'Inspect filtered KPIs, period summaries, department spend, vendor breakdown, and detailed ledger' },
+    { id: 'export_reports', category: 'finance', level: 'Operational', label: 'Export PDF Reports & Excel CSVs', desc: 'Download landscape A4 executive PDF reports and formula-safe Excel/CSV spreadsheets' },
+
+    // Category 6: System & Security Controls
+    { id: 'view_audit_logs', category: 'admin', level: 'Supervisory', label: 'Inspect Stock Movement Audit & Reconciliation', desc: 'View immutable IN/OUT stock ledger history and reconcile system vs computed balances' },
+    { id: 'manage_users', category: 'admin', level: 'Critical', label: 'Manage Staff Accounts & Roles', desc: 'Create accounts, change user roles or departments, suspend staff, and send password resets' },
+    { id: 'manage_settings', category: 'admin', level: 'Critical', label: 'Manage Branding, Tax, Depts & Permissions', desc: 'Configure property identity, VAT rules, PO tolerance limits, hotel departments, and RBAC matrix' },
+    { id: 'manage_backups', category: 'admin', level: 'Critical', label: 'AES-256 Database Backup & Restore', desc: 'Export encrypted backups, manage Cloudinary storage settings, and execute collection restores' }
+];
+
+/** Default multi-level permissions map per role (used when not customized in Firestore) */
 export const DEFAULT_ROLE_PERMISSIONS = {
-    'System Administrator': [
-        'create_request', 'view_all_requests', 'approve_requisitions', 'approve_requests',
-        'manage_inventory', 'manage_budgets', 'view_reports',
-        'manage_vendors', 'manage_users', 'manage_settings'
-    ],
+    'System Administrator': AVAILABLE_PERMISSIONS.map(p => p.id),
     'General Manager': [
-        'create_request', 'view_all_requests', 'approve_requisitions', 'approve_requests',
-        'manage_budgets', 'view_reports', 'manage_vendors'
+        'create_request', 'view_all_requests', 'cancel_any_request',
+        'approve_requisitions', 'approve_requests', 'override_qty_consent',
+        'view_vendors', 'manage_vendors',
+        'view_budgets', 'manage_budgets', 'view_reports', 'export_reports',
+        'view_audit_logs'
     ],
     'Finance Manager': [
-        'create_request', 'view_all_requests', 'approve_requisitions',
-        'manage_budgets', 'view_reports', 'manage_vendors'
+        'create_request', 'view_all_requests',
+        'approve_requisitions',
+        'view_vendors', 'manage_vendors',
+        'view_budgets', 'manage_budgets', 'view_reports', 'export_reports',
+        'view_audit_logs'
     ],
     'Storekeeper': [
-        'manage_inventory', 'view_all_requests', 'create_request'
+        'create_request', 'view_all_requests',
+        'view_vendors',
+        'manage_inventory', 'issue_store_stock', 'receive_po_goods',
+        'adjust_inventory_stock', 'delete_inventory_items',
+        'view_audit_logs'
     ],
     'Store Keeper': [
-        'manage_inventory', 'view_all_requests', 'create_request'
+        'create_request', 'view_all_requests',
+        'view_vendors',
+        'manage_inventory', 'issue_store_stock', 'receive_po_goods',
+        'adjust_inventory_stock', 'delete_inventory_items',
+        'view_audit_logs'
     ],
     'Purchasing': [
-        'create_request', 'view_all_requests', 'view_reports', 'manage_vendors'
+        'create_request', 'view_all_requests',
+        'place_purchase_orders', 'view_vendors', 'manage_vendors',
+        'view_reports', 'export_reports'
     ],
     'User': [
         'create_request'

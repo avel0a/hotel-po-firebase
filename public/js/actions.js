@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.8.0';
+import state, { mergePaginatedCache } from './state.js?v=3.9.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -12,8 +12,9 @@ import {
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
     getEffectiveRequestCost, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics,
+    DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
     saveBlobFile, saveJsPdfDocument
-} from './config.js?v=3.8.0';
+} from './config.js?v=3.9.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -21,7 +22,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.8.0';
+} from './firebase.js?v=3.9.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -38,14 +39,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.8.0';
+} from './ui.js?v=3.9.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.8.0';
+} from './backup.js?v=3.9.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -745,9 +746,9 @@ export function handleCancelPendingRequest(reqId) {
         showNotification("Only Pending or Qty Consent Pending requests can be cancelled.", true);
         return;
     }
-    const isOwnerOrApprover = req.createdBy === state.userId || hasPermission(state.userRole, 'approve_requests') || normalizeRole(state.userRole) === 'System Administrator';
+    const isOwnerOrApprover = req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request');
     if (!isOwnerOrApprover) {
-        showNotification("You can only cancel your own pending requests.", true);
+        showNotification("You don't have permission to cancel this request.", true);
         return;
     }
 
@@ -800,8 +801,8 @@ export function handleCancelPendingRequest(reqId) {
  * Strictly restricted to Storekeepers / System Administrators with manage_inventory permission.
  */
 export async function markRequestAsReceived(requestId) {
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
-        showNotification("Only Storekeepers or Administrators can fulfill requests and modify store inventory.", true);
+    if (!hasPermission(state.userRole, 'receive_po_goods')) {
+        showNotification("You don't have permission to receive purchase order goods.", true);
         return;
     }
 
@@ -920,9 +921,9 @@ export async function markRequestAsReceived(requestId) {
 export async function handleMarkAsOrdered(e) {
     e.preventDefault();
     const normRole = normalizeRole(state.userRole);
-    const canOrder = normRole === 'Purchasing' || normRole === 'System Administrator';
+    const canOrder = hasPermission(state.userRole, 'place_purchase_orders');
     if (!canOrder) {
-        showNotification("Only Purchasing Officers or Administrators can place vendor purchase orders.", true);
+        showNotification("You don't have permission to place vendor purchase orders.", true);
         return;
     }
 
@@ -930,7 +931,7 @@ export async function handleMarkAsOrdered(e) {
     const vendorId = (document.getElementById('order-po-vendor-id')?.value || '').trim();
     const supplier = document.getElementById('order-po-supplier').value.trim();
     const supplierTin = (document.getElementById('order-po-tin')?.value || '').trim();
-    const paymentTerms = (document.getElementById('order-po-payment-terms')?.value || 'Net 30').trim();
+    const paymentTerms = normalizePaymentTerm(document.getElementById('order-po-payment-terms')?.value);
     const orderRef = document.getElementById('order-po-ref').value.trim();
     const deliveryDate = document.getElementById('order-po-delivery-date').value;
     const notes = document.getElementById('order-po-notes').value.trim();
@@ -1099,7 +1100,7 @@ export async function handleMarkAsOrdered(e) {
             supplier: summarySupplier,
             vendors: vendorsList,
             supplierTin: supplierTin || '',
-            paymentTerms: paymentTerms || 'Net 30',
+            paymentTerms: paymentTerms || DEFAULT_PAYMENT_TERM,
             orderRef: orderRef || '',
             expectedDeliveryDate: deliveryDate,
             purchasingNotes: notes || '',
@@ -1246,7 +1247,7 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
         return;
     }
     const normRole = normalizeRole(state.userRole);
-    const canDecide = req.createdBy === state.userId || hasPermission(state.userRole, 'approve_requests') || normRole === 'System Administrator';
+    const canDecide = req.createdBy === state.userId || hasPermission(state.userRole, 'override_qty_consent');
     if (!canDecide) {
         showNotification("Only the requesting department or General Manager can respond to this shortage notice.", true);
         return;
@@ -1395,8 +1396,8 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
  */
 export async function handleIssueRequisitionSubmit(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
-        showNotification("Only Storekeepers or Administrators can issue items from the store.", true);
+    if (!hasPermission(state.userRole, 'issue_store_stock')) {
+        showNotification("You don't have permission to issue store stock.", true);
         return;
     }
 
@@ -1602,8 +1603,8 @@ export async function handleIssueRequisitionSubmit(e) {
  */
 export async function handleReceiveGoodsSubmit(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
-        showNotification("Only Storekeepers or Administrators can receive goods into the store.", true);
+    if (!hasPermission(state.userRole, 'receive_po_goods')) {
+        showNotification("You don't have permission to receive vendor PO goods.", true);
         return;
     }
 
@@ -2088,6 +2089,10 @@ export async function handleItemFormSubmit(e) {
                 const inc = diff > 0;
                 const changed = Math.abs(diff);
 
+                if (changed >= 0.001 && !hasPermission(state.userRole, 'adjust_inventory_stock')) {
+                    throw new ValidationError("You don't have permission to adjust physical stock quantities.");
+                }
+
                 transaction.set(itemDocRef, itemData, { merge: true });
 
                 if (changed >= 0.001) {
@@ -2194,7 +2199,7 @@ export async function handleItemFormSubmit(e) {
  * Deletes an inventory item atomically after writing off remaining stock to the ledger.
  */
 export async function deleteInventoryItem(id) {
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    if (!hasPermission(state.userRole, 'delete_inventory_items')) {
         showNotification("You don't have permission to delete inventory items.", true);
         return;
     }
@@ -2239,7 +2244,7 @@ export async function deleteInventoryItem(id) {
  */
 export async function handleIssueStock(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    if (!hasPermission(state.userRole, 'issue_store_stock')) {
         showNotification("You don't have permission to issue inventory items.", true);
         return;
     }
@@ -2306,7 +2311,7 @@ export async function handleIssueStock(e) {
  */
 export async function handleReceiveStock(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    if (!hasPermission(state.userRole, 'receive_po_goods')) {
         showNotification("You don't have permission to receive inventory into the store.", true);
         return;
     }
@@ -2445,7 +2450,7 @@ function getJsPdfInstance() {
  * Generates and downloads a branded PDF summary report.
  */
 export async function downloadReportPdf() {
-    if (!hasPermission(state.userRole, 'view_reports')) {
+    if (!hasPermission(state.userRole, 'export_reports')) {
         showNotification("You don't have permission to export reports.", true);
         return;
     }
@@ -2674,7 +2679,7 @@ export function downloadRequestVoucherPdf(requestId) {
             ['Required By:', req.requiredBy || 'N/A', isPO ? (vendorsList.length > 1 ? 'Vendors:' : 'Supplier:') : 'Issued To:', supplierLabel]
         ];
         if (isPO && (req.supplierTin || req.paymentTerms)) {
-            metaRows.push(['Supplier TIN:', req.supplierTin || 'N/A', 'Payment Terms:', req.paymentTerms || 'Net 30']);
+            metaRows.push(['Supplier TIN:', req.supplierTin || 'N/A', 'Payment Terms:', normalizePaymentTerm(req.paymentTerms)]);
         }
         if (isPO && (req.orderRef || req.deliveryNote || req.lastIssuedRecipient)) {
             metaRows.push(['Order Ref:', req.orderRef || 'N/A', req.lastIssuedRecipient ? 'Issued To:' : 'Delivery Inv #:', req.lastIssuedRecipient || req.deliveryNote || 'Pending']);
@@ -2869,7 +2874,7 @@ export function downloadGrnPdf(requestId) {
         const metaRows = [
             ['PO Reference:', `#${req.id.substring(0, 8).toUpperCase()}`, 'Date Received:', receivedDate],
             ['Supplier:', req.supplier || 'Vendor', 'Supplier TIN:', req.supplierTin || 'N/A'],
-            ['Delivery Note / Inv #:', req.deliveryNote || 'N/A', 'Payment Terms:', req.paymentTerms || 'Net 30'],
+            ['Delivery Note / Inv #:', req.deliveryNote || 'N/A', 'Payment Terms:', normalizePaymentTerm(req.paymentTerms)],
             ['Received By:', req.lastReceivedByEmail || 'Storekeeper', 'Ordered By:', req.orderedByEmail || req.createdByEmail || 'N/A']
         ];
 
@@ -2960,7 +2965,7 @@ export function downloadGrnPdf(requestId) {
  * Generates and downloads a formula-safe CSV report from currently filtered requests.
  */
 export function downloadReportCsv() {
-    if (!hasPermission(state.userRole, 'view_reports')) {
+    if (!hasPermission(state.userRole, 'export_reports')) {
         showNotification("You don't have permission to export reports.", true);
         return;
     }
@@ -3356,18 +3361,18 @@ export async function handleNotificationClick(notifId, requestId) {
         if (req) {
             const isRequisition = !isPurchaseRequest(req);
             const isPO = isPurchaseRequest(req);
-            const normUserRole = normalizeRole(state.userRole);
-            const isStoreStaff = normUserRole === 'Storekeeper' || normUserRole === 'System Administrator';
-            const isPurchasingStaff = normUserRole === 'Purchasing' || normUserRole === 'System Administrator';
+            const isStoreIssueStaff = hasPermission(state.userRole, 'issue_store_stock');
+            const isStoreReceiveStaff = hasPermission(state.userRole, 'receive_po_goods');
+            const isPurchasingStaff = hasPermission(state.userRole, 'place_purchase_orders');
 
             // 1. If Requisition is Approved or Partially Issued -> Open Issue Modal for Storekeeper!
-            if (isRequisition && (req.status === 'Approved' || req.status === 'Partially Issued') && isStoreStaff) {
+            if (isRequisition && (req.status === 'Approved' || req.status === 'Partially Issued') && isStoreIssueStaff) {
                 showIssueRequisitionModal(req);
                 return;
             }
 
             // 2. If PO is Ordered or Partially Received -> Open Receive Goods Modal for Storekeeper!
-            if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && isStoreStaff) {
+            if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && isStoreReceiveStaff) {
                 showReceiveGoodsModal(req);
                 return;
             }
@@ -3412,7 +3417,7 @@ let isReconciling = false;
  * using atomic batched writes and an in-flight guard against double-clicks.
  */
 export async function handleBaselineOpeningStock(itemId = null) {
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    if (!hasPermission(state.userRole, 'adjust_inventory_stock')) {
         showNotification("You do not have permission to configure inventory baselines.", true);
         return;
     }
@@ -3706,8 +3711,8 @@ async function recordBackupAuditLog({ provider, encrypted, bytes, totalDocs, cou
 
 export async function handleSaveBackupConfig(e) {
     if (e) e.preventDefault();
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
-        showNotification("Only System Administrators can manage backup settings.", true);
+    if (!hasPermission(state.userRole, 'manage_backups')) {
+        showNotification("You do not have permission to manage backup settings.", true);
         return;
     }
 
@@ -3739,8 +3744,8 @@ export async function handleSaveBackupConfig(e) {
 }
 
 export async function handleDownloadBackup({ encrypted = true } = {}) {
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
-        showNotification("Only System Administrators can export full database backups.", true);
+    if (!hasPermission(state.userRole, 'manage_backups')) {
+        showNotification("You do not have permission to export database backups.", true);
         return;
     }
 
@@ -3789,8 +3794,8 @@ export async function handleDownloadBackup({ encrypted = true } = {}) {
 }
 
 export async function handleUploadCloudinaryBackup() {
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
-        showNotification("Only System Administrators can upload backups to Cloudinary.", true);
+    if (!hasPermission(state.userRole, 'manage_backups')) {
+        showNotification("You do not have permission to upload backups to Cloudinary.", true);
         return;
     }
 
@@ -3886,8 +3891,8 @@ async function inspectParsedBackupJson(rawText, sourceLabel) {
 }
 
 export async function handleInspectLocalBackupFile() {
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
-        showNotification("Only System Administrators can restore backups.", true);
+    if (!hasPermission(state.userRole, 'manage_backups')) {
+        showNotification("You do not have permission to restore backups.", true);
         return;
     }
 
@@ -3912,8 +3917,8 @@ export async function handleInspectLocalBackupFile() {
 }
 
 export async function handleLoadCloudinaryBackup(secureUrl) {
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
-        showNotification("Only System Administrators can load cloud backups.", true);
+    if (!hasPermission(state.userRole, 'manage_backups')) {
+        showNotification("You do not have permission to load cloud backups.", true);
         return;
     }
     if (!secureUrl) return;
@@ -3939,8 +3944,8 @@ export function handleCancelRestore() {
 }
 
 export function handleExecuteRestore() {
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
-        showNotification("Only System Administrators can execute database restores.", true);
+    if (!hasPermission(state.userRole, 'manage_backups')) {
+        showNotification("You do not have permission to execute database restores.", true);
         return;
     }
     const pending = state.pendingRestoreData;
@@ -4042,7 +4047,7 @@ export async function handleSaveVendor(e) {
     const contactPerson = (document.getElementById('vendor-contact')?.value || '').trim();
     const phone = (document.getElementById('vendor-phone')?.value || '').trim();
     const email = (document.getElementById('vendor-email')?.value || '').trim();
-    const paymentTerms = (document.getElementById('vendor-terms')?.value || 'Net 30').trim();
+    const paymentTerms = normalizePaymentTerm(document.getElementById('vendor-terms')?.value);
     const status = (document.getElementById('vendor-status')?.value || 'Active').trim();
     const notes = (document.getElementById('vendor-notes')?.value || '').trim();
 
@@ -4119,7 +4124,7 @@ export function handleDeleteVendor(vendorId) {
 // ============================================================================
 
 export function downloadStocktakeSheetPdf() {
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    if (!hasPermission(state.userRole, 'adjust_inventory_stock') && !hasPermission(state.userRole, 'view_audit_logs')) {
         showNotification("You don't have permission to print stocktake count sheets.", true);
         return;
     }
@@ -4202,7 +4207,7 @@ export function downloadStocktakeSheetPdf() {
 let isPostingStocktake = false;
 
 export async function handlePostStocktakeAdjustments() {
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    if (!hasPermission(state.userRole, 'adjust_inventory_stock')) {
         showNotification("You don't have permission to post stocktake adjustments.", true);
         return;
     }

@@ -25,9 +25,8 @@ service cloud.firestore {
     }
 
     function normalizedRole() {
-      return userData().get('role', 'User') == 'Store Keeper'
-        ? 'Storekeeper'
-        : userData().get('role', 'User');
+      let r = userData().get('role', 'User');
+      return r == 'Store Keeper' ? 'Storekeeper' : r;
     }
 
     function isAdminRole() {
@@ -68,57 +67,147 @@ service cloud.firestore {
       return /databases/$(database)/documents/settings/permissions;
     }
 
-    // Compact permission checks (assume isActiveUser() already checked by caller)
-    function hasMatrixRoleList() {
-      return exists(permsPath())
-        && (normalizedRole() in get(permsPath()).data)
-        && (get(permsPath()).data[normalizedRole()] is list);
-    }
-
     function hasAnySimplePerm(permsList, fallbackRoles) {
-      return hasMatrixRoleList()
-        ? get(permsPath()).data[normalizedRole()].hasAny(permsList)
-        : (normalizedRole() in fallbackRoles);
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      return (roleList is list)
+        ? roleList.hasAny(permsList)
+        : (role in fallbackRoles);
     }
 
     function hasMigratedPerm(perm, fallbackRoles) {
-      return hasMatrixRoleList()
-        && ('System Administrator' in get(permsPath()).data)
-        && (get(permsPath()).data['System Administrator'] is list)
-        && (perm in get(permsPath()).data['System Administrator'])
-          ? (perm in get(permsPath()).data[normalizedRole()])
-          : (normalizedRole() in fallbackRoles);
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      let sysList = pData.get('System Administrator', null);
+      return (roleList is list) && (sysList is list) && (perm in sysList)
+        ? (perm in roleList)
+        : (role in fallbackRoles);
     }
 
-    function canReadAllRequests() {
-      return hasMatrixRoleList()
+    function hasGranularPerm(perm, legacyPerm, fallbackRoles) {
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      let sysList = pData.get('System Administrator', null);
+      return (roleList is list)
         ? (
-            get(permsPath()).data[normalizedRole()].hasAny(['view_all_requests', 'approve_requests', 'manage_inventory']) ||
-            (
-              ('System Administrator' in get(permsPath()).data) &&
-              (get(permsPath()).data['System Administrator'] is list) &&
-              ('approve_requisitions' in get(permsPath()).data['System Administrator'])
-                ? ('approve_requisitions' in get(permsPath()).data[normalizedRole()])
-                : (normalizedRole() in ['General Manager', 'Finance Manager'])
-            )
+            (sysList is list) && (perm in sysList)
+              ? (perm in roleList)
+              : (legacyPerm != '' ? (legacyPerm in roleList) : (role in fallbackRoles))
           )
-        : (normalizedRole() in ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper']);
+        : (role in fallbackRoles);
+    }
+
+    function hasGranularAny(permsList, checkPerm, legacyPerm, fallbackRoles) {
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      let sysList = pData.get('System Administrator', null);
+      return (roleList is list)
+        ? (
+            (sysList is list) && (checkPerm in sysList)
+              ? roleList.hasAny(permsList)
+              : (legacyPerm != '' ? (legacyPerm in roleList) : (role in fallbackRoles))
+          )
+        : (role in fallbackRoles);
     }
 
     // Backwards-compatible single-permission check for standalone rules
     function hasPerm(perm, defaultAllowed) {
-      return isAdmin() || (
-        isActiveUser() && (
-          hasMatrixRoleList() &&
-          !(perm in ['manage_vendors', 'approve_requisitions'] && !(
-            ('System Administrator' in get(permsPath()).data) &&
-            (get(permsPath()).data['System Administrator'] is list) &&
-            (perm in get(permsPath()).data['System Administrator'])
-          ))
-            ? (perm in get(permsPath()).data[normalizedRole()])
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      let sysList = pData.get('System Administrator', null);
+      return isActiveUser() && (
+        role == 'System Administrator' ||
+        (
+          (roleList is list) &&
+          !(perm in ['manage_vendors', 'approve_requisitions'] && !((sysList is list) && (perm in sysList)))
+            ? (perm in roleList)
             : defaultAllowed
         )
       );
+    }
+
+    function canReadAllRequests() {
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      let sysList = pData.get('System Administrator', null);
+      return (roleList is list)
+        ? (
+            roleList.hasAny(['view_all_requests', 'approve_requests', 'manage_inventory', 'issue_store_stock', 'receive_po_goods']) ||
+            ((sysList is list) && ('approve_requisitions' in sysList)
+              ? ('approve_requisitions' in roleList)
+              : (role in ['General Manager', 'Finance Manager']))
+          )
+        : (role in ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper']);
+    }
+
+    function checkPermIn(hasMatrix, sysList, roleList, role, perm, legacyPerm, fallbackRoles) {
+      return hasMatrix
+        ? (
+            (sysList is list) && (perm in sysList)
+              ? (perm in roleList)
+              : (legacyPerm != '' ? (legacyPerm in roleList) : (role in fallbackRoles))
+          )
+        : (role in fallbackRoles);
+    }
+
+    // Flat single-eval helper for /requests allow update to stay far below Firestore's 1000-expression limit
+    function canUpdateRequest() {
+      let role = normalizedRole();
+      let pData = exists(permsPath()) ? get(permsPath()).data : {};
+      let roleList = pData.get(role, null);
+      let sysList = pData.get('System Administrator', null);
+      let hasMatrix = roleList is list;
+      let isPO = isPurchaseDoc(resource.data);
+      let immutableOk = !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'department', 'requestType']);
+      let invImmutableOk = immutableOk && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['totalCost']);
+      let costOk = request.resource.data.get('totalCost', 0) is number && request.resource.data.get('totalCost', 0) >= 0;
+
+      return role == 'System Administrator' ||
+        ((resource.data.createdBy == request.auth.uid || checkPermIn(hasMatrix, sysList, roleList, role, 'cancel_any_request', '', [])) &&
+         resource.data.status == 'Pending' &&
+         request.resource.data.status == 'Cancelled' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy'])) ||
+        (isPO &&
+         resource.data.status == 'Qty Consent Pending' &&
+         request.resource.data.status in ['Ordered', 'Amendment Pending', 'Approved', 'Cancelled', 'Rejected'] &&
+         (resource.data.createdBy == request.auth.uid || checkPermIn(hasMatrix, sysList, roleList, role, 'override_qty_consent', 'approve_requests', ['General Manager'])) &&
+         costOk && immutableOk) ||
+        (isPO &&
+         resource.data.status in ['Pending', 'Amendment Pending'] &&
+         request.resource.data.status in ['Approved', 'Rejected'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'approve_requests', 'approve_requests', ['General Manager']) &&
+         (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status in ['Rejected', 'Cancelled'] || request.resource.data.items.size() > 0))) &&
+         costOk && immutableOk) ||
+        (!isPO &&
+         resource.data.status == 'Pending' &&
+         request.resource.data.status in ['Approved', 'Rejected'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'approve_requisitions', '', ['General Manager', 'Finance Manager']) &&
+         (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status == 'Rejected' || request.resource.data.items.size() > 0))) &&
+         costOk && immutableOk) ||
+        (isPO &&
+         resource.data.status == 'Approved' &&
+         request.resource.data.status in ['Ordered', 'Amendment Pending', 'Qty Consent Pending'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'place_purchase_orders', '', ['Purchasing']) &&
+         request.resource.data.totalCost is number &&
+         request.resource.data.totalCost >= 0 &&
+         immutableOk) ||
+        (!isPO &&
+         resource.data.status in ['Approved', 'Partially Issued'] &&
+         request.resource.data.status in ['Issued', 'Partially Issued'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
+         invImmutableOk) ||
+        (isPO &&
+         resource.data.status in ['Ordered', 'Partially Received', 'Received', 'Partially Issued'] &&
+         request.resource.data.status in ['Received', 'Partially Received', 'Issued', 'Partially Issued'] &&
+         (checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper'])) &&
+         invImmutableOk);
     }
 
     // users:
@@ -156,108 +245,66 @@ service cloud.firestore {
     // requests:
     // - Users without view_all_requests can only read their own requests.
     // - Create strictly as Pending owned by creator with >= 1 item and non-negative cost.
-    // - Role-isolated state transitions:
-    //   * Purchase Orders -> approve_requests (GM / Admin)
-    //   * Store Requisitions -> approve_requisitions (Finance Manager / GM / Admin)
-    //   * Price amendments in Purchasing allowed when status == Approved -> Ordered / Amendment Pending
+    // - Role-isolated state transitions enforced cleanly in canUpdateRequest().
     match /requests/{requestId} {
       allow read: if isActiveUser() && (
         resource.data.createdBy == request.auth.uid ||
         isAdminRole() ||
         canReadAllRequests()
       );
-      allow create: if isAdmin() || (
-        isActiveUser() &&
-        hasPerm('create_request', true) &&
-        request.resource.data.status == 'Pending' &&
-        request.resource.data.createdBy == request.auth.uid &&
-        request.resource.data.items is list &&
-        request.resource.data.items.size() > 0 &&
-        request.resource.data.totalCost is number &&
-        request.resource.data.totalCost >= 0
-      );
-      allow update: if isActiveUser() && (
+      allow create: if isActiveUser() && (
         isAdminRole() ||
-        // Creator: withdraw own Pending request OR confirm/decline Cash-Shortage Qty Consent
-        (resource.data.createdBy == request.auth.uid && (
-          (resource.data.status == 'Pending' &&
-           request.resource.data.status == 'Cancelled' &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy'])) ||
-          (isPurchaseDoc(resource.data) &&
-           resource.data.status == 'Qty Consent Pending' &&
-           request.resource.data.status in ['Ordered', 'Amendment Pending', 'Approved', 'Cancelled'] &&
-           request.resource.data.get('totalCost', 0) is number &&
-           request.resource.data.get('totalCost', 0) >= 0 &&
-           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'department', 'requestType']))
-        )) ||
-        // Purchase Order approval / price amendment / qty consent authorization (GM or approve_requests)
-        // Allows approver to pin out / reject individual items and recalculate approved total
-        (hasAnySimplePerm(['approve_requests'], ['General Manager']) &&
-         isPurchaseDoc(resource.data) &&
-         ((resource.data.status in ['Pending', 'Amendment Pending'] &&
-           request.resource.data.status in ['Approved', 'Rejected']) ||
-          (resource.data.status == 'Qty Consent Pending' &&
-           request.resource.data.status in ['Ordered', 'Amendment Pending', 'Approved', 'Rejected', 'Cancelled'])) &&
-         (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status in ['Rejected', 'Cancelled'] || request.resource.data.items.size() > 0))) &&
-         request.resource.data.get('totalCost', 0) is number &&
-         request.resource.data.get('totalCost', 0) >= 0 &&
-         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'department', 'requestType'])) ||
-        // Store Requisition approval (Finance Manager / GM or approve_requisitions)
-        // Allows Finance Manager / GM to pin out / reject individual items during approval
-        (hasMigratedPerm('approve_requisitions', ['General Manager', 'Finance Manager']) &&
-         !isPurchaseDoc(resource.data) &&
-         resource.data.status == 'Pending' &&
-         request.resource.data.status in ['Approved', 'Rejected'] &&
-         (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status == 'Rejected' || request.resource.data.items.size() > 0))) &&
-         request.resource.data.get('totalCost', 0) is number &&
-         request.resource.data.get('totalCost', 0) >= 0 &&
-         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'department', 'requestType'])) ||
-        // Purchasing: place vendor order (with optional quote/VAT/discount/multi-vendor assignment or partial qty consent)
-        (normalizedRole() == 'Purchasing' &&
-         isPurchaseDoc(resource.data) &&
-         resource.data.status == 'Approved' &&
-         request.resource.data.status in ['Ordered', 'Amendment Pending', 'Qty Consent Pending'] &&
+        (hasGranularPerm('create_request', 'create_request', ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager']) &&
+         request.resource.data.status == 'Pending' &&
+         request.resource.data.createdBy == request.auth.uid &&
+         request.resource.data.items is list &&
+         request.resource.data.items.size() > 0 &&
          request.resource.data.totalCost is number &&
-         request.resource.data.totalCost >= 0 &&
-         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'department', 'requestType'])) ||
-        // Storekeeper (or manage_inventory): issue approved requisitions or receive/direct-issue ordered POs
-        (hasAnySimplePerm(['manage_inventory'], ['Storekeeper']) && (
-          (!isPurchaseDoc(resource.data) &&
-           resource.data.status in ['Approved', 'Partially Issued'] &&
-           request.resource.data.status in ['Issued', 'Partially Issued'] &&
-           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'totalCost', 'department', 'requestType'])) ||
-          (isPurchaseDoc(resource.data) &&
-           resource.data.status in ['Ordered', 'Partially Received', 'Received', 'Partially Issued'] &&
-           request.resource.data.status in ['Received', 'Partially Received', 'Issued', 'Partially Issued'] &&
-           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'totalCost', 'department', 'requestType']))
-        ))
+         request.resource.data.totalCost >= 0)
       );
+      allow update: if isActiveUser() && canUpdateRequest();
       allow delete: if isAdmin();
     }
 
-    // inventory: active staff can read catalog for requisitions; only inventory managers write
+    // inventory: active staff can read catalog for requisitions; granular write/delete gating
     match /inventory/{itemId} {
       allow read: if isActiveUser();
-      allow write: if isActiveUser() && hasPerm('manage_inventory', isStorekeeper());
+      allow create, update: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularAny(['manage_inventory', 'issue_store_stock', 'receive_po_goods', 'adjust_inventory_stock'], 'manage_inventory', 'manage_inventory', ['Storekeeper'])
+      );
+      allow delete: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularPerm('delete_inventory_items', 'manage_inventory', ['Storekeeper'])
+      );
     }
 
     // stock_movements: audit ledger — strictly append-only (update/delete permanently denied)
     match /stock_movements/{movementId} {
       allow read: if isActiveUser() && (
         isAdminRole() ||
-        hasAnySimplePerm(['manage_inventory', 'view_all_requests'], ['Storekeeper', 'General Manager', 'Finance Manager', 'Purchasing'])
+        hasAnySimplePerm(['view_audit_logs', 'manage_inventory', 'view_all_requests'], ['Storekeeper', 'General Manager', 'Finance Manager', 'Purchasing'])
       );
-      allow create: if isActiveUser() &&
-        hasPerm('manage_inventory', isStorekeeper()) &&
+      allow create: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularAny(['manage_inventory', 'issue_store_stock', 'receive_po_goods', 'adjust_inventory_stock', 'delete_inventory_items'], 'manage_inventory', 'manage_inventory', ['Storekeeper'])
+      ) &&
         request.resource.data.type in ['IN', 'OUT'] &&
         request.resource.data.quantity is number &&
         request.resource.data.quantity >= 0;
       allow update, delete: if false;
     }
 
-    // budgets: restricted to budget managers (GM / Finance Manager / Admin or custom permission)
+    // budgets: view_budgets can read; manage_budgets can read & write
     match /budgets/{budgetId} {
-      allow read, write: if isActiveUser() && hasPerm('manage_budgets', isGM() || isFinanceManager());
+      allow read: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularAny(['view_budgets', 'manage_budgets'], 'manage_budgets', 'manage_budgets', ['General Manager', 'Finance Manager'])
+      );
+      allow write: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularPerm('manage_budgets', 'manage_budgets', ['General Manager', 'Finance Manager'])
+      );
     }
 
     // departments & settings: readable by active users, writable by settings managers
@@ -278,9 +325,9 @@ service cloud.firestore {
       allow write: if isAdmin() || (isActiveUser() && hasPerm('manage_settings', false) && settingId != 'backup');
     }
 
-    // backups: sensitive backup metadata & Cloudinary config strictly restricted to Admins
+    // backups: sensitive backup metadata & Cloudinary config strictly restricted to Admins or manage_backups
     match /backups/{docId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isAdmin() || (isActiveUser() && hasGranularPerm('manage_backups', '', []));
     }
 
     // notifications: active staff can read/create; updates strictly limited to marking 'readBy'

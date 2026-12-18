@@ -32,7 +32,13 @@ import {
     extractRequestVendors,
     isDepartmentDirectPurchase,
     PURCHASE_STATUSES,
-    computeReportAnalytics
+    computeReportAnalytics,
+    PAYMENT_TERMS,
+    DEFAULT_PAYMENT_TERM,
+    normalizePaymentTerm,
+    PERMISSION_CATEGORIES,
+    AVAILABLE_PERMISSIONS,
+    LEGACY_PERMISSION_FALLBACK
 } from '../public/js/config.js';
 import {
     BACKUP_ENVELOPE_FORMAT,
@@ -121,8 +127,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.8.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.8.0';
+// 5. Verify cache-buster consistency (?v=3.9.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.9.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -144,6 +150,8 @@ assert.ok(rulesSrc.includes('isFinanceManager()'), 'firestore.rules must support
 assert.ok(rulesSrc.includes('approve_requisitions'), 'firestore.rules must enforce store requisition approval permission');
 assert.ok(rulesSrc.includes("'Amendment Pending'"), 'firestore.rules must permit PO price amendment approval flow');
 assert.ok(rulesSrc.includes("'Qty Consent Pending'"), 'firestore.rules must permit partial qty shortage department consent flow');
+assert.ok(rulesSrc.includes('hasGranularPerm('), 'firestore.rules must enforce multi-level granular permissions');
+assert.ok(rulesSrc.includes("'place_purchase_orders'") && rulesSrc.includes("'issue_store_stock'") && rulesSrc.includes("'receive_po_goods'"), 'firestore.rules must enforce granular operational permissions');
 assert.ok(rulesSrc.includes("'Cancelled'"), 'firestore.rules must allow requester cancellation of Pending requests');
 assert.ok(BACKUP_COLLECTIONS.includes('vendors'), 'BACKUP_COLLECTIONS must include vendors');
 console.log(`✓ Cache-buster (${EXPECTED_CACHE_VER}) & Firestore rule safety checks passed`);
@@ -258,6 +266,28 @@ assert.ok(DEFAULT_ROLE_PERMISSIONS['Finance Manager'].includes('approve_requisit
 assert.ok(!DEFAULT_ROLE_PERMISSIONS['Finance Manager'].includes('approve_requests'));
 assert.ok(DEFAULT_ROLE_PERMISSIONS['General Manager'].includes('approve_requisitions'));
 assert.ok(DEFAULT_ROLE_PERMISSIONS['General Manager'].includes('approve_requests'));
+
+// Plain-English Payment Terms & legacy Net-X normalization
+assert.ok(PAYMENT_TERMS.every(t => !/^Net\b/i.test(t)), 'PAYMENT_TERMS must not contain Net-X jargon');
+assert.ok(PAYMENT_TERMS.includes('Cash on Delivery') && PAYMENT_TERMS.includes('Advance Payment'));
+assert.ok(PAYMENT_TERMS.includes('50% Advance / 50% on Delivery') && PAYMENT_TERMS.includes('Pay Within 30 Days'));
+assert.equal(normalizePaymentTerm('Net 30'), 'Pay Within 30 Days');
+assert.equal(normalizePaymentTerm('Net 15'), 'Pay Within 15 Days');
+assert.equal(normalizePaymentTerm('Net 7'), 'Pay Within 7 Days');
+assert.equal(normalizePaymentTerm(''), DEFAULT_PAYMENT_TERM);
+
+// Classified Multi-Level Permissions Schema
+assert.equal(PERMISSION_CATEGORIES.length, 6, 'Expected 6 classified permission categories');
+assert.ok(AVAILABLE_PERMISSIONS.length >= 20, 'Expected expanded granular permissions catalog');
+const catIds = new Set(PERMISSION_CATEGORIES.map(c => c.id));
+for (const p of AVAILABLE_PERMISSIONS) {
+    assert.ok(catIds.has(p.category), `Permission ${p.id} has unknown category ${p.category}`);
+    assert.ok(['Basic', 'Operational', 'Supervisory', 'Executive', 'Critical'].includes(p.level), `Permission ${p.id} has invalid level ${p.level}`);
+}
+assert.equal(DEFAULT_ROLE_PERMISSIONS['System Administrator'].length, AVAILABLE_PERMISSIONS.length);
+assert.ok(DEFAULT_ROLE_PERMISSIONS['Purchasing'].includes('place_purchase_orders'));
+assert.ok(DEFAULT_ROLE_PERMISSIONS['Storekeeper'].includes('issue_store_stock') && DEFAULT_ROLE_PERMISSIONS['Storekeeper'].includes('receive_po_goods'));
+assert.ok('place_purchase_orders' in LEGACY_PERMISSION_FALLBACK);
 
 // Effective request cost & configurable budget inclusion
 assert.equal(getEffectiveRequestCost({ totalCost: 1000, actualTotalCost: 1250 }), 1250);

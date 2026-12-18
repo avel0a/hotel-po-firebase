@@ -3,18 +3,18 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.8.0';
-import { doc, getDoc } from './firebase.js?v=3.8.0';
+import state from './state.js?v=3.9.0';
+import { doc, getDoc } from './firebase.js?v=3.9.0';
 import {
-    DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS,
-    UNITS, formatUnitLabel, PAYMENT_TERMS, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
+    DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK,
+    UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
     getEffectiveRequestCost, isBudgetCountableRequest, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
     computeReportAnalytics, ALL_REQUEST_STATUSES
-} from './config.js?v=3.8.0';
+} from './config.js?v=3.9.0';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -194,17 +194,24 @@ export function hasPermission(role, permissionName) {
     const sysPerms = state.rolePermissions && Array.isArray(state.rolePermissions['System Administrator'])
         ? state.rolePermissions['System Administrator']
         : null;
-    const isUnmigratedMatrix = sysPerms && (
-        (permissionName === 'manage_vendors' && !sysPerms.includes('manage_vendors')) ||
-        (permissionName === 'approve_requisitions' && !sysPerms.includes('approve_requisitions'))
-    );
 
-    const permissions = (!isUnmigratedMatrix && state.rolePermissions && state.rolePermissions[norm])
+    if (sysPerms && !sysPerms.includes(permissionName)) {
+        const legacyParent = LEGACY_PERMISSION_FALLBACK[permissionName];
+        if (permissionName === 'manage_vendors' || permissionName === 'approve_requisitions' || legacyParent === null) {
+            return (DEFAULT_ROLE_PERMISSIONS[norm] || (altRole ? DEFAULT_ROLE_PERMISSIONS[altRole] : []) || []).includes(permissionName);
+        }
+        if (legacyParent) {
+            const rolePerms = (state.rolePermissions[norm] || (altRole ? state.rolePermissions[altRole] : null) || DEFAULT_ROLE_PERMISSIONS[norm] || []);
+            return Array.isArray(rolePerms) && rolePerms.includes(legacyParent);
+        }
+    }
+
+    const permissions = (state.rolePermissions && state.rolePermissions[norm])
         ? state.rolePermissions[norm]
-        : (!isUnmigratedMatrix && altRole && state.rolePermissions && state.rolePermissions[altRole])
+        : (altRole && state.rolePermissions && state.rolePermissions[altRole])
             ? state.rolePermissions[altRole]
             : (DEFAULT_ROLE_PERMISSIONS[norm] || (altRole ? DEFAULT_ROLE_PERMISSIONS[altRole] : []) || []);
-    return permissions.includes(permissionName);
+    return Array.isArray(permissions) && permissions.includes(permissionName);
 }
 
 /**
@@ -232,7 +239,9 @@ export function canApproveRequest(role, req) {
 export function canUserViewAllRequests(role = state.userRole) {
     return hasPermission(role, 'view_all_requests') ||
         hasAnyApprovalPermission(role) ||
-        hasPermission(role, 'manage_inventory');
+        hasPermission(role, 'manage_inventory') ||
+        hasPermission(role, 'issue_store_stock') ||
+        hasPermission(role, 'receive_po_goods');
 }
 
 /**
@@ -293,12 +302,12 @@ export function updateUIVisibility() {
     const sectionPermissionMap = {
         'new-request': 'create_request',
         'approvals': ['approve_requests', 'approve_requisitions'],
-        'budgeting': 'manage_budgets',
-        'inventory': 'manage_inventory',
-        'vendors': 'manage_vendors',
+        'budgeting': ['view_budgets', 'manage_budgets'],
+        'inventory': ['manage_inventory', 'issue_store_stock', 'receive_po_goods', 'adjust_inventory_stock', 'delete_inventory_items', 'view_audit_logs'],
+        'vendors': ['view_vendors', 'manage_vendors'],
         'reports': 'view_reports',
         'user-management': 'manage_users',
-        'settings': 'manage_settings'
+        'settings': ['manage_settings', 'manage_backups']
     };
 
     // Update navigation items based on dynamic role permissions
@@ -427,42 +436,194 @@ export function renderDepartmentsList() {
 }
 
 /**
- * Renders the role permissions checkboxes matrix in the Settings section.
+ * Updates live role grant count headers & summary chips in the Permissions Matrix card.
+ */
+export function syncPermissionMatrixSummary() {
+    const matrixForm = document.getElementById('permissions-matrix-form');
+    if (!matrixForm) return;
+    const total = AVAILABLE_PERMISSIONS.length;
+    const roles = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager', 'System Administrator'];
+    const summaryChips = document.getElementById('role-perm-summary-chips');
+    const chipHtml = [];
+
+    roles.forEach(role => {
+        const checkboxes = Array.from(matrixForm.querySelectorAll(`.perm-checkbox[data-role="${role}"]`));
+        const checkedCount = role === 'System Administrator'
+            ? total
+            : checkboxes.filter(cb => cb.checked).length;
+        const countEl = document.getElementById(`perm-count-${role}`);
+        if (countEl) countEl.textContent = `${checkedCount}/${total}`;
+        chipHtml.push(`
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 text-gray-700 dark:text-gray-200 font-medium">
+                <span>${escapeHtml(role === 'System Administrator' ? 'Admin' : role === 'General Manager' ? 'GM' : role === 'Finance Manager' ? 'Finance' : role)}</span>
+                <span class="font-bold text-hotel-primary dark:text-hotel-accent">${checkedCount}/${total}</span>
+            </span>
+        `);
+    });
+
+    if (summaryChips) summaryChips.innerHTML = chipHtml.join('');
+}
+
+let activePermCategoryFilter = 'all';
+
+export function filterPermissionsMatrixRows() {
+    const searchVal = (document.getElementById('perm-search-input')?.value || '').trim().toLowerCase();
+    const tbody = document.getElementById('permissions-matrix-body');
+    if (!tbody) return;
+
+    const rows = Array.from(tbody.querySelectorAll('tr.perm-row'));
+    const categoryVisibleCounts = new Map();
+
+    rows.forEach(row => {
+        const cat = row.dataset.category || '';
+        const text = (row.dataset.search || '').toLowerCase();
+        const catMatch = activePermCategoryFilter === 'all' || cat === activePermCategoryFilter;
+        const textMatch = !searchVal || text.includes(searchVal);
+        const visible = catMatch && textMatch;
+        row.classList.toggle('hidden', !visible);
+        if (visible) {
+            categoryVisibleCounts.set(cat, (categoryVisibleCounts.get(cat) || 0) + 1);
+        }
+    });
+
+    tbody.querySelectorAll('tr.perm-category-header').forEach(hdr => {
+        const cat = hdr.dataset.category || '';
+        hdr.classList.toggle('hidden', (categoryVisibleCounts.get(cat) || 0) === 0);
+    });
+}
+
+/**
+ * Renders the classified, multi-level role permissions checkboxes matrix in Settings.
  */
 export function renderPermissionsMatrix() {
     const tbody = document.getElementById('permissions-matrix-body');
     if (!tbody) return;
 
     const roles = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager', 'System Administrator'];
+    const levelClasses = {
+        'Basic': 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600',
+        'Operational': 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border-blue-300 dark:border-blue-700',
+        'Supervisory': 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700',
+        'Executive': 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200 border-purple-300 dark:border-purple-700',
+        'Critical': 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+    };
 
-    tbody.innerHTML = AVAILABLE_PERMISSIONS.map(perm => {
-        const cellsHtml = roles.map(role => {
-            const isChecked = hasPermission(role, perm.id);
-            const isAdmin = role === 'System Administrator';
+    const tabsEl = document.getElementById('perm-category-tabs');
+    if (tabsEl) {
+        const tabDefs = [
+            { id: 'all', label: `All (${AVAILABLE_PERMISSIONS.length})`, icon: 'fa-th-large' },
+            ...PERMISSION_CATEGORIES.map(c => ({
+                id: c.id,
+                label: `${c.label} (${AVAILABLE_PERMISSIONS.filter(p => p.category === c.id).length})`,
+                icon: c.icon
+            }))
+        ];
+        tabsEl.innerHTML = tabDefs.map(t => {
+            const isActive = activePermCategoryFilter === t.id;
+            return `<button type="button" class="perm-cat-tab px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${isActive ? 'bg-hotel-primary text-white border-hotel-primary shadow-sm' : 'bg-gray-50 dark:bg-gray-750 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'}" data-category="${escapeHtml(t.id)}"><i class="fas ${escapeHtml(t.icon)} text-[11px]"></i><span>${escapeHtml(t.label)}</span></button>`;
+        }).join('');
+    }
 
-            return `
-                <td class="px-2 py-3 text-center">
-                    <input type="checkbox" 
-                           class="perm-checkbox w-4 h-4 text-hotel-primary rounded border-gray-300 dark:border-gray-600 focus:ring-hotel-accent cursor-pointer ${isAdmin ? 'opacity-60 cursor-not-allowed' : ''}" 
-                           data-role="${role}" 
-                           data-permission="${perm.id}" 
-                           ${isChecked ? 'checked' : ''} 
-                           ${isAdmin ? 'disabled' : ''}
-                           title="${isAdmin ? 'System Administrator always has full access' : `${role} - ${perm.label}`}">
-                </td>
-            `;
+    const htmlChunks = [];
+    PERMISSION_CATEGORIES.forEach(cat => {
+        const catPerms = AVAILABLE_PERMISSIONS.filter(p => p.category === cat.id);
+        if (catPerms.length === 0) return;
+
+        const quickToggles = roles.map(role => {
+            if (role === 'System Administrator') {
+                return `<td class="px-2 py-2 text-center text-[10px] font-bold text-purple-600 dark:text-purple-300">All</td>`;
+            }
+            return `<td class="px-2 py-2 text-center"><button type="button" class="perm-cat-toggle-btn text-[10px] font-semibold px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors" data-category="${escapeHtml(cat.id)}" data-role="${escapeHtml(role)}" title="Toggle all ${escapeHtml(cat.label)} permissions for ${escapeHtml(role)}">Toggle</button></td>`;
         }).join('');
 
-        return `
-            <tr class="hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors">
-                <td class="px-4 py-3">
-                    <div class="text-xs font-semibold text-gray-800 dark:text-gray-100">${perm.label}</div>
-                    <div class="text-[11px] text-gray-500 dark:text-gray-400">${perm.desc}</div>
+        htmlChunks.push(`
+            <tr class="perm-category-header bg-gray-100/90 dark:bg-gray-750/90" data-category="${escapeHtml(cat.id)}">
+                <td class="px-4 py-2 text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+                    <i class="fas ${escapeHtml(cat.icon)} mr-1.5 text-${escapeHtml(cat.color)}-600 dark:text-${escapeHtml(cat.color)}-400"></i>
+                    ${escapeHtml(cat.label)}
+                    <span class="ml-1.5 font-normal text-[11px] text-gray-500">(${catPerms.length})</span>
                 </td>
-                ${cellsHtml}
+                ${quickToggles}
             </tr>
-        `;
-    }).join('');
+        `);
+
+        catPerms.forEach(perm => {
+            const cellsHtml = roles.map(role => {
+                const isChecked = hasPermission(role, perm.id);
+                const isAdmin = role === 'System Administrator';
+                return `
+                    <td class="px-2 py-2.5 text-center">
+                        <input type="checkbox"
+                               class="perm-checkbox w-4 h-4 text-hotel-primary rounded border-gray-300 dark:border-gray-600 focus:ring-hotel-accent cursor-pointer ${isAdmin ? 'opacity-60 cursor-not-allowed' : ''}"
+                               data-role="${escapeHtml(role)}"
+                               data-permission="${escapeHtml(perm.id)}"
+                               data-category="${escapeHtml(cat.id)}"
+                               ${isChecked ? 'checked' : ''}
+                               ${isAdmin ? 'disabled' : ''}
+                               title="${isAdmin ? 'System Administrator always has full access' : `${role} - ${perm.label} (${perm.level})`}">
+                    </td>
+                `;
+            }).join('');
+
+            const lvlBadgeCls = levelClasses[perm.level] || levelClasses['Basic'];
+            const searchBlob = `${perm.label} ${perm.desc} ${perm.level} ${cat.label} ${perm.id}`;
+            htmlChunks.push(`
+                <tr class="perm-row hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors" data-category="${escapeHtml(cat.id)}" data-search="${escapeHtml(searchBlob)}">
+                    <td class="px-4 py-2.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-xs font-semibold text-gray-800 dark:text-gray-100">${escapeHtml(perm.label)}</span>
+                            <span class="inline-flex px-1.5 py-0.2 rounded-full text-[10px] font-bold border ${lvlBadgeCls}">${escapeHtml(perm.level)}</span>
+                        </div>
+                        <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${escapeHtml(perm.desc)}</div>
+                    </td>
+                    ${cellsHtml}
+                </tr>
+            `);
+        });
+    });
+
+    tbody.innerHTML = htmlChunks.join('');
+
+    if (!tbody.dataset.permEventsBound) {
+        tbody.dataset.permEventsBound = '1';
+        tbody.addEventListener('change', (e) => {
+            if (e.target.classList.contains('perm-checkbox')) {
+                syncPermissionMatrixSummary();
+            }
+        });
+        tbody.addEventListener('click', (e) => {
+            const btn = e.target.closest('.perm-cat-toggle-btn');
+            if (!btn) return;
+            const cat = btn.dataset.category;
+            const role = btn.dataset.role;
+            const targets = Array.from(tbody.querySelectorAll(`.perm-checkbox[data-category="${cat}"][data-role="${role}"]:not(:disabled)`));
+            if (targets.length === 0) return;
+            const allChecked = targets.every(cb => cb.checked);
+            targets.forEach(cb => { cb.checked = !allChecked; });
+            syncPermissionMatrixSummary();
+        });
+    }
+
+    const tabsContainer = document.getElementById('perm-category-tabs');
+    if (tabsContainer && !tabsContainer.dataset.permTabsBound) {
+        tabsContainer.dataset.permTabsBound = '1';
+        tabsContainer.addEventListener('click', (e) => {
+            const tab = e.target.closest('.perm-cat-tab');
+            if (!tab) return;
+            activePermCategoryFilter = tab.dataset.category || 'all';
+            renderPermissionsMatrix();
+            filterPermissionsMatrixRows();
+        });
+    }
+
+    const searchInp = document.getElementById('perm-search-input');
+    if (searchInp && !searchInp.dataset.permSearchBound) {
+        searchInp.dataset.permSearchBound = '1';
+        searchInp.addEventListener('input', filterPermissionsMatrixRows);
+    }
+
+    filterPermissionsMatrixRows();
+    syncPermissionMatrixSummary();
 }
 
 // ============================================================================
@@ -770,7 +931,12 @@ export function showItemModal(item = null) {
         modal.querySelector('#item-category').value = item.category;
         modal.querySelector('#item-unit').value = item.unit || 'Each';
         modal.querySelector('#item-package-size').value = item.packageSize || 1;
-        modal.querySelector('#item-stock').value = item.stock;
+        const canAdjustStock = hasPermission(state.userRole, 'adjust_inventory_stock');
+        const stockEl = modal.querySelector('#item-stock');
+        stockEl.value = item.stock;
+        stockEl.readOnly = !canAdjustStock;
+        stockEl.classList.toggle('opacity-70', !canAdjustStock);
+        stockEl.title = canAdjustStock ? '' : 'Adjust Inventory Stock permission required to change physical stock count';
         modal.querySelector('#item-min').value = item.min;
         modal.querySelector('#item-price').value = item.price || 0;
     } else {
@@ -1330,9 +1496,9 @@ export function showOrderPOModal(req) {
     const activeVendors = (state.vendorsCache || []).filter(v => (v.status || 'Active') !== 'Inactive');
     const vendorOptionsHtml = activeVendors.map(v => {
         const selected = (req.vendorId && req.vendorId === v.id) || (req.supplier && req.supplier.toLowerCase() === (v.name || '').toLowerCase()) ? 'selected' : '';
-        return `<option value="${escapeHtml(v.id)}" data-name="${escapeHtml(v.name)}" data-tin="${escapeHtml(v.tinNumber || '')}" data-terms="${escapeHtml(v.paymentTerms || 'Net 30')}" ${selected}>${escapeHtml(v.name)}${v.category ? ` (${escapeHtml(v.category)})` : ''}</option>`;
+        return `<option value="${escapeHtml(v.id)}" data-name="${escapeHtml(v.name)}" data-tin="${escapeHtml(v.tinNumber || '')}" data-terms="${escapeHtml(normalizePaymentTerm(v.paymentTerms))}" ${selected}>${escapeHtml(v.name)}${v.category ? ` (${escapeHtml(v.category)})` : ''}</option>`;
     }).join('');
-    const termsOptionsHtml = PAYMENT_TERMS.map(t => `<option value="${escapeHtml(t)}" ${(req.paymentTerms || 'Net 30') === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
+    const termsOptionsHtml = buildPaymentTermsOptions(req.paymentTerms);
 
     const itemsRowsHtml = items.map((item, idx) => {
         const approvedQty = Number(item.quantity || 0);
@@ -2362,21 +2528,21 @@ export function showRequestDetailsModal(req) {
         (req.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
 
     let actionBtnHtml = '';
-    if (!isPO && (req.status === 'Approved' || req.status === 'Partially Issued') && hasPermission(state.userRole, 'manage_inventory')) {
+    if (!isPO && (req.status === 'Approved' || req.status === 'Partially Issued') && hasPermission(state.userRole, 'issue_store_stock')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-issue-btn px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-hand-holding-box mr-1.5"></i>Issue Items</button>`;
-    } else if (isPO && req.status === 'Approved' && (state.userRole === 'Purchasing' || state.userRole === 'System Administrator')) {
+    } else if (isPO && req.status === 'Approved' && hasPermission(state.userRole, 'place_purchase_orders')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-order-btn px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-shopping-cart mr-1.5"></i>Place / Amend Order</button>`;
-    } else if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && hasPermission(state.userRole, 'manage_inventory')) {
+    } else if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && hasPermission(state.userRole, 'receive_po_goods')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-receive-btn px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-truck-loading mr-1.5"></i>Receive Goods</button>`;
-    } else if (hasUnissuedDelivered && hasPermission(state.userRole, 'manage_inventory') && req.department !== 'Store' && req.department !== 'Purchasing') {
+    } else if (hasUnissuedDelivered && hasPermission(state.userRole, 'issue_store_stock') && req.department !== 'Store' && req.department !== 'Purchasing') {
         actionBtnHtml = `<button type="button" class="modal-detail-action-issue-btn px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-hand-holding-box mr-1.5"></i>Issue to ${escapeHtml(req.department)}</button>`;
-    } else if (req.status === 'Qty Consent Pending' && (req.createdBy === state.userId || hasPermission(state.userRole, 'approve_requests') || normalizeRole(state.userRole) === 'System Administrator')) {
+    } else if (req.status === 'Qty Consent Pending' && (req.createdBy === state.userId || hasPermission(state.userRole, 'override_qty_consent'))) {
         actionBtnHtml = `
             <button type="button" class="accept-qty-shortage-btn px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-check mr-1.5"></i>Accept Reduced Qty</button>
             <button type="button" class="decline-qty-shortage-btn px-4 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-sm font-semibold transition-colors flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-pause mr-1.5"></i>Hold (Full Qty)</button>
-            <button type="button" class="cancel-request-btn px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-ban mr-1.5"></i>Cancel</button>
+            ${(req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request')) ? `<button type="button" class="cancel-request-btn px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-ban mr-1.5"></i>Cancel</button>` : ''}
         `;
-    } else if (req.status === 'Pending' && (req.createdBy === state.userId || normalizeRole(state.userRole) === 'System Administrator')) {
+    } else if (req.status === 'Pending' && (req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request'))) {
         actionBtnHtml = `<button type="button" class="cancel-request-btn px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-ban mr-1.5"></i>Cancel Request</button>`;
     }
 
@@ -2426,7 +2592,7 @@ export function showRequestDetailsModal(req) {
                 ${isPO && (req.supplier || req.expectedDeliveryDate || vendors.length > 0) ? `
                     <div class="bg-purple-50/70 dark:bg-purple-950/20 p-3 rounded-lg border border-purple-200/60 dark:border-purple-900/40 text-xs space-y-1">
                         <div class="font-bold text-purple-900 dark:text-purple-300">Vendor Purchase Details:</div>
-                        <div><span class="font-semibold">${vendors.length > 1 ? `Suppliers (${vendors.length}):` : 'Supplier:'}</span> ${escapeHtml(req.supplier || vendors.map(v => v.name).join(', ') || 'N/A')}${req.supplierTin ? ` &nbsp;|&nbsp; <span class="font-semibold">TIN:</span> ${escapeHtml(req.supplierTin)}` : ''}${req.paymentTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Terms:</span> ${escapeHtml(req.paymentTerms)}` : ''}</div>
+                        <div><span class="font-semibold">${vendors.length > 1 ? `Suppliers (${vendors.length}):` : 'Supplier:'}</span> ${escapeHtml(req.supplier || vendors.map(v => v.name).join(', ') || 'N/A')}${req.supplierTin ? ` &nbsp;|&nbsp; <span class="font-semibold">TIN:</span> ${escapeHtml(req.supplierTin)}` : ''}${req.paymentTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Terms:</span> ${escapeHtml(normalizePaymentTerm(req.paymentTerms))}` : ''}</div>
                         <div><span class="font-semibold">Order / Quote Ref:</span> ${escapeHtml(req.orderRef || 'N/A')}</div>
                         <div><span class="font-semibold">Expected Delivery:</span> ${escapeHtml(req.expectedDeliveryDate || 'N/A')}</div>
                         ${req.deliveryNote ? `<div><span class="font-semibold">Last Delivery Note / Inv #:</span> ${escapeHtml(req.deliveryNote)}</div>` : ''}
@@ -3129,12 +3295,12 @@ export function renderMyRequests(requests, searchTerm = '') {
             const hasUnissuedPOItems = po && ['Partially Received', 'Received', 'Partially Issued'].includes(req.status) &&
                 (req.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
 
-            if ((req.status === 'Pending' || req.status === 'Qty Consent Pending') && req.status === 'Pending' && (req.createdBy === state.userId || normalizeRole(state.userRole) === 'System Administrator')) {
+            if (req.status === 'Pending' && (req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request'))) {
                 contextualAction = `<button type="button" class="cancel-request-btn px-2 py-1 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Cancel Pending Request"><i class="fas fa-ban mr-1"></i>Cancel</button>`;
             } else if (!po) {
                 // Flow A: Requisition
                 if ((req.status === 'Approved' || req.status === 'Partially Issued')) {
-                    if (hasPermission(state.userRole, 'manage_inventory')) {
+                    if (hasPermission(state.userRole, 'issue_store_stock')) {
                         contextualAction = `<button class="issue-req-btn px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Issue items to department (decreases store stock)"><i class="fas fa-hand-holding-box mr-1"></i>Issue Items</button>`;
                     } else {
                         contextualAction = `<span class="text-xs text-amber-700 dark:text-amber-400 italic">Awaiting Storekeeper</span>`;
@@ -3145,18 +3311,19 @@ export function renderMyRequests(requests, searchTerm = '') {
             } else {
                 // Flow B: Purchase Order
                 if (req.status === 'Approved') {
-                    if (state.userRole === 'Purchasing' || state.userRole === 'System Administrator') {
+                    if (hasPermission(state.userRole, 'place_purchase_orders')) {
                         contextualAction = `<button class="order-po-btn px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Assign vendors & place order"><i class="fas fa-shopping-cart mr-1"></i>Place Order</button>`;
                     } else {
                         contextualAction = `<span class="text-xs text-purple-700 dark:text-purple-400 italic">Awaiting Purchasing</span>`;
                     }
                 } else if (req.status === 'Qty Consent Pending') {
-                    const canRespondShortage = req.createdBy === state.userId || hasPermission(state.userRole, 'approve_requests') || normalizeRole(state.userRole) === 'System Administrator';
+                    const canRespondShortage = req.createdBy === state.userId || hasPermission(state.userRole, 'override_qty_consent');
+                    const canCancelShortage = req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request');
                     if (canRespondShortage) {
                         contextualAction = `<div class="inline-flex flex-wrap gap-1 justify-end">
                             <button type="button" class="accept-qty-shortage-btn px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs font-semibold transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="${escapeHtml(req.shortageReason || 'Accept reduced quantity')}"><i class="fas fa-check mr-1"></i>Accept Qty</button>
                             <button type="button" class="decline-qty-shortage-btn px-2 py-1 border border-amber-400 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Decline partial qty & keep waiting for full qty">Hold</button>
-                            <button type="button" class="cancel-request-btn px-2 py-1 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Cancel request">Cancel</button>
+                            ${canCancelShortage ? `<button type="button" class="cancel-request-btn px-2 py-1 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Cancel request">Cancel</button>` : ''}
                         </div>`;
                     } else {
                         contextualAction = `<span class="text-xs text-orange-700 dark:text-orange-300 font-semibold italic">Awaiting Dept Qty Consent</span>`;
@@ -3164,14 +3331,14 @@ export function renderMyRequests(requests, searchTerm = '') {
                 } else if (req.status === 'Amendment Pending') {
                     contextualAction = `<span class="text-xs text-amber-700 dark:text-amber-300 font-semibold italic">Awaiting Price Approval</span>`;
                 } else if (req.status === 'Ordered' || req.status === 'Partially Received') {
-                    if (hasPermission(state.userRole, 'manage_inventory')) {
+                    if (hasPermission(state.userRole, 'receive_po_goods')) {
                         contextualAction = `<button class="receive-po-goods-btn px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Receive goods into store (increases stock)"><i class="fas fa-truck-loading mr-1"></i>Receive Goods</button>`;
                     } else {
                         contextualAction = `<span class="text-xs text-blue-700 dark:text-blue-400 italic">Awaiting Delivery</span>`;
                     }
                 } else if (req.status === 'Received' || req.status === 'Partially Issued' || req.status === 'Issued') {
                     const grnBtn = `<button type="button" class="download-grn-pdf-btn px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1" data-id="${escapeHtml(req.id)}" title="Download Goods Received Note PDF"><i class="fas fa-clipboard-check mr-1"></i>GRN</button>`;
-                    const issueDeptBtn = (hasUnissuedPOItems && hasPermission(state.userRole, 'manage_inventory') && req.department !== 'Store' && req.department !== 'Purchasing')
+                    const issueDeptBtn = (hasUnissuedPOItems && hasPermission(state.userRole, 'issue_store_stock') && req.department !== 'Store' && req.department !== 'Purchasing')
                         ? `<button type="button" class="issue-req-btn px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Issue delivered items directly to ${escapeHtml(req.department)}"><i class="fas fa-hand-holding-box mr-1"></i>Issue to Dept</button>`
                         : (req.status === 'Issued'
                             ? `<span class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center"><i class="fas fa-check-double mr-1"></i>Issued</span>`
@@ -3446,7 +3613,12 @@ export function renderInventory(items, searchTerm = '') {
     const emptyState = document.getElementById('inventory-empty');
     if (!tableBody || !emptyState) return;
 
-    const canEdit = state.userRole === 'System Administrator' || hasPermission(state.userRole, 'manage_inventory');
+    const canReceiveInv = hasPermission(state.userRole, 'receive_po_goods');
+    const canIssueInv = hasPermission(state.userRole, 'issue_store_stock');
+    const canAuditInv = hasPermission(state.userRole, 'view_audit_logs') || hasPermission(state.userRole, 'manage_inventory');
+    const canEditSku = hasPermission(state.userRole, 'manage_inventory');
+    const canDeleteSku = hasPermission(state.userRole, 'delete_inventory_items');
+    const canEdit = canReceiveInv || canIssueInv || canAuditInv || canEditSku || canDeleteSku;
     let itemsToDisplay = [...items];
 
     if (searchTerm) {
@@ -3495,21 +3667,11 @@ export function renderInventory(items, searchTerm = '') {
         const actionsHtml = canEdit ? `
             <td class="px-3 md:px-4 py-2.5 whitespace-nowrap text-right text-sm">
                 <div class="inline-flex items-center space-x-1">
-                    <button data-id="${safeId}" class="receive-item-btn p-1.5 text-emerald-600 hover:text-emerald-800 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded transition-colors" title="Receive / Fill Store (Stock In)">
-                        <i class="fas fa-arrow-circle-down"></i>
-                    </button>
-                    <button data-id="${safeId}" class="issue-item-btn p-1.5 text-blue-600 hover:text-blue-800 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded transition-colors" title="Issue / Check Out stock to department" ${item.stock <= 0 ? 'disabled style="opacity: 0.35; cursor: not-allowed;"' : ''}>
-                        <i class="fas fa-dolly"></i>
-                    </button>
-                    <button data-id="${safeId}" class="view-item-history-btn p-1.5 text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded transition-colors" aria-label="View history" title="View Audit Trail & Movement History">
-                        <i class="fas fa-history"></i>
-                    </button>
-                    <button data-id="${safeId}" class="edit-item-btn p-1.5 text-hotel-accent hover:text-hotel-secondary hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded transition-colors" aria-label="Edit item" title="Edit Item Details & Adjust Stock">
-                        <i class="fas fa-edit"></i>
-                    </button>
-                    <button data-id="${safeId}" class="delete-item-btn p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50 rounded transition-colors" aria-label="Delete item" title="Delete Item">
-                        <i class="fas fa-trash"></i>
-                    </button>
+                    ${canReceiveInv ? `<button data-id="${safeId}" class="receive-item-btn p-1.5 text-emerald-600 hover:text-emerald-800 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded transition-colors" title="Receive / Fill Store (Stock In)"><i class="fas fa-arrow-circle-down"></i></button>` : ''}
+                    ${canIssueInv ? `<button data-id="${safeId}" class="issue-item-btn p-1.5 text-blue-600 hover:text-blue-800 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded transition-colors" title="Issue / Check Out stock to department" ${item.stock <= 0 ? 'disabled style="opacity: 0.35; cursor: not-allowed;"' : ''}><i class="fas fa-dolly"></i></button>` : ''}
+                    ${canAuditInv ? `<button data-id="${safeId}" class="view-item-history-btn p-1.5 text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded transition-colors" aria-label="View history" title="View Audit Trail & Movement History"><i class="fas fa-history"></i></button>` : ''}
+                    ${canEditSku ? `<button data-id="${safeId}" class="edit-item-btn p-1.5 text-hotel-accent hover:text-hotel-secondary hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded transition-colors" aria-label="Edit item" title="Edit Item Details & Adjust Stock"><i class="fas fa-edit"></i></button>` : ''}
+                    ${canDeleteSku ? `<button data-id="${safeId}" class="delete-item-btn p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50 rounded transition-colors" aria-label="Delete item" title="Delete Item"><i class="fas fa-trash"></i></button>` : ''}
                 </div>
             </td>` : '';
         return `
@@ -4780,12 +4942,12 @@ export function updateSidebarBadges() {
     }
 
     if (storeBadge || mobileStoreBadge) {
-        const canSeeStore = hasPermission(state.userRole, 'manage_inventory');
-        const pendingStore = canSeeStore
+        const canIssueStore = hasPermission(state.userRole, 'issue_store_stock');
+        const canReceiveStore = hasPermission(state.userRole, 'receive_po_goods');
+        const pendingStore = (canIssueStore || canReceiveStore)
             ? requests.filter(r =>
-                ((r.status === 'Approved' || r.status === 'Partially Issued') && !isPurchaseRequest(r)) ||
-                (r.status === 'Ordered' || r.status === 'Partially Received') ||
-                isPendingDepartmentHandoverPO(r)
+                (canIssueStore && (((r.status === 'Approved' || r.status === 'Partially Issued') && !isPurchaseRequest(r)) || isPendingDepartmentHandoverPO(r))) ||
+                (canReceiveStore && (r.status === 'Ordered' || r.status === 'Partially Received'))
             ).length
             : 0;
         [storeBadge, mobileStoreBadge].forEach(badge => {
@@ -4808,22 +4970,27 @@ export function renderStoreOperations() {
     const container = document.getElementById('store-operations-action-center');
     if (!container) return;
 
-    const isStoreStaff = hasPermission(state.userRole, 'manage_inventory');
-    if (!isStoreStaff) {
+    const canIssueStore = hasPermission(state.userRole, 'issue_store_stock');
+    const canReceiveStore = hasPermission(state.userRole, 'receive_po_goods');
+    if (!canIssueStore && !canReceiveStore) {
         container.classList.add('hidden');
         container.innerHTML = '';
         return;
     }
 
     const requests = state.allRequestsCache || [];
-    const requisitionsToIssue = requests.filter(r =>
-        ((r.status === 'Approved' || r.status === 'Partially Issued') &&
-        (r.requestType === 'requisition' || r.requestType === 'Requisition' || !isPurchaseRequest(r))) ||
-        isPendingDepartmentHandoverPO(r)
-    );
-    const posToReceive = requests.filter(r =>
-        (r.status === 'Ordered' || r.status === 'Partially Received')
-    );
+    const requisitionsToIssue = canIssueStore
+        ? requests.filter(r =>
+            ((r.status === 'Approved' || r.status === 'Partially Issued') &&
+            (r.requestType === 'requisition' || r.requestType === 'Requisition' || !isPurchaseRequest(r))) ||
+            isPendingDepartmentHandoverPO(r)
+        )
+        : [];
+    const posToReceive = canReceiveStore
+        ? requests.filter(r =>
+            (r.status === 'Ordered' || r.status === 'Partially Received')
+        )
+        : [];
 
     const totalCount = requisitionsToIssue.length + posToReceive.length;
     if (totalCount === 0) {
@@ -5002,7 +5169,7 @@ export function updateAdminBackupReminder() {
     const banner = document.getElementById('admin-backup-reminder');
     if (!banner) return;
 
-    if (normalizeRole(state.userRole) !== 'System Administrator') {
+    if (!hasPermission(state.userRole, 'manage_backups')) {
         banner.classList.add('hidden');
         banner.innerHTML = '';
         return;
@@ -5199,6 +5366,12 @@ export function renderRestorePreview() {
 // Approved Vendors & Suppliers Directory UI
 // ============================================================================
 
+function buildPaymentTermsOptions(selectedValue = DEFAULT_PAYMENT_TERM) {
+    const normalized = normalizePaymentTerm(selectedValue);
+    const options = PAYMENT_TERMS.includes(normalized) ? PAYMENT_TERMS : [normalized, ...PAYMENT_TERMS];
+    return options.map(t => `<option value="${escapeHtml(t)}" ${t === normalized ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
+}
+
 export function renderVendorsTable(vendors, searchTerm = '') {
     const tbody = document.getElementById('vendors-table');
     const emptyEl = document.getElementById('vendors-empty');
@@ -5274,7 +5447,7 @@ export function renderVendorsTable(vendors, searchTerm = '') {
                     <div class="text-gray-500 dark:text-gray-400">${escapeHtml(v.phone || '')}</div>
                 </td>
                 <td class="px-4 py-3 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300">${escapeHtml(v.category || 'General')}</td>
-                <td class="px-4 py-3 whitespace-nowrap text-xs font-semibold text-indigo-700 dark:text-indigo-300">${escapeHtml(v.paymentTerms || 'Net 30')}</td>
+                <td class="px-4 py-3 whitespace-nowrap text-xs font-semibold text-indigo-700 dark:text-indigo-300">${escapeHtml(normalizePaymentTerm(v.paymentTerms))}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-center text-xs font-bold text-gray-800 dark:text-gray-200">${poCount}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-xs">
                     <span class="px-2 py-0.5 rounded-full font-semibold ${isActive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200' : 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300'}">${isActive ? 'Active' : 'Inactive'}</span>
@@ -5299,7 +5472,7 @@ export function showVendorModal(vendor = null) {
 
     const cats = ['General / Multi-Category', ...INVENTORY_CATEGORIES];
     const selectedCat = vendor?.category || 'General / Multi-Category';
-    const selectedTerms = vendor?.paymentTerms || 'Net 30';
+    const selectedTerms = normalizePaymentTerm(vendor?.paymentTerms);
     const selectedStatus = vendor?.status || 'Active';
 
     modal.innerHTML = `
@@ -5348,7 +5521,7 @@ export function showVendorModal(vendor = null) {
                     <div>
                         <label for="vendor-terms" class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">Payment Terms</label>
                         <select id="vendor-terms" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
-                            ${PAYMENT_TERMS.map(t => `<option value="${escapeHtml(t)}" ${t === selectedTerms ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+                            ${buildPaymentTermsOptions(selectedTerms)}
                         </select>
                     </div>
                     <div>
