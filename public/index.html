@@ -7,7 +7,10 @@
     <meta name="mobile-web-app-capable" content="yes">
     <title>Hotel Purchase Order System</title>
     <link rel="manifest" href="/manifest.json">
-    <link rel="icon" href="data:image/svg+xml,%3csvg width='32' height='32' viewBox='0 0 32 32' fill='none' xmlns='http://www.w3.org/2000/svg'%3e%3cstyle%3e.bg %7b fill: %23e0f2fe; %7d .fg %7b fill: %231a365d; %7d @media (prefers-color-scheme: dark) %7b .bg %7b fill: %231a365d; %7d .fg %7b fill: %2390cdf4; %7d %7d%3c/style%3e%3crect class='bg' width='32' height='32' rx='6'/%3e%3cpath class='fg' fill-rule='evenodd' clip-rule='evenodd' d='M16 5L25 10V24H7V10L16 5ZM18 12H14V16H18V12ZM14 18H18V22H14V18Z'/%3e%3c/svg%3e">
+    <link rel="icon" type="image/svg+xml" href="/icon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png">
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 
     <!-- CSS Framework -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -57,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.6">
+    <link rel="stylesheet" href="/css/styles.css?v=3.8.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -79,7 +82,11 @@
     <!-- Login Page -->
     <div id="login-page" class="fixed inset-0 z-50">
         <div class="login-card">
-            <h2 class="text-3xl font-bold text-center text-hotel-primary mb-8">Welcome Back!</h2>
+            <div class="flex flex-col items-center mb-4">
+                <img src="/icon.svg" alt="Hotel PO System Logo" class="w-16 h-16 rounded-2xl shadow-lg mb-2.5">
+                <span class="text-xs font-bold uppercase tracking-widest text-hotel-accent dark:text-blue-300">Hotel PO System</span>
+            </div>
+            <h2 class="text-3xl font-bold text-center text-hotel-primary mb-6">Welcome Back!</h2>
             <form id="login-form">
                 <div class="mb-5">
                     <label for="email" class="block text-sm font-medium text-gray-700 mb-2">Email Address</label>
@@ -103,45 +110,142 @@
         <div class="floating-action-btn" title="New Request" onclick="document.querySelector('[data-section=\'new-request\']').click()">
           <i class="fas fa-plus"></i>
         </div>
+        <!-- Mobile / Tablet Sidebar Backdrop (< 1024px drawer) -->
+        <button type="button" id="sidebar-backdrop" class="sidebar-backdrop fixed inset-0 bg-slate-950/60 backdrop-blur-[2px] z-[55] hidden lg:hidden" aria-label="Close navigation menu" tabindex="-1"></button>
+
         <!-- Sidebar -->
-        <div class="sidebar bg-hotel-primary text-white w-64 flex-shrink-0 transition-colors duration-300">
-            <div class="p-4 flex items-center justify-between border-b border-hotel-secondary">
-                <h1 id="sidebar-hotel-title" class="text-xl font-bold truncate">Hotel PO System</h1>
-                <button id="mobile-menu-close" class="p-2 hover:bg-hotel-secondary rounded transition-colors" aria-label="Close menu" title="Close menu"><i class="fas fa-times"></i></button>
-            </div>
-            <nav class="p-4 flex flex-col h-full">
-                <div class="mb-6">
-                    <h2 class="text-sm uppercase text-hotel-accent mb-2">Main Menu</h2>
-                    <ul>
-                        <li class="mb-2"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="dashboard"><i class="fas fa-tachometer-alt mr-2 w-5"></i> Dashboard</a></li>
-                        <li class="mb-2"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="new-request"><i class="fas fa-plus-circle mr-2 w-5"></i> New Request</a></li>
-                        <li class="mb-2"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="my-requests"><i class="fas fa-list mr-2 w-5"></i> My Requests</a></li>
-                        <li class="mb-2 requires-role" data-role="General Manager, System Administrator"><a href="#" class="nav-link flex items-center justify-between p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="approvals"><span><i class="fas fa-check-circle mr-2 w-5"></i> Approvals</span><span id="sidebar-approvals-badge" class="px-2 py-0.5 text-xs bg-amber-400 text-gray-900 rounded-full font-bold hidden">0</span></a></li>
-                        <li class="mb-2 requires-role" data-role="General Manager, System Administrator"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="budgeting"><i class="fas fa-coins mr-2 w-5"></i> Budgeting</a></li>
-                        <li class="mb-2 requires-role" data-role="System Administrator, Storekeeper, Store Keeper, Purchasing"><a href="#" class="nav-link flex items-center justify-between p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="inventory"><span><i class="fas fa-boxes mr-2 w-5"></i> Inventory &amp; Store</span><span id="sidebar-store-badge" class="px-2 py-0.5 text-xs bg-emerald-400 text-gray-900 rounded-full font-bold hidden">0</span></a></li>
-                        <li class="mb-2 requires-role" data-permission="manage_vendors"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="vendors"><i class="fas fa-handshake mr-2 w-5"></i> Vendors &amp; Suppliers</a></li>
-                        <li class="mb-2 requires-role" data-role="General Manager, System Administrator, Purchasing, Storekeeper, Store Keeper"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="reports"><i class="fas fa-chart-pie mr-2 w-5"></i> Reports</a></li>
-                        <li class="mb-2 requires-role" data-role="System Administrator"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="user-management"><i class="fas fa-users-cog mr-2 w-5"></i> User Management</a></li>
-                        <li class="mb-2 requires-role" data-role="System Administrator"><a href="#" class="nav-link flex items-center p-2 rounded hover:bg-hotel-secondary transition-colors" data-section="settings"><i class="fas fa-sliders-h mr-2 w-5"></i> Settings & Roles</a></li>
-                    </ul>
+        <aside id="app-sidebar" class="sidebar bg-hotel-primary text-white w-64 flex-shrink-0 flex flex-col transition-all duration-300" aria-label="Primary navigation">
+            <div class="sidebar-header h-16 px-3.5 flex items-center justify-between gap-2 border-b border-white/10 flex-shrink-0">
+                <div class="sidebar-brand flex items-center gap-2.5 min-w-0">
+                    <img src="/icon.svg" alt="Hotel PO" class="w-8 h-8 rounded-lg shadow-sm flex-shrink-0 border border-white/20">
+                    <h1 id="sidebar-hotel-title" class="sidebar-brand-title text-base font-bold tracking-tight truncate">Hotel PO System</h1>
                 </div>
-                <div class="mt-auto user-info-section">
-                     <h2 class="text-sm uppercase text-hotel-accent mb-2">User Info</h2>
-                     <div class="p-2 text-xs break-all space-y-2">
-                        <div><p class="font-semibold">Email:</p><p id="user-email-display">Not signed in</p></div>
-                        <div><p class="font-semibold">Role:</p><p id="user-role-display">N/A</p></div>
-                        <div><p class="font-semibold">Department:</p><p id="user-department-display">N/A</p></div>
-                     </div>
+                <button type="button" id="mobile-menu-close" class="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors flex-shrink-0" aria-label="Close menu" title="Close menu">
+                    <i class="fas fa-times text-base" aria-hidden="true"></i>
+                </button>
+                <button type="button" id="sidebar-collapse-btn" class="hidden lg:inline-flex min-w-[36px] min-h-[36px] items-center justify-center rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors flex-shrink-0" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse sidebar">
+                    <i class="fas fa-chevron-left text-xs transition-transform duration-200" aria-hidden="true"></i>
+                </button>
+            </div>
+            <nav class="sidebar-nav flex-1 min-h-0 flex flex-col" aria-label="Sidebar sections">
+                <div class="sidebar-scroll flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 space-y-5">
+                    <div class="sidebar-nav-group">
+                        <h2 class="sidebar-group-heading px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-hotel-accent">Workspace</h2>
+                        <ul class="space-y-1">
+                            <li>
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="dashboard" title="Dashboard">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-tachometer-alt w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Dashboard</span>
+                                    </span>
+                                </button>
+                            </li>
+                            <li>
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="new-request" title="New Request">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-plus-circle w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">New Request</span>
+                                    </span>
+                                </button>
+                            </li>
+                            <li>
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="my-requests" title="My Requests">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-list w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">My Requests</span>
+                                    </span>
+                                </button>
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div class="sidebar-nav-group">
+                        <h2 class="sidebar-group-heading px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-hotel-accent">Operations</h2>
+                        <ul class="space-y-1">
+                            <li class="requires-role" data-role="General Manager, System Administrator">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors relative" data-section="approvals" title="Approvals">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-check-circle w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Approvals</span>
+                                    </span>
+                                    <span id="sidebar-approvals-badge" class="sidebar-badge px-2 py-0.5 text-xs bg-amber-400 text-gray-900 rounded-full font-bold hidden">0</span>
+                                </button>
+                            </li>
+                            <li class="requires-role" data-role="General Manager, System Administrator">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="budgeting" title="Budgeting">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-coins w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Budgeting</span>
+                                    </span>
+                                </button>
+                            </li>
+                            <li class="requires-role" data-role="System Administrator, Storekeeper, Store Keeper, Purchasing">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors relative" data-section="inventory" title="Inventory & Store">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-boxes w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Inventory &amp; Store</span>
+                                    </span>
+                                    <span id="sidebar-store-badge" class="sidebar-badge px-2 py-0.5 text-xs bg-emerald-400 text-gray-900 rounded-full font-bold hidden">0</span>
+                                </button>
+                            </li>
+                            <li class="requires-role" data-permission="manage_vendors">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="vendors" title="Vendors & Suppliers">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-handshake w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Vendors &amp; Suppliers</span>
+                                    </span>
+                                </button>
+                            </li>
+                            <li class="requires-role" data-role="General Manager, System Administrator, Purchasing, Storekeeper, Store Keeper">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="reports" title="Reports">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-chart-pie w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Reports</span>
+                                    </span>
+                                </button>
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div class="sidebar-nav-group">
+                        <h2 class="sidebar-group-heading px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-hotel-accent">Administration</h2>
+                        <ul class="space-y-1">
+                            <li class="requires-role" data-role="System Administrator">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="user-management" title="User Management">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-users-cog w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">User Management</span>
+                                    </span>
+                                </button>
+                            </li>
+                            <li class="requires-role" data-role="System Administrator">
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="settings" title="Settings & Roles">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-sliders-h w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Settings &amp; Roles</span>
+                                    </span>
+                                </button>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="sidebar-footer user-info-section mt-auto border-t border-white/10 bg-black/15 p-3 flex-shrink-0">
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                        <span id="user-role-display" class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/15 text-hotel-accent truncate">N/A</span>
+                        <span id="user-department-display" class="text-[11px] text-white/75 truncate">N/A</span>
+                    </div>
+                    <p id="user-email-display" class="text-xs text-white/90 truncate font-medium">Not signed in</p>
                 </div>
             </nav>
-        </div>
+        </aside>
 
         <!-- Main Content -->
         <div class="flex-1 min-w-0 flex flex-col overflow-hidden">
             <header class="bg-white shadow-sm transition-colors duration-300">
                 <div class="flex items-center justify-between px-3 py-3 md:p-4 gap-2">
                     <div class="flex items-center min-w-0">
-                        <button id="mobile-menu-open" class="mr-3 p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex-shrink-0 transition-colors" aria-label="Open menu" title="Menu"><i class="fas fa-bars text-lg"></i></button>
+                        <button type="button" id="mobile-menu-open" class="lg:hidden mr-2 md:mr-3 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 flex-shrink-0 transition-colors" aria-label="Open navigation menu" aria-controls="app-sidebar" aria-expanded="false" title="Menu"><i class="fas fa-bars text-lg" aria-hidden="true"></i></button>
+                        <img src="/icon.svg" alt="Hotel PO" class="w-7 h-7 rounded-md shadow-sm mr-2 flex-shrink-0">
                         <h2 id="page-title" class="text-lg md:text-xl font-semibold truncate">Dashboard</h2>
                     </div>
                     <div class="flex items-center space-x-2 md:space-x-3 flex-shrink-0">
@@ -220,29 +324,29 @@
                     </div>
 
                     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-                        <div class="bg-white p-6 rounded-xl shadow-lg lg:col-span-2 transition-shadow duration-200">
+                        <div class="bg-white p-6 rounded-xl shadow-lg lg:col-span-2 min-w-0 transition-shadow duration-200">
                              <h3 class="font-semibold text-lg mb-4 text-gray-800 dark:text-gray-200">Requests per Month (Last 12 Months)</h3>
                              <div class="chart-container"><canvas id="requestsOverTimeChart"></canvas></div>
                         </div>
-                        <div class="bg-white p-6 rounded-xl shadow-lg transition-shadow duration-200">
+                        <div class="bg-white p-6 rounded-xl shadow-lg min-w-0 transition-shadow duration-200">
                             <h3 class="font-semibold text-lg mb-4 text-gray-800 dark:text-gray-200">Quick Actions</h3>
                             <div class="space-y-4">
-                                <button data-section="new-request" class="nav-link w-full flex items-center justify-between p-3 bg-hotel-primary text-white rounded-lg hover:bg-hotel-secondary transition-all duration-200 transform hover:scale-105"><span>New Purchase Request</span><i class="fas fa-plus"></i></button>
+                                <button data-section="new-request" class="nav-link requires-role w-full flex items-center justify-between p-3 bg-hotel-primary text-white rounded-lg hover:bg-hotel-secondary transition-all duration-200 transform hover:scale-105" data-permission="create_request"><span>New Purchase Request</span><i class="fas fa-plus"></i></button>
                                 <button data-section="my-requests" class="nav-link w-full flex items-center justify-between p-3 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-all duration-200 transform hover:scale-105"><span>View My Requests</span><i class="fas fa-list"></i></button>
-                                <button data-section="approvals" class="nav-link requires-role w-full flex items-center justify-between p-3 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-all duration-200 transform hover:scale-105" data-role="General Manager"><span>Pending Approvals</span><i class="fas fa-check-circle"></i></button>
-                                <button data-section="reports" class="nav-link requires-role w-full flex items-center justify-between p-3 bg-purple-500 text-white rounded-lg hover:bg-purple-600 transition-all duration-200 transform hover:scale-105" data-role="General Manager, System Administrator, Purchasing"><span>Generate Report</span><i class="fas fa-chart-pie"></i></button>
+                                <button data-section="approvals" class="nav-link requires-role w-full flex items-center justify-between p-3 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-all duration-200 transform hover:scale-105" data-permission="approve_requests,approve_requisitions"><span>Pending Approvals</span><i class="fas fa-check-circle"></i></button>
+                                <button data-section="reports" class="nav-link requires-role w-full flex items-center justify-between p-3 bg-purple-500 text-white rounded-lg hover:bg-purple-600 transition-all duration-200 transform hover:scale-105" data-permission="view_reports"><span>Generate Report</span><i class="fas fa-chart-pie"></i></button>
                             </div>
                         </div>
                     </div>
 
                     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-                         <div class="bg-white p-6 rounded-xl shadow-lg lg:col-span-2 transition-shadow duration-200">
+                         <div class="bg-white p-6 rounded-xl shadow-lg lg:col-span-2 min-w-0 transition-shadow duration-200">
                             <div class="flex justify-between items-center mb-4">
                                 <h3 class="font-semibold text-lg text-gray-800 dark:text-gray-200">Recent Requests</h3>
                                 <button id="clear-dashboard-filter-btn" class="px-3 py-1 bg-gray-200 dark:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-md text-sm hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors hidden">Clear Filter</button>
                             </div>
-                            <div class="overflow-x-auto">
-                                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                            <div class="overflow-x-auto mobile-cards-wrap">
+                                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 mobile-cards-table mobile-cards-dashboard">
                                     <thead class="bg-gray-50 dark:bg-gray-800">
                                         <tr>
                                             <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Request ID</th>
@@ -256,7 +360,7 @@
                             </div>
                              <div id="dashboard-requests-empty" class="text-center p-4 text-gray-500 hidden">No recent requests.</div>
                         </div>
-                        <div class="bg-white p-6 rounded-xl shadow-lg transition-shadow duration-200">
+                        <div class="bg-white p-6 rounded-xl shadow-lg min-w-0 transition-shadow duration-200">
                             <h3 class="font-semibold text-lg mb-4 text-gray-800 dark:text-gray-200">Request Status Overview</h3>
                             <div class="chart-container"><canvas id="requestsStatusChart"></canvas></div>
                         </div>
@@ -328,12 +432,21 @@
                                         <input type="radio" name="req-type" id="req-type-po" value="Purchase Order" class="mt-1 text-hotel-accent focus:ring-hotel-accent">
                                         <div class="ml-3">
                                             <span class="block text-sm font-semibold text-gray-800 dark:text-gray-100 flex items-center">
-                                                <i class="fas fa-truck-loading text-emerald-500 mr-2"></i> Purchase Order (Restock Store)
+                                                <i class="fas fa-truck-loading text-emerald-500 mr-2"></i> Purchase Order (External Vendor)
                                             </span>
                                             <span class="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                                                Purchased from outside vendor. When delivered, Storekeeper checks goods in and <b>store inventory increases (+)</b>.
+                                                Purchased from outside vendor. When delivered, Storekeeper logs receipt &amp; GRN (store stock +) and can hand items directly to your department.
                                             </span>
                                         </div>
+                                    </label>
+                                </div>
+                                <div id="req-po-direct-issue-wrap" class="hidden mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+                                    <label class="flex items-start gap-2.5 text-xs text-gray-700 dark:text-gray-200 cursor-pointer">
+                                        <input type="checkbox" id="req-for-dept-use" class="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500" checked>
+                                        <span>
+                                            <strong class="block text-emerald-800 dark:text-emerald-300">Deliver directly to my department upon arrival (finish on this same request)</strong>
+                                            <span class="text-gray-500 dark:text-gray-400">Storekeeper receives into store, prints GRN, and can immediately issue these items to your department without needing a second Store Requisition. Uncheck to restock Store shelves only.</span>
+                                        </span>
                                     </label>
                                 </div>
                             </div>
@@ -367,18 +480,20 @@
                                             <span>Items Subtotal:</span>
                                             <span id="req-subtotal-display" class="font-semibold">Birr 0.00</span>
                                         </div>
-                                        <div class="flex justify-between items-center gap-2">
-                                            <label for="req-discount" class="text-gray-600 dark:text-gray-300 whitespace-nowrap">Discount (<span class="req-currency-inline">Birr</span>):</label>
-                                            <input type="number" step="0.01" min="0" value="0" id="req-discount" class="w-28 p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
-                                        </div>
-                                        <div class="flex justify-between items-center gap-2">
-                                            <div class="flex items-center gap-1.5">
-                                                <label for="req-tax-rate" class="text-gray-600 dark:text-gray-300 whitespace-nowrap"><span id="req-tax-label-text">VAT</span> (%):</label>
-                                                <button type="button" id="req-apply-15-vat-btn" class="px-1.5 py-0.5 text-[10px] rounded bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/50 text-blue-700 dark:text-blue-200 font-semibold" title="Set 15% VAT">15%</button>
+                                        <div id="req-po-financials" class="hidden space-y-2">
+                                            <div class="flex justify-between items-center gap-2">
+                                                <label for="req-discount" class="text-gray-600 dark:text-gray-300 whitespace-nowrap">Discount (<span class="req-currency-inline">Birr</span>):</label>
+                                                <input type="number" step="0.01" min="0" value="0" id="req-discount" class="w-28 p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
                                             </div>
-                                            <div class="flex items-center gap-2">
-                                                <input type="number" step="0.1" min="0" max="100" value="0" id="req-tax-rate" class="w-20 p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
-                                                <span id="req-tax-display" class="w-24 text-right font-semibold text-gray-700 dark:text-gray-200">Birr 0.00</span>
+                                            <div class="flex justify-between items-center gap-2">
+                                                <div class="flex items-center gap-1.5">
+                                                    <label for="req-tax-rate" class="text-gray-600 dark:text-gray-300 whitespace-nowrap"><span id="req-tax-label-text">VAT</span> (%):</label>
+                                                    <button type="button" id="req-apply-15-vat-btn" class="px-1.5 py-0.5 text-[10px] rounded bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/50 text-blue-700 dark:text-blue-200 font-semibold" title="Set 15% VAT">15%</button>
+                                                </div>
+                                                <div class="flex items-center gap-2 flex-wrap justify-end">
+                                                    <input type="number" step="0.1" min="0" max="100" value="0" id="req-tax-rate" class="w-16 sm:w-20 p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                                                    <span id="req-tax-display" class="min-w-[4.5rem] text-right font-semibold text-gray-700 dark:text-gray-200">Birr 0.00</span>
+                                                </div>
                                             </div>
                                         </div>
                                         <div class="flex justify-between items-center pt-2 border-t border-gray-200 dark:border-gray-600">
@@ -424,8 +539,8 @@
                             <input type="text" id="my-requests-search" placeholder="Search by department, item name, supplier, status..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent transition-colors">
                         </div>
 
-                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 mobile-cards-wrap">
+                            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm mobile-cards-table mobile-cards-requests">
                                 <thead class="bg-gray-50 dark:bg-gray-750">
                                     <tr>
                                         <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Date</th>
@@ -478,13 +593,13 @@
                                 <button id="open-stocktake-btn" class="px-3 py-1.5 bg-violet-600 text-white rounded-lg hover:bg-violet-700 requires-role transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" data-permission="manage_inventory" title="Print physical count sheet and post stocktake count variances">
                                     <i class="fas fa-clipboard-check mr-1.5"></i> Stocktake
                                 </button>
-                                <button id="show-receive-modal-btn" class="px-3 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 requires-role transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" data-role="System Administrator, Storekeeper, Store Keeper, Purchasing" title="Receive incoming vendor shipment into hotel store">
+                                <button id="show-receive-modal-btn" class="px-3 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 requires-role transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" data-permission="manage_inventory" title="Receive incoming vendor shipment into hotel store">
                                     <i class="fas fa-arrow-circle-down mr-1.5"></i> Fill Store
                                 </button>
-                                <button id="quick-order-low-stock-btn" class="px-3 py-1.5 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" title="Auto-create purchase request for items below minimum level">
+                                <button id="quick-order-low-stock-btn" class="px-3 py-1.5 bg-amber-600 text-white rounded-lg hover:bg-amber-700 requires-role transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" data-permission="create_request" title="Auto-create purchase request for items below minimum level">
                                     <i class="fas fa-cart-plus mr-1.5"></i> Restock Low
                                 </button>
-                                <button id="show-add-item-modal-btn" class="px-3.5 py-1.5 bg-hotel-primary text-white rounded-lg hover:bg-hotel-secondary requires-role transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" data-role="System Administrator, Storekeeper, Store Keeper, Purchasing">
+                                <button id="show-add-item-modal-btn" class="px-3.5 py-1.5 bg-hotel-primary text-white rounded-lg hover:bg-hotel-secondary requires-role transition-colors flex items-center justify-center text-xs font-semibold shadow-sm" data-permission="manage_inventory">
                                     <i class="fas fa-plus mr-1.5"></i> Add Item
                                 </button>
                             </div>
@@ -494,8 +609,8 @@
                         <div class="mb-4">
                             <input type="text" id="inventory-search" placeholder="Search inventory by name or category..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent transition-colors">
                         </div>
-                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                            <table id="inventory-table-element" class="w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 mobile-cards-wrap">
+                            <table id="inventory-table-element" class="w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm mobile-cards-table mobile-cards-inventory">
                                 <thead class="bg-gray-50 dark:bg-gray-750">
                                   <tr>
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors" data-sort="name">Item Name <i class="fas fa-sort text-gray-400 ml-1"></i></th>
@@ -504,7 +619,7 @@
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors" data-sort="stock">Stock <i class="fas fa-sort text-gray-400 ml-1"></i></th>
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Min. Level</th>
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Status</th>
-                                    <th class="px-3 md:px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider requires-role" data-role="System Administrator, Storekeeper, Store Keeper, Purchasing">Actions</th>
+                                    <th class="px-3 md:px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider requires-role" data-permission="manage_inventory">Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody id="inventory-table" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700"></tbody>
@@ -537,8 +652,8 @@
                             <input type="text" id="vendors-search" placeholder="Search vendors by name, TIN, category, contact, or phone..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent transition-colors">
                         </div>
 
-                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 mobile-cards-wrap">
+                            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm mobile-cards-table mobile-cards-vendors">
                                 <thead class="bg-gray-50 dark:bg-gray-750">
                                     <tr>
                                         <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Vendor / Supplier</th>
@@ -564,11 +679,11 @@
 
                 <!-- ====== Reports Section ====== -->
                 <section id="reports" class="section-content hidden">
-                    <div class="bg-white rounded-lg shadow p-6 max-w-4xl mx-auto transition-shadow duration-200">
+                    <div class="bg-white rounded-xl shadow p-4 sm:p-6 max-w-7xl mx-auto transition-shadow duration-200">
                         <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-3">
                             <div>
-                                <h2 class="text-xl font-semibold text-gray-800 dark:text-gray-100">Reports</h2>
-                                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Export filtered purchase history and department totals.</p>
+                                <h2 class="text-xl font-semibold text-gray-800 dark:text-gray-100">Executive Procurement &amp; Store Reports</h2>
+                                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Analyze spending, variance, vendor distribution, fulfillment rates, and itemized ledger history.</p>
                             </div>
                             <div class="flex flex-wrap gap-2 w-full md:w-auto">
                                 <button id="report-stock-reconciliation-btn" class="px-3 md:px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors flex items-center text-xs md:text-sm font-medium shadow-sm" title="Reconcile inventory stock with movements log">
@@ -584,20 +699,37 @@
                         </div>
                         <div id="report-filters" class="mb-6 p-4 border border-gray-200 rounded-lg bg-gray-50 transition-colors duration-300">
                             <h3 class="font-semibold mb-3">Filter Reports</h3>
-                            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                                 <div><label for="from-date-filter" class="block text-sm font-medium text-gray-700 mb-1">From Date</label><input type="date" id="from-date-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
                                 <div><label for="to-date-filter" class="block text-sm font-medium text-gray-700 mb-1">To Date</label><input type="date" id="to-date-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
-                                <div><label for="status-filter" class="block text-sm font-medium text-gray-700 mb-1">Status</label><select id="status-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All</option><option>Pending</option><option>Approved</option><option>Ordered</option><option>Partially Issued</option><option>Issued</option><option>Partially Received</option><option>Received</option><option>Rejected</option></select></div>
+                                <div><label for="status-filter" class="block text-sm font-medium text-gray-700 mb-1">Status</label><select id="status-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Statuses</option><option>Pending</option><option>Approved</option><option>Qty Consent Pending</option><option>Amendment Pending</option><option>Ordered</option><option>Partially Received</option><option>Received</option><option>Partially Issued</option><option>Issued</option><option>Rejected</option><option>Cancelled</option></select></div>
                                 <div><label for="user-filter" class="block text-sm font-medium text-gray-700 mb-1">Requested By</label><select id="user-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Users</option></select></div>
+                                <div><label for="report-flow-filter" class="block text-sm font-medium text-gray-700 mb-1">Request Flow</label><select id="report-flow-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Flows</option><option value="purchase">Purchase Orders (PO)</option><option value="store">Store Requisitions</option></select></div>
+                                <div><label for="report-department-filter" class="block text-sm font-medium text-gray-700 mb-1">Department</label><select id="report-department-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Departments</option></select></div>
+                                <div><label for="report-vendor-filter" class="block text-sm font-medium text-gray-700 mb-1">Vendor / Supplier</label><select id="report-vendor-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Vendors</option></select></div>
+                                <div><label for="report-search-filter" class="block text-sm font-medium text-gray-700 mb-1">Search Ref / Item / Invoice</label><input type="text" id="report-search-filter" placeholder="Ref #, item name, vendor..." class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
                             </div>
-                            <div class="text-right mt-4">
-                                <button id="apply-report-filters-btn" class="px-4 py-2 bg-hotel-primary text-white rounded-md hover:bg-hotel-secondary transition-colors">Apply Filters</button>
+                            <div class="flex flex-wrap justify-end gap-2 mt-4">
+                                <button type="button" id="reset-report-filters-btn" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-md transition-colors text-sm font-medium">Reset</button>
+                                <button id="apply-report-filters-btn" class="px-4 py-2 bg-hotel-primary text-white rounded-md hover:bg-hotel-secondary transition-colors text-sm font-medium">Apply Filters</button>
                             </div>
                         </div>
                         <div id="report-printable-content" class="transition-colors duration-300">
-                            <p class="mb-4 text-gray-600">Summary of requests and approved (purchased) requests by week, month, and year.</p>
-                            <div id="report-summary" class="overflow-x-auto"></div>
-                            <h3 class="text-lg font-semibold mt-10 mb-4">Detailed Requests Report</h3>
+                            <div id="report-kpis" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6"></div>
+                            <h3 class="text-lg font-semibold mb-2">Summary by Period</h3>
+                            <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">Requests, committed Purchase Orders vs. Store Requisitions, and estimate-to-actual variance.</p>
+                            <div id="report-summary" class="overflow-x-auto mb-6"></div>
+                            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                                <div class="bg-gray-50/70 dark:bg-gray-900/30 rounded-xl p-4 border border-gray-200 dark:border-gray-700">
+                                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200 mb-3 flex items-center gap-2"><i class="fas fa-building text-hotel-accent"></i> Spend &amp; Volume by Department</h3>
+                                    <div id="report-dept-breakdown" class="overflow-x-auto"></div>
+                                </div>
+                                <div class="bg-gray-50/70 dark:bg-gray-900/30 rounded-xl p-4 border border-gray-200 dark:border-gray-700">
+                                    <h3 class="text-sm font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200 mb-3 flex items-center gap-2"><i class="fas fa-handshake text-hotel-accent"></i> Spend by Vendor / Supplier</h3>
+                                    <div id="report-vendor-breakdown" class="overflow-x-auto"></div>
+                                </div>
+                            </div>
+                            <h3 class="text-lg font-semibold mt-4 mb-3">Detailed Requests &amp; Line-Item Ledger</h3>
                             <div id="detailed-report-table" class="overflow-x-auto"></div>
                             <div id="reports-pagination" class="mt-3"></div>
                              <div id="reports-empty" class="text-center p-4 text-gray-500 hidden">No reports found with current filters.</div>
@@ -659,6 +791,7 @@
                                             <option value="User">User</option>
                                             <option value="Purchasing">Purchasing</option>
                                             <option value="Storekeeper">Storekeeper</option>
+                                            <option value="Finance Manager">Finance Manager</option>
                                             <option value="General Manager">General Manager</option>
                                             <option value="System Administrator">System Administrator</option>
                                         </select>
@@ -697,8 +830,8 @@
                                     </div>
                                 </div>
                             </div>
-                            <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                            <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 mobile-cards-wrap">
+                                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 mobile-cards-table mobile-cards-users">
                                     <thead class="bg-gray-50 dark:bg-gray-800">
                                         <tr>
                                             <th class="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Email</th>
@@ -756,13 +889,21 @@
                                     <label for="setting-default-tax" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Default PO Tax Rate (%)</label>
                                     <input type="number" step="0.1" min="0" max="100" id="setting-default-tax" placeholder="0 or 15" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
                                 </div>
-                                <div class="flex flex-col sm:flex-row gap-2">
-                                    <div class="flex-1">
-                                        <label for="setting-footer-note" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Voucher Footer</label>
-                                        <input type="text" id="setting-footer-note" placeholder="Official Procurement Record" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
-                                    </div>
-                                    <button type="submit" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition-colors shadow-sm whitespace-nowrap self-end">
-                                        <i class="fas fa-save mr-1.5"></i> Save
+                                <div>
+                                    <label for="setting-price-tolerance" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1" title="Max % increase over estimate Purchasing can order without GM re-approval (0 = strict)">PO Amendment Auto Limit (%)</label>
+                                    <input type="number" step="0.5" min="0" max="100" id="setting-price-tolerance" placeholder="5" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div>
+                                    <label for="setting-footer-note" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Voucher Footer</label>
+                                    <input type="text" id="setting-footer-note" placeholder="Official Procurement Record" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div class="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-200 dark:border-gray-700">
+                                    <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                                        <input type="checkbox" id="setting-budget-reqs" class="rounded text-hotel-accent focus:ring-hotel-accent" checked>
+                                        Include internal Store Requisitions in monthly Department Budgets (uncheck to track Purchase Orders only)
+                                    </label>
+                                    <button type="submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition-colors shadow-sm whitespace-nowrap">
+                                        <i class="fas fa-save mr-1.5"></i> Save Settings
                                     </button>
                                 </div>
                             </form>
@@ -770,7 +911,7 @@
 
                         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
                             <!-- Departments Management Card (5 columns) -->
-                            <div class="lg:col-span-5 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 flex flex-col">
+                            <div class="lg:col-span-5 min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 flex flex-col">
                                 <div class="flex items-center justify-between mb-2">
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                                         <i class="fas fa-building mr-2 text-hotel-accent"></i> Hotel Departments
@@ -781,8 +922,8 @@
 
                                 <!-- Add Department Form -->
                                 <form id="add-dept-form" class="mb-4 flex gap-2">
-                                    <input type="text" id="new-dept-name" placeholder="Enter department name..." class="flex-1 p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent transition-colors" required>
-                                    <button type="submit" class="px-4 py-2.5 bg-hotel-primary hover:bg-hotel-secondary text-white text-sm font-medium rounded-lg transition-colors flex items-center shadow-sm">
+                                    <input type="text" id="new-dept-name" placeholder="Enter department name..." class="flex-1 min-w-0 p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent transition-colors" required>
+                                    <button type="submit" class="shrink-0 px-4 py-2.5 bg-hotel-primary hover:bg-hotel-secondary text-white text-sm font-medium rounded-lg transition-colors flex items-center shadow-sm">
                                         <i class="fas fa-plus mr-1.5"></i> Add
                                     </button>
                                 </form>
@@ -797,7 +938,7 @@
                             </div>
 
                             <!-- Role Permissions Matrix Card (7 columns) -->
-                            <div class="lg:col-span-7 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 flex flex-col">
+                            <div class="lg:col-span-7 min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 flex flex-col">
                                 <div class="mb-3">
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                                         <i class="fas fa-user-shield mr-2 text-purple-600"></i> Role & Permissions Control
@@ -814,6 +955,7 @@
                                                     <th class="px-2 py-3 text-center text-xs font-semibold text-gray-600 dark:text-gray-300 uppercase tracking-wider">User</th>
                                                     <th class="px-2 py-3 text-center text-xs font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider">Purchasing</th>
                                                     <th class="px-2 py-3 text-center text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">Storekeeper</th>
+                                                    <th class="px-2 py-3 text-center text-xs font-semibold text-teal-700 dark:text-teal-400 uppercase tracking-wider">Finance Mgr</th>
                                                     <th class="px-2 py-3 text-center text-xs font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider">GM</th>
                                                     <th class="px-2 py-3 text-center text-xs font-semibold text-purple-700 dark:text-purple-400 uppercase tracking-wider">Admin</th>
                                                 </tr>
@@ -880,7 +1022,7 @@
                                             <i class="fas fa-laptop mr-2 text-emerald-600"></i> Option A: Local Private Backup (Zero Third-Party)
                                         </h4>
                                         <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                                            Exports 100% of Firestore collections (<code>users</code>, <code>requests</code>, <code>inventory</code>, <code>stock_movements</code>, <code>budgets</code>, <code>departments</code>, <code>settings</code>) directly to your computer.
+                                            Exports 100% of Firestore collections (<code>users</code>, <code>requests</code>, <code>inventory</code>, <code>stock_movements</code>, <code>budgets</code>, <code>departments</code>, <code>vendors</code>, <code>settings</code>) directly to your computer.
                                         </p>
                                     </div>
                                     <div class="flex flex-wrap gap-2">
@@ -968,6 +1110,46 @@
                 </section>
             </main>
         </div>
+
+        <!-- Mobile Bottom Navigation Dock (phones < 768px only) -->
+        <nav id="mobile-bottom-nav" class="md:hidden fixed inset-x-0 z-40" aria-label="Mobile quick navigation">
+            <div class="mobile-bottom-nav-inner">
+                <button type="button" class="mobile-nav-btn is-active" data-section="dashboard" aria-label="Home">
+                    <i class="fas fa-home"></i>
+                    <span>Home</span>
+                </button>
+                <button type="button" class="mobile-nav-btn" data-section="my-requests" aria-label="Orders">
+                    <i class="fas fa-list-ul"></i>
+                    <span>Orders</span>
+                </button>
+                <button type="button" class="mobile-nav-btn mobile-nav-cta" data-section="new-request" aria-label="New Request" title="New Request">
+                    <span class="mobile-nav-cta-circle"><i class="fas fa-plus"></i></span>
+                    <span>New</span>
+                </button>
+                <button type="button" id="mobile-nav-store" class="mobile-nav-btn hidden" data-section="inventory" aria-label="Store">
+                    <span class="mobile-nav-icon-wrap">
+                        <i class="fas fa-boxes"></i>
+                        <span id="mobile-store-badge" class="mobile-nav-badge bg-emerald-500 text-white hidden">0</span>
+                    </span>
+                    <span>Store</span>
+                </button>
+                <button type="button" id="mobile-nav-approvals" class="mobile-nav-btn hidden" data-section="approvals" aria-label="Approvals">
+                    <span class="mobile-nav-icon-wrap">
+                        <i class="fas fa-check-circle"></i>
+                        <span id="mobile-approvals-badge" class="mobile-nav-badge bg-amber-400 text-gray-900 hidden">0</span>
+                    </span>
+                    <span>Approvals</span>
+                </button>
+                <button type="button" id="mobile-nav-reports" class="mobile-nav-btn hidden" data-section="reports" aria-label="Reports">
+                    <i class="fas fa-chart-pie"></i>
+                    <span>Reports</span>
+                </button>
+                <button type="button" id="mobile-bottom-more-btn" class="mobile-nav-btn" aria-label="More menu">
+                    <i class="fas fa-bars"></i>
+                    <span>More</span>
+                </button>
+            </div>
+        </nav>
     </div>
 
     <!-- Modals and Notifications -->
@@ -987,6 +1169,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.6"></script>
+    <script type="module" src="/js/app.js?v=3.8.0"></script>
 </body>
 </html>

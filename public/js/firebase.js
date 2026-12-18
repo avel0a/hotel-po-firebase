@@ -15,8 +15,8 @@ import {
     arrayUnion, limit, startAfter, documentId, Timestamp, runTransaction, writeBatch, increment
 } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-import { firebaseConfig } from './config.js';
-import state from './state.js';
+import { firebaseConfig } from './config.js?v=3.8.0';
+import state from './state.js?v=3.8.0';
 
 /**
  * Initialize Firebase app, Firestore, and Auth instances.

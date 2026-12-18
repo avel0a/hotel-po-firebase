@@ -3,14 +3,52 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:scaleX="2.4"
-        android:scaleY="2.4"
-        android:translateX="15.6"
-        android:translateY="19.2">
-        <path
-            android:fillColor="#90CDF4"
-            android:fillType="evenOdd"
-            android:pathData="M16,5 L25,10 V24 H7 V10 L16,5 Z M18,12 H14 V16 H18 V12 Z M14,18 H18 V22 H14 V18 Z" />
-    </group>
+    <!-- Hospitality Gold Crest Star -->
+    <path
+        android:fillColor="#D4AF37"
+        android:pathData="M54,21.5 L56.4,26.2 L61,28 L56.4,29.8 L54,34.5 L51.6,29.8 L47,28 L51.6,26.2 Z" />
+    <!-- Left & Right Hotel Wings -->
+    <path
+        android:fillColor="#E2F0FF"
+        android:pathData="M29,48 H38 A2,2 0 0 1 40,50 V73 A2,2 0 0 1 38,75 H29 A2,2 0 0 1 27,73 V50 A2,2 0 0 1 29,48 Z" />
+    <path
+        android:fillColor="#E2F0FF"
+        android:pathData="M70,48 H79 A2,2 0 0 1 81,50 V73 A2,2 0 0 1 79,75 H70 A2,2 0 0 1 68,73 V50 A2,2 0 0 1 70,48 Z" />
+    <!-- Side Wing Windows -->
+    <path
+        android:fillColor="#90CDF4"
+        android:pathData="M31.5,53 H35.5 A1,1 0 0 1 36.5,54 V56.5 A1,1 0 0 1 35.5,57.5 H31.5 A1,1 0 0 1 30.5,56.5 V54 A1,1 0 0 1 31.5,53 Z M31.5,61 H35.5 A1,1 0 0 1 36.5,62 V64.5 A1,1 0 0 1 35.5,65.5 H31.5 A1,1 0 0 1 30.5,64.5 V62 A1,1 0 0 1 31.5,61 Z M72.5,53 H76.5 A1,1 0 0 1 77.5,54 V56.5 A1,1 0 0 1 76.5,57.5 H72.5 A1,1 0 0 1 71.5,56.5 V54 A1,1 0 0 1 72.5,53 Z M72.5,61 H76.5 A1,1 0 0 1 77.5,62 V64.5 A1,1 0 0 1 76.5,65.5 H72.5 A1,1 0 0 1 71.5,64.5 V62 A1,1 0 0 1 72.5,61 Z" />
+    <!-- Center Hotel Tower with Crown Cutouts -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44.8,37.5 H63.2 A1.8,1.8 0 0 1 65,39.3 V40.2 A1.8,1.8 0 0 1 63.2,42 H44.8 A1.8,1.8 0 0 1 43,40.2 V39.3 A1.8,1.8 0 0 1 44.8,37.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M40.5,41.5 H67.5 A2.5,2.5 0 0 1 70,44 V72.5 A2.5,2.5 0 0 1 67.5,75 H40.5 A2.5,2.5 0 0 1 38,72.5 V44 A2.5,2.5 0 0 1 40.5,41.5 Z
+            M43.5,46.5 H47 A1,1 0 0 1 48,47.5 V50.3 A1,1 0 0 1 47,51.3 H43.5 A1,1 0 0 1 42.5,50.3 V47.5 A1,1 0 0 1 43.5,46.5 Z
+            M52,46.5 H55.5 A1,1 0 0 1 56.5,47.5 V50.3 A1,1 0 0 1 55.5,51.3 H52 A1,1 0 0 1 51,50.3 V47.5 A1,1 0 0 1 52,46.5 Z
+            M60.5,46.5 H64 A1,1 0 0 1 65,47.5 V50.3 A1,1 0 0 1 64,51.3 H60.5 A1,1 0 0 1 59.5,50.3 V47.5 A1,1 0 0 1 60.5,46.5 Z
+            M43.5,54 H47 A1,1 0 0 1 48,55 V57.8 A1,1 0 0 1 47,58.8 H43.5 A1,1 0 0 1 42.5,57.8 V55 A1,1 0 0 1 43.5,54 Z
+            M52,54 H55.5 A1,1 0 0 1 56.5,55 V57.8 A1,1 0 0 1 55.5,58.8 H52 A1,1 0 0 1 51,57.8 V55 A1,1 0 0 1 52,54 Z
+            M60.5,54 H64 A1,1 0 0 1 65,55 V57.8 A1,1 0 0 1 64,58.8 H60.5 A1,1 0 0 1 59.5,57.8 V55 A1,1 0 0 1 60.5,54 Z
+            M52,63 H56 A3,3 0 0 1 59,66 V75 H49 V66 A3,3 0 0 1 52,63 Z" />
+    <!-- Gold Plinth Base -->
+    <path
+        android:fillColor="#D4AF37"
+        android:pathData="M26.6,74 H81.4 A2.1,2.1 0 0 1 83.5,76.1 A2.1,2.1 0 0 1 81.4,78.2 H26.6 A2.1,2.1 0 0 1 24.5,76.1 A2.1,2.1 0 0 1 26.6,74 Z" />
+    <!-- PO Approval Checkmark Seal -->
+    <path
+        android:fillColor="#1A365D"
+        android:pathData="M72,59 A12,12 0 1 0 72,83 A12,12 0 1 0 72,59 Z" />
+    <path
+        android:fillColor="#14B8A6"
+        android:pathData="M72,61 A10,10 0 1 0 72,81 A10,10 0 1 0 72,61 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M67.2,71.2 L70.5,74.6 L77.2,67.4" />
 </vector>

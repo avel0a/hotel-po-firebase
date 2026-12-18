@@ -4,15 +4,15 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache } from './state.js';
-import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js';
+import state, { mergePaginatedCache } from './state.js?v=3.8.0';
+import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.8.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, setDoc, serverTimestamp, limit
-} from './firebase.js';
+} from './firebase.js?v=3.8.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
-    updateUIVisibility, hasPermission, applyHotelBranding,
+    updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
     renderDashboard, renderDashboardCharts, updateStats,
     renderMyRequests, renderApprovals, renderInventory,
     renderBudgets, renderUsersTable, populateItemNameDatalist,
@@ -20,7 +20,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.6';
+} from './ui.js?v=3.8.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -206,11 +206,21 @@ function attachFirestoreListeners() {
     state.stockMovementsDidPaginateOlder = false;
 
     const normRole = normalizeRole(state.userRole);
-    const canViewAllRequests = hasPermission(state.userRole, 'view_all_requests') ||
-        hasPermission(state.userRole, 'approve_requests') ||
-        hasPermission(state.userRole, 'manage_inventory') ||
-        hasPermission(state.userRole, 'view_reports');
+    const canApproveAny = hasAnyApprovalPermission(state.userRole);
+    const canViewAllRequests = canUserViewAllRequests(state.userRole);
 
+    const getCreatedAtMs = (req) => {
+        const ts = req?.createdAt;
+        if (!ts) return 0;
+        if (typeof ts.toMillis === 'function') return ts.toMillis();
+        if (typeof ts.toDate === 'function') return ts.toDate().getTime();
+        if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+        const parsed = new Date(ts).getTime();
+        return Number.isFinite(parsed) ? parsed : 0;
+    };
+
+    // Normal users query only by createdBy (single-field index) so requests load immediately
+    // without composite-index delays and include legacy docs lacking createdAt.
     const requestsQuery = canViewAllRequests
         ? query(
             collection(state.db, 'requests'),
@@ -219,17 +229,20 @@ function attachFirestoreListeners() {
         )
         : query(
             collection(state.db, 'requests'),
-            where("createdBy", "==", state.userId),
-            orderBy("createdAt", "desc"),
-            limit(state.requestsPageSize)
+            where("createdBy", "==", state.userId)
         );
 
     const reqUnsub = onSnapshot(requestsQuery, (snapshot) => {
-        state.requestsLiveCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        if (!state.requestsDidPaginateOlder) {
+        const liveRows = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (!canViewAllRequests) {
+            liveRows.sort((a, b) => getCreatedAtMs(b) - getCreatedAtMs(a));
+            state.requestsHasMore = false;
+            state.requestsLastDoc = null;
+        } else if (!state.requestsDidPaginateOlder) {
             state.requestsHasMore = snapshot.docs.length >= state.requestsPageSize;
             state.requestsLastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
         }
+        state.requestsLiveCache = liveRows;
         state.allRequestsCache = mergePaginatedCache(state.requestsLiveCache, state.requestsOlderCache);
 
         const searchVal = document.getElementById('my-requests-search')?.value || '';
@@ -239,7 +252,7 @@ function attachFirestoreListeners() {
             searchVal
         );
         renderBudgets(state.budgetsCache, state.allRequestsCache);
-        if (hasPermission(state.userRole, 'approve_requests') || normRole === 'General Manager' || normRole === 'System Administrator') {
+        if (canApproveAny || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
             renderApprovals(state.allRequestsCache);
         }
         updateStats(state.allRequestsCache, null);
@@ -268,7 +281,7 @@ function attachFirestoreListeners() {
         const budgetsUnsub = onSnapshot(query(collection(state.db, 'budgets')), (snapshot) => {
             state.budgetsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
             renderBudgets(state.budgetsCache, state.allRequestsCache);
-            if (hasPermission(state.userRole, 'approve_requests') || normRole === 'General Manager' || normRole === 'System Administrator') {
+            if (canApproveAny || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
                 renderApprovals(state.allRequestsCache);
             }
         }, error => console.error("Error listening to budgets:", error));
@@ -285,9 +298,9 @@ function attachFirestoreListeners() {
     }, error => console.error("Error listening to vendors:", error));
     state.unsubscribers.push(vendorsUnsub);
 
-    // Stock Movements Audit Trail (restricted to Storekeeper, Reports, GM, Admin)
+    // Stock Movements Audit Trail (restricted to Storekeeper, full-request Reports, GM, Finance Manager, Admin)
     // Bounded to latest 500 movements live tail + cursor Load More pagination
-    if (hasPermission(state.userRole, 'manage_inventory') || hasPermission(state.userRole, 'view_reports') || normRole === 'General Manager') {
+    if (hasPermission(state.userRole, 'manage_inventory') || (canViewAllRequests && hasPermission(state.userRole, 'view_reports')) || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
         const movementsQuery = query(
             collection(state.db, 'stock_movements'),
             orderBy("timestamp", "desc"),
@@ -308,7 +321,7 @@ function attachFirestoreListeners() {
     }
 
     // Users directory (for privileged roles and report filters)
-    if (normRole === 'System Administrator' || normRole === 'General Manager' || normRole === 'Purchasing' || normRole === 'Storekeeper' || hasPermission(state.userRole, 'manage_users') || hasPermission(state.userRole, 'view_reports')) {
+    if (canViewAllRequests || hasPermission(state.userRole, 'manage_users') || normRole === 'System Administrator') {
         const usersUnsub = onSnapshot(collection(state.db, 'users'), (snapshot) => {
             state.allUsersCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
             if (hasPermission(state.userRole, 'manage_users')) {

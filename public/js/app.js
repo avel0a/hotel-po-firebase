@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state from './state.js';
-import { doc, getDoc } from './firebase.js';
-import { DEPARTMENTS, debounce } from './config.js';
+import state from './state.js?v=3.8.0';
+import { doc, getDoc } from './firebase.js?v=3.8.0';
+import { DEPARTMENTS, debounce } from './config.js?v=3.8.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -22,14 +22,16 @@ import {
     showReceiveGoodsModal, hideReceiveGoodsModal,
     showStockLogModal, hideStockLogModal,
     showStockReconciliationModal, hideStockReconciliationModal,
-    refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
-    handleItemRowNameChange, handleItemRowUnitChange, renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
+    refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix, syncReqTypeUI,
+    handleItemRowNameChange, handleItemRowUnitChange, handleItemPriceUnknownToggle,
+    renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
+    openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.6';
+} from './ui.js?v=3.8.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
-    handleRequestFormSubmit, updateRequestStatus, markRequestAsReceived,
+    handleRequestFormSubmit, updateRequestStatus, handleCancelPendingRequest, markRequestAsReceived, handleQtyConsentDecision,
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
     handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit,
     handleSetBudget, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, handleQuickOrderLowStock,
@@ -42,8 +44,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.6';
-import { initializeFirebase } from './auth.js?v=3.6';
+} from './actions.js?v=3.8.0';
+import { initializeFirebase } from './auth.js?v=3.8.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -57,6 +59,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Populate department selects across the app
     refreshDepartmentSelects();
+
+    // Restore desktop sidebar collapse preference & handle Escape key for drawer
+    try {
+        if (localStorage.getItem('hotelPoSidebarCollapsed') === '1') {
+            setSidebarCollapsed(true);
+        }
+    } catch (_) { /* ignore storage errors */ }
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
+        if (sidebar && sidebar.classList.contains('open')) {
+            closeSidebarDrawer({ restoreFocus: true });
+        }
+    });
 
     // --- Form Submissions ---
     document.getElementById('login-form').addEventListener('submit', handleLogin);
@@ -154,6 +171,34 @@ document.addEventListener('DOMContentLoaded', () => {
         state.reportsUiPage = 1;
         applyReportFilters();
     });
+    const resetReportBtn = document.getElementById('reset-report-filters-btn');
+    if (resetReportBtn) {
+        resetReportBtn.addEventListener('click', () => {
+            ['from-date-filter', 'to-date-filter', 'status-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter', 'report-search-filter'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
+            state.reportsUiPage = 1;
+            applyReportFilters();
+        });
+    }
+    ['status-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('change', () => {
+            state.reportsUiPage = 1;
+            applyReportFilters();
+        });
+    });
+    const reportSearchEl = document.getElementById('report-search-filter');
+    if (reportSearchEl) {
+        reportSearchEl.addEventListener('input', () => {
+            clearTimeout(reportSearchEl._debounceTimer);
+            reportSearchEl._debounceTimer = setTimeout(() => {
+                state.reportsUiPage = 1;
+                applyReportFilters();
+            }, 180);
+        });
+    }
     document.getElementById('download-pdf-btn').addEventListener('click', downloadReportPdf);
 
     // --- Admin Backup & Cloudinary Controls ---
@@ -168,16 +213,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const inspectBackupBtn = document.getElementById('restore-preview-file-btn');
     if (inspectBackupBtn) inspectBackupBtn.addEventListener('click', handleInspectLocalBackupFile);
 
-    // Stock log modal
-    const stockLogBtn = document.getElementById('view-stock-log-btn');
-    if (stockLogBtn) stockLogBtn.addEventListener('click', () => showStockLogModal(null));
-
-    // Stock reconciliation modal
-    const stockReconBtn = document.getElementById('view-stock-reconciliation-btn');
-    if (stockReconBtn) stockReconBtn.addEventListener('click', () => showStockReconciliationModal());
-
-    const reportStockReconBtn = document.getElementById('report-stock-reconciliation-btn');
-    if (reportStockReconBtn) reportStockReconBtn.addEventListener('click', () => showStockReconciliationModal());
+    // Stock log & reconciliation triggers are handled via document.body delegation below
 
     // CSV download
     const csvBtn = document.getElementById('download-csv-btn');
@@ -221,12 +257,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (reqDeptHidden) reqDeptHidden.value = defaultDept;
                 if (reqDeptDisplay) reqDeptDisplay.textContent = defaultDept;
             }
+            syncReqTypeUI();
         });
 
         overrideSelect.addEventListener('change', () => {
             if (overrideCheck.checked) {
                 if (reqDeptHidden) reqDeptHidden.value = overrideSelect.value;
                 if (reqDeptDisplay) reqDeptDisplay.textContent = overrideSelect.value + ' (Overridden)';
+                syncReqTypeUI();
             }
         });
     }
@@ -234,23 +272,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- Order / Request Type Radio Selector & Tax/Discount Calculation ---
     document.querySelectorAll('input[name="req-type"]').forEach(radio => {
         radio.addEventListener('change', () => {
-            const reqLabel = document.getElementById('req-type-requisition-label');
-            const poLabel = document.getElementById('req-type-po-label');
             const taxInp = document.getElementById('req-tax-rate');
             if (radio.value === 'Requisition') {
-                if (reqLabel) reqLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-hotel-accent/60 shadow-sm';
-                if (poLabel) poLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
                 if (taxInp) taxInp.value = 0;
             } else {
-                if (poLabel) poLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-emerald-500/60 shadow-sm';
-                if (reqLabel) reqLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
                 if (taxInp) taxInp.value = Number(state.hotelSettings?.defaultTaxRate || 0);
             }
+            syncReqTypeUI(radio.value);
             // Immediately re-validate stock hints across all existing item rows
             document.querySelectorAll('#items-container .item-row').forEach(row => {
                 handleItemRowNameChange(row);
             });
-            updateTotalCost();
         });
     });
 
@@ -345,6 +377,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 updateItemSubtotal(row);
                 return;
             }
+
+            const customUnitInp = e.target.closest('.item-unit-custom');
+            if (customUnitInp) {
+                const row = customUnitInp.closest('.item-row');
+                handleItemRowUnitChange(row);
+                return;
+            }
         });
 
         itemsContainer.addEventListener('change', e => {
@@ -359,6 +398,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (unitSelect) {
                 const row = unitSelect.closest('.item-row');
                 handleItemRowUnitChange(row);
+                return;
+            }
+
+            const unknownCb = e.target.closest('.item-price-unknown');
+            if (unknownCb) {
+                const row = unknownCb.closest('.item-row');
+                handleItemPriceUnknownToggle(row, unknownCb.checked);
                 return;
             }
         });
@@ -376,26 +422,33 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // Navigation links
-        const navLink = e.target.closest('.nav-link');
+        // Navigation links (Sidebar, Quick Actions & Mobile Bottom Dock)
+        const navLink = e.target.closest('.nav-link, .mobile-nav-btn[data-section]');
         if (navLink && navLink.dataset.section) {
             e.preventDefault();
             showSection(navLink.dataset.section);
             return;
         }
 
-        // Sidebar menu toggle & auto-hide on outside click
-        if (e.target.closest('#mobile-menu-open')) {
-            document.querySelector('.sidebar').classList.toggle('open');
+        // Sidebar drawer toggle (mobile/tablet < 1024px) & desktop collapse toggle
+        if (e.target.closest('#mobile-menu-open, #mobile-bottom-more-btn')) {
+            const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
+            if (sidebar?.classList.contains('open')) closeSidebarDrawer({ restoreFocus: true });
+            else openSidebarDrawer();
             return;
         }
-        if (e.target.closest('#mobile-menu-close')) {
-            document.querySelector('.sidebar').classList.remove('open');
+        if (e.target.closest('#mobile-menu-close, #sidebar-backdrop')) {
+            closeSidebarDrawer({ restoreFocus: true });
+            return;
+        }
+        if (e.target.closest('#sidebar-collapse-btn')) {
+            const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
+            setSidebarCollapsed(!sidebar?.classList.contains('is-collapsed'));
             return;
         }
         const openSidebar = document.querySelector('.sidebar.open');
         if (openSidebar && !e.target.closest('.sidebar')) {
-            openSidebar.classList.remove('open');
+            closeSidebarDrawer();
         }
 
         // Add item row
@@ -416,14 +469,25 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // Approve / Reject (with approval notes)
+        // Approve / Reject (with optional approval notes and item-level pin-out/rejections)
         const approveBtn = e.target.closest('.approve-btn');
         if (approveBtn) {
             const reqId = approveBtn.dataset.id;
             const card = approveBtn.closest('.approval-card');
             const notesInput = card ? card.querySelector(`.approval-notes-input[data-id="${reqId}"]`) : null;
             const notes = notesInput ? notesInput.value : '';
-            updateRequestStatus(reqId, 'Approved', notes);
+            const itemDecisions = card
+                ? Array.from(card.querySelectorAll('.approval-item-toggle')).map(cb => {
+                    const idx = parseInt(cb.dataset.index, 10);
+                    const reasonInp = card.querySelector(`.approval-item-reason[data-index="${idx}"]`);
+                    return {
+                        index: idx,
+                        approved: cb.checked,
+                        reason: reasonInp ? reasonInp.value.trim() : ''
+                    };
+                })
+                : null;
+            updateRequestStatus(reqId, 'Approved', notes, { itemDecisions });
             return;
         }
         const rejectBtn = e.target.closest('.reject-btn');
@@ -543,6 +607,25 @@ document.addEventListener('DOMContentLoaded', () => {
             const req = state.allRequestsCache.find(r => r.id === reqId);
             if (req) { showRequestDetailsModal(req); }
             else { showNotification("Request details not found.", true); }
+            return;
+        }
+
+        // Cancel pending request (creator / Admin)
+        const cancelReqBtn = e.target.closest('.cancel-request-btn');
+        if (cancelReqBtn) {
+            handleCancelPendingRequest(cancelReqBtn.dataset.id);
+            return;
+        }
+
+        // Department / GM decision on Purchasing Cash-Shortage Partial Qty Consent
+        const acceptShortageBtn = e.target.closest('.accept-qty-shortage-btn');
+        if (acceptShortageBtn) {
+            handleQtyConsentDecision(acceptShortageBtn.dataset.id, 'accept');
+            return;
+        }
+        const declineShortageBtn = e.target.closest('.decline-qty-shortage-btn');
+        if (declineShortageBtn) {
+            handleQtyConsentDecision(declineShortageBtn.dataset.id, 'hold');
             return;
         }
 
@@ -786,7 +869,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const openSidebar = document.querySelector('.sidebar.open');
         if (openSidebar) {
-            openSidebar.classList.remove('open');
+            closeSidebarDrawer();
             return true;
         }
         const appContainer = document.getElementById('app-container');

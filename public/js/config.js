@@ -26,7 +26,7 @@ export const INVENTORY_CATEGORIES = [
 ];
 
 /** User roles */
-export const ROLES = ['User', 'Purchasing', 'Storekeeper', 'General Manager', 'System Administrator'];
+export const ROLES = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager', 'System Administrator'];
 
 /** Request / Order types */
 export const REQUEST_TYPES = {
@@ -35,13 +35,31 @@ export const REQUEST_TYPES = {
 };
 
 /** Flow A: Department Requisition lifecycle statuses */
-export const REQUISITION_STATUSES = ['Pending', 'Approved', 'Partially Issued', 'Issued', 'Rejected'];
+export const REQUISITION_STATUSES = ['Pending', 'Approved', 'Partially Issued', 'Issued', 'Rejected', 'Cancelled'];
 
 /** Flow B: Purchase Order lifecycle statuses */
-export const PURCHASE_STATUSES = ['Pending', 'Approved', 'Ordered', 'Partially Received', 'Received', 'Rejected'];
+export const PURCHASE_STATUSES = ['Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued', 'Rejected', 'Cancelled'];
 
 /** Measurement units for requested items and inventory */
-export const UNITS = ['Kg', 'Liter', 'Each', 'Box', 'Bottle', 'Bag', 'Pack', 'Roll', 'Can', 'Set', 'Carton'];
+export const UNITS = [
+    'Pcs', 'Kg', 'Gram', 'Liter', 'ml', 'Each',
+    'Box', 'Carton', 'Pack', 'Packet', 'Bag', 'Sack',
+    'Bottle', 'Can', 'Jar', 'Tin', 'Gallon', 'Drum',
+    'Roll', 'Sheet', 'Meter', 'Pair', 'Dozen', 'Tray',
+    'Crate', 'Bundle', 'Set', 'Bar', 'Tube', 'Unit'
+];
+
+/** Friendly display labels for unit dropdowns (shows 'Pis' alias alongside 'Pcs') */
+export const UNIT_LABELS = {
+    'Pcs': 'Pcs (Pis / Pieces)',
+    'Gram': 'Gram (g)',
+    'ml': 'ml (Milliliter)',
+    'Meter': 'Meter (m)'
+};
+
+export function formatUnitLabel(unit) {
+    return UNIT_LABELS[unit] || unit || 'Each';
+}
 
 /** Standard supplier payment terms */
 export const PAYMENT_TERMS = ['Cash on Delivery', 'Net 7', 'Net 15', 'Net 30', 'Net 60', 'Advance Payment'];
@@ -53,27 +71,56 @@ export const PAYMENT_TERMS = ['Cash on Delivery', 'Net 7', 'Net 15', 'Net 30', '
 export const DEFAULT_UNIT_MULTIPLIERS = {
     'Box': 10,
     'Bag': 25,
+    'Sack': 50,
     'Pack': 12,
     'Carton': 24,
+    'Crate': 24,
+    'Dozen': 12,
     'Set': 1,
     'Each': 1,
+    'Pcs': 1,
+    'Pair': 1,
+    'Unit': 1,
     'Kg': 1,
+    'Gram': 1,
     'Liter': 1,
+    'ml': 1,
+    'Meter': 1,
     'Bottle': 1,
     'Roll': 1,
-    'Can': 1
+    'Can': 1,
+    'Jar': 1,
+    'Tin': 1,
+    'Gallon': 1,
+    'Drum': 1,
+    'Packet': 1,
+    'Tray': 1,
+    'Bundle': 1,
+    'Sheet': 1,
+    'Bar': 1,
+    'Tube': 1
 };
 
 /**
  * Computes package-to-base conversion factor.
  * E.g., if base unit is Kg and user selects Box (packageSize 25), returns 25.
- * If base unit is Box and user selects Each, returns 1/packageSize.
+ * Handles metric conversions (Kg <-> Gram, Liter <-> ml) automatically.
  */
 export function getUnitConversionFactor(selectedUnit, baseUnit = 'Each', packageSize = 1) {
     if (!selectedUnit || !baseUnit || selectedUnit === baseUnit) {
         return 1;
     }
-    const pkgUnits = ['Box', 'Bag', 'Pack', 'Carton'];
+    const metricPairs = {
+        'Gram->Kg': 0.001,
+        'Kg->Gram': 1000,
+        'ml->Liter': 0.001,
+        'Liter->ml': 1000
+    };
+    const pairKey = `${selectedUnit}->${baseUnit}`;
+    if (metricPairs[pairKey] !== undefined) {
+        return metricPairs[pairKey];
+    }
+    const pkgUnits = ['Box', 'Bag', 'Sack', 'Pack', 'Carton', 'Crate', 'Dozen'];
     const isSelectedPkg = pkgUnits.includes(selectedUnit);
     const isBasePkg = pkgUnits.includes(baseUnit);
     const parsedPkg = Number(packageSize) > 1 ? Number(packageSize) : 0;
@@ -97,7 +144,8 @@ export const PRIORITIES = ['Normal', 'High', 'Urgent'];
 export const AVAILABLE_PERMISSIONS = [
     { id: 'create_request', label: 'Create Purchase Requests & Requisitions', desc: 'Can submit new itemized purchase requests or store requisitions' },
     { id: 'view_all_requests', label: 'View All Requests', desc: 'Can view requests across all hotel departments' },
-    { id: 'approve_requests', label: 'Approve / Reject Requests', desc: 'Can review, approve, or reject pending requests' },
+    { id: 'approve_requisitions', label: 'Approve Store Requisitions', desc: 'Can review, approve, or reject internal Store Requisitions' },
+    { id: 'approve_requests', label: 'Approve Purchase Orders', desc: 'Can approve, reject, or authorize price amendments on external vendor Purchase Orders' },
     { id: 'manage_inventory', label: 'Manage Inventory & Fill Store', desc: 'Can receive vendor shipments, fill store stock, issue goods to staff, and edit SKUs' },
     { id: 'manage_budgets', label: 'Manage Department Budgets', desc: 'Can set and view monthly department spending limits' },
     { id: 'view_reports', label: 'View Reports & Exports', desc: 'Can view report summaries and export PDF/CSV files' },
@@ -109,12 +157,16 @@ export const AVAILABLE_PERMISSIONS = [
 /** Default permissions map per role (used when not customized in Firestore) */
 export const DEFAULT_ROLE_PERMISSIONS = {
     'System Administrator': [
-        'create_request', 'view_all_requests', 'approve_requests',
+        'create_request', 'view_all_requests', 'approve_requisitions', 'approve_requests',
         'manage_inventory', 'manage_budgets', 'view_reports',
         'manage_vendors', 'manage_users', 'manage_settings'
     ],
     'General Manager': [
-        'create_request', 'view_all_requests', 'approve_requests',
+        'create_request', 'view_all_requests', 'approve_requisitions', 'approve_requests',
+        'manage_budgets', 'view_reports', 'manage_vendors'
+    ],
+    'Finance Manager': [
+        'create_request', 'view_all_requests', 'approve_requisitions',
         'manage_budgets', 'view_reports', 'manage_vendors'
     ],
     'Storekeeper': [
@@ -153,14 +205,118 @@ export const DEFAULT_HOTEL_SETTINGS = {
     hotelAddress: '',
     footerNote: 'Official Hotel Procurement & Store Record',
     taxLabel: 'VAT',
-    defaultTaxRate: 0
+    defaultTaxRate: 0,
+    priceAmendmentTolerancePct: 5,
+    budgetIncludeRequisitions: true
 };
 
 /** Request statuses considered approved / committed for budgets and purchasing metrics */
-export const COMMITTED_STATUSES = ['Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received'];
+export const COMMITTED_STATUSES = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received'];
 
 /** All lifecycle statuses across Flow A and Flow B */
-export const ALL_REQUEST_STATUSES = ['Pending', 'Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Rejected'];
+export const ALL_REQUEST_STATUSES = ['Pending', 'Qty Consent Pending', 'Amendment Pending', 'Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Rejected', 'Cancelled'];
+
+/**
+ * Returns the true financial value of a request (actual invoiced total if received/amended, else totalCost).
+ */
+export function getEffectiveRequestCost(req) {
+    if (!req) return 0;
+    const raw = req.actualTotalCost !== undefined && req.actualTotalCost !== null
+        ? req.actualTotalCost
+        : req.totalCost;
+    const num = Number(raw);
+    return Number.isFinite(num) ? roundQty(num, 2) : 0;
+}
+
+/**
+ * Returns whether a request counts against monthly department budgets under active hotel settings.
+ */
+export function isBudgetCountableRequest(req, settings = {}) {
+    if (!req || !COMMITTED_STATUSES.includes(req.status)) return false;
+    if (settings && settings.budgetIncludeRequisitions === false && !isPurchaseRequest(req)) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Evaluates a Purchasing price amendment relative to the approved estimate and configured threshold.
+ */
+export function evaluatePriceAmendment({
+    originalTotal = 0,
+    amendedTotal = 0,
+    tolerancePct = 5,
+    budgetImpact = null,
+    hasUnquotedItems = false
+} = {}) {
+    const orig = roundQty(Math.max(0, Number(originalTotal) || 0), 2);
+    const next = roundQty(Math.max(0, Number(amendedTotal) || 0), 2);
+    const deltaAmount = roundQty(next - orig, 2);
+    const isChanged = Math.abs(deltaAmount) > 0.009;
+    const isIncrease = deltaAmount > 0.009;
+    const deltaPct = orig > 0 ? roundQty((deltaAmount / orig) * 100, 2) : (isIncrease ? 100 : 0);
+    const limit = Math.max(0, Number(tolerancePct) || 0);
+    const exceedsTolerance = isIncrease && (orig <= 0 || deltaPct > (limit + 0.001));
+    const causesNewOverrun = Boolean(isIncrease && budgetImpact && budgetImpact.hasBudget && budgetImpact.wouldExceed);
+    const hasFirstTimeQuotes = Boolean(hasUnquotedItems && next > 0.009);
+    return {
+        originalTotal: orig,
+        amendedTotal: next,
+        deltaAmount,
+        deltaPct,
+        isChanged,
+        isIncrease,
+        tolerancePct: limit,
+        exceedsTolerance,
+        causesNewOverrun,
+        hasFirstTimeQuotes,
+        requiresReapproval: exceedsTolerance || causesNewOverrun || hasFirstTimeQuotes
+    };
+}
+
+/**
+ * Extracts distinct vendor assignments across a PO's line items (falling back to top-level PO supplier).
+ */
+export function extractRequestVendors(req = {}) {
+    const map = new Map();
+    const items = Array.isArray(req?.items) ? req.items : [];
+    const fallbackName = (req?.supplier || '').trim();
+    const fallbackId = (req?.vendorId || '').trim();
+
+    items.forEach(item => {
+        const name = (item?.supplier || fallbackName).trim();
+        if (!name) return;
+        const vid = (item?.vendorId || (name === fallbackName ? fallbackId : '')).trim();
+        const key = `${vid}::${name.toLowerCase()}`;
+        const qty = Number(item?.quantity || 0);
+        const price = Number((item?.actualPrice > 0 ? item.actualPrice : item?.price) || 0);
+        const existing = map.get(key) || { vendorId: vid, name, itemCount: 0, subtotal: 0 };
+        existing.itemCount += 1;
+        existing.subtotal = roundQty(existing.subtotal + (qty * price), 2);
+        if (!existing.vendorId && vid) existing.vendorId = vid;
+        map.set(key, existing);
+    });
+
+    if (map.size === 0 && fallbackName) {
+        map.set(`${fallbackId}::${fallbackName.toLowerCase()}`, {
+            vendorId: fallbackId,
+            name: fallbackName,
+            itemCount: items.length,
+            subtotal: roundQty(Number(req?.totalCost || 0), 2)
+        });
+    }
+    return Array.from(map.values());
+}
+
+/**
+ * Determines whether a Purchase Request was requested by a non-Store department for direct department use.
+ */
+export function isDepartmentDirectPurchase(req = {}) {
+    if (!req || !isPurchaseRequest(req)) return false;
+    if (typeof req.forDepartmentUse === 'boolean') return req.forDepartmentUse;
+    const dept = String(req.department || '').trim();
+    return Boolean(dept && dept !== 'Store' && dept !== 'Purchasing' && req.isRestockOrder !== true);
+}
 
 /**
  * Normalizes legacy role aliases (e.g., 'Store Keeper' -> 'Storekeeper').
@@ -251,8 +407,11 @@ export function computeRequestTotals({ items = [], taxRate = 0, discountAmount =
 /**
  * Evaluates a request's financial impact against the department's monthly allocated budget.
  */
-export function computeBudgetImpact({ req, budgets = [], requests = [] } = {}) {
+export function computeBudgetImpact({ req, budgets = [], requests = [], hotelSettings = {} } = {}) {
     if (!req || !req.department || !Array.isArray(budgets) || budgets.length === 0) {
+        return { hasBudget: false };
+    }
+    if (hotelSettings && hotelSettings.budgetIncludeRequisitions === false && !isPurchaseRequest(req)) {
         return { hasBudget: false };
     }
     const reqDate = req.createdAt?.toDate
@@ -268,14 +427,14 @@ export function computeBudgetImpact({ req, budgets = [], requests = [] } = {}) {
     const allocated = Number(budgetDoc.amount || 0);
     const alreadyCommitted = roundQty((requests || []).reduce((sum, r) => {
         if (!r || r.id === req.id) return sum;
-        if (!COMMITTED_STATUSES.includes(r.status) || r.department !== req.department) return sum;
+        if (!isBudgetCountableRequest(r, hotelSettings) || r.department !== req.department) return sum;
         const d = r.createdAt?.toDate ? r.createdAt.toDate() : null;
         if (!d) return sum;
         const rPeriod = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        return rPeriod === period ? sum + Number(r.totalCost || 0) : sum;
+        return rPeriod === period ? sum + getEffectiveRequestCost(r) : sum;
     }, 0), 2);
 
-    const requestAmount = roundQty(Number(req.totalCost || 0), 2);
+    const requestAmount = getEffectiveRequestCost(req);
     const projectedCommitted = roundQty(alreadyCommitted + requestAmount, 2);
     const remainingBefore = roundQty(allocated - alreadyCommitted, 2);
     const remainingAfter = roundQty(allocated - projectedCommitted, 2);
@@ -349,5 +508,225 @@ export function saveJsPdfDocument(pdf, filename) {
     }
     pdf.save(safeName);
     return 'browser';
+}
+
+function resolveRequestDateMs(req) {
+    if (!req || !req.createdAt) return 0;
+    if (typeof req.createdAt.toDate === 'function') return req.createdAt.toDate().getTime();
+    if (req.createdAt instanceof Date) return req.createdAt.getTime();
+    if (typeof req.createdAt === 'number') return req.createdAt;
+    if (typeof req.createdAt === 'string') {
+        const parsed = Date.parse(req.createdAt);
+        return Number.isFinite(parsed) ? parsed : 0;
+    }
+    return 0;
+}
+
+/**
+ * Computes executive summary KPIs, monthly period rollups, department spend,
+ * and pro-rata multi-vendor spend breakdowns across a list of requests.
+ */
+export function computeReportAnalytics(requests = []) {
+    const list = Array.isArray(requests) ? requests : [];
+    const committedSet = new Set(COMMITTED_STATUSES);
+    const completedSet = new Set(['Received', 'Issued']);
+    const pendingSet = new Set(['Pending', 'Qty Consent Pending', 'Amendment Pending']);
+
+    let purchaseCount = 0;
+    let storeCount = 0;
+    let pendingCount = 0;
+    let completedCount = 0;
+    let rejectedOrCancelledCount = 0;
+    let shortageCount = 0;
+    let poCommittedSpend = 0;
+    let storeCommittedSpend = 0;
+    let poEstimatedOnCommitted = 0;
+    let totalItemLines = 0;
+
+    const periodMap = new Map();
+    const deptMap = new Map();
+    const vendorMap = new Map();
+
+    for (const req of list) {
+        if (!req) continue;
+        const isPO = isPurchaseRequest(req);
+        const isCommitted = committedSet.has(req.status);
+        const isCompleted = completedSet.has(req.status);
+        const isTerminalRejected = req.status === 'Rejected' || req.status === 'Cancelled';
+        const cost = Number(getEffectiveRequestCost(req) || 0);
+        const estimated = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
+            ? Number(req.estimatedTotalCost || 0)
+            : cost;
+
+        if (isPO) purchaseCount += 1;
+        else storeCount += 1;
+        if (pendingSet.has(req.status)) pendingCount += 1;
+        if (isCompleted) completedCount += 1;
+        if (isTerminalRejected) rejectedOrCancelledCount += 1;
+        if (req.shortagePending || req.shortageConsentDecision || req.shortageReason) shortageCount += 1;
+
+        const items = Array.isArray(req.items) ? req.items : [];
+        totalItemLines += items.length;
+
+        if (isCommitted) {
+            if (isPO) {
+                poCommittedSpend += cost;
+                poEstimatedOnCommitted += estimated;
+            } else {
+                storeCommittedSpend += cost;
+            }
+        }
+
+        // Period rollup
+        const ms = resolveRequestDateMs(req);
+        const d = ms ? new Date(ms) : null;
+        const periodKey = d && !Number.isNaN(d.getTime())
+            ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+            : 'Unknown';
+        const periodLabel = d && !Number.isNaN(d.getTime())
+            ? d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+            : 'Unknown Period';
+        const pEntry = periodMap.get(periodKey) || {
+            period: periodKey,
+            label: periodLabel,
+            count: 0,
+            poCount: 0,
+            storeCount: 0,
+            poCommitted: 0,
+            storeCommitted: 0,
+            estimated: 0,
+            variance: 0,
+            completedCount: 0
+        };
+        pEntry.count += 1;
+        if (isPO) pEntry.poCount += 1;
+        else pEntry.storeCount += 1;
+        if (isCompleted) pEntry.completedCount += 1;
+        if (isCommitted) {
+            if (isPO) {
+                pEntry.poCommitted += cost;
+                pEntry.estimated += estimated;
+                pEntry.variance += (cost - estimated);
+            } else {
+                pEntry.storeCommitted += cost;
+            }
+        }
+        periodMap.set(periodKey, pEntry);
+
+        // Department rollup
+        const deptName = (req.department || 'Unassigned').trim() || 'Unassigned';
+        const dEntry = deptMap.get(deptName) || {
+            department: deptName,
+            count: 0,
+            poCount: 0,
+            storeCount: 0,
+            poSpend: 0,
+            storeSpend: 0,
+            committedTotal: 0
+        };
+        dEntry.count += 1;
+        if (isPO) dEntry.poCount += 1;
+        else dEntry.storeCount += 1;
+        if (isCommitted) {
+            if (isPO) dEntry.poSpend += cost;
+            else dEntry.storeSpend += cost;
+            dEntry.committedTotal += cost;
+        }
+        deptMap.set(deptName, dEntry);
+
+        // Vendor rollup (Purchase Orders in committed statuses, pro-rating tax/discount across active items)
+        if (isPO && isCommitted) {
+            const activeItems = items.filter(it => !it?.rejectedByApprover);
+            const rawItemSum = activeItems.reduce((sum, it) => {
+                const qty = Number(it.quantity || 0);
+                const unitPrice = Number(it.actualPrice ?? it.price ?? it.unitPrice ?? it.estimatedPrice ?? 0);
+                return sum + (qty * unitPrice);
+            }, 0);
+
+            if (activeItems.length === 0) {
+                const vName = (req.supplier || 'Unassigned Vendor').trim() || 'Unassigned Vendor';
+                const vEntry = vendorMap.get(vName) || { vendor: vName, poIds: new Set(), itemCount: 0, committedSpend: 0 };
+                if (req.id) vEntry.poIds.add(req.id);
+                vEntry.committedSpend += cost;
+                vendorMap.set(vName, vEntry);
+            } else {
+                const scaleFactor = rawItemSum > 0 ? (cost / rawItemSum) : 0;
+                activeItems.forEach((it, idx) => {
+                    const vName = (it.supplier || it.vendor || req.supplier || 'Unassigned Vendor').trim() || 'Unassigned Vendor';
+                    const vEntry = vendorMap.get(vName) || { vendor: vName, poIds: new Set(), itemCount: 0, committedSpend: 0 };
+                    vEntry.poIds.add(req.id || `req-${periodKey}-${dEntry.count}-${idx}`);
+                    vEntry.itemCount += 1;
+                    const lineRaw = Number(it.quantity || 0) * Number(it.actualPrice ?? it.price ?? it.unitPrice ?? it.estimatedPrice ?? 0);
+                    const lineAllocated = rawItemSum > 0
+                        ? lineRaw * scaleFactor
+                        : (cost / activeItems.length);
+                    vEntry.committedSpend += lineAllocated;
+                    vendorMap.set(vName, vEntry);
+                });
+            }
+        }
+    }
+
+    const totalCommittedSpend = roundQty(poCommittedSpend + storeCommittedSpend, 2);
+    const varianceAmount = roundQty(poCommittedSpend - poEstimatedOnCommitted, 2);
+    const variancePct = poEstimatedOnCommitted > 0
+        ? roundQty((varianceAmount / poEstimatedOnCommitted) * 100, 1)
+        : 0;
+    const actionableCount = Math.max(0, list.length - rejectedOrCancelledCount);
+    const completionRatePct = actionableCount > 0
+        ? roundQty((completedCount / actionableCount) * 100, 1)
+        : 0;
+
+    const periods = Array.from(periodMap.values())
+        .map(p => ({
+            ...p,
+            poCommitted: roundQty(p.poCommitted, 2),
+            storeCommitted: roundQty(p.storeCommitted, 2),
+            estimated: roundQty(p.estimated, 2),
+            variance: roundQty(p.variance, 2),
+            totalCommitted: roundQty(p.poCommitted + p.storeCommitted, 2)
+        }))
+        .sort((a, b) => b.period.localeCompare(a.period));
+
+    const departments = Array.from(deptMap.values())
+        .map(d => ({
+            ...d,
+            poSpend: roundQty(d.poSpend, 2),
+            storeSpend: roundQty(d.storeSpend, 2),
+            committedTotal: roundQty(d.committedTotal, 2),
+            sharePct: totalCommittedSpend > 0 ? roundQty((d.committedTotal / totalCommittedSpend) * 100, 1) : 0
+        }))
+        .sort((a, b) => b.committedTotal - a.committedTotal || b.count - a.count);
+
+    const vendors = Array.from(vendorMap.values())
+        .map(v => ({
+            vendor: v.vendor,
+            poCount: v.poIds.size,
+            itemCount: v.itemCount,
+            committedSpend: roundQty(v.committedSpend, 2),
+            sharePct: poCommittedSpend > 0 ? roundQty((v.committedSpend / poCommittedSpend) * 100, 1) : 0
+        }))
+        .sort((a, b) => b.committedSpend - a.committedSpend || b.poCount - a.poCount);
+
+    return {
+        totalCount: list.length,
+        purchaseCount,
+        storeCount,
+        pendingCount,
+        completedCount,
+        rejectedOrCancelledCount,
+        shortageCount,
+        totalItemLines,
+        poCommittedSpend: roundQty(poCommittedSpend, 2),
+        storeCommittedSpend: roundQty(storeCommittedSpend, 2),
+        totalCommittedSpend,
+        poEstimatedOnCommitted: roundQty(poEstimatedOnCommitted, 2),
+        varianceAmount,
+        variancePct,
+        completionRatePct,
+        periods,
+        departments,
+        vendors
+    };
 }
 

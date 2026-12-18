@@ -16,12 +16,23 @@ import {
     roundQty,
     formatMoney,
     normalizeRole,
+    ROLES,
+    DEFAULT_ROLE_PERMISSIONS,
     isPurchaseRequest,
     COMMITTED_STATUSES,
     debounce,
     computeRequestTotals,
     computeBudgetImpact,
-    computePriceChangePct
+    computePriceChangePct,
+    getEffectiveRequestCost,
+    isBudgetCountableRequest,
+    evaluatePriceAmendment,
+    UNITS,
+    formatUnitLabel,
+    extractRequestVendors,
+    isDepartmentDirectPurchase,
+    PURCHASE_STATUSES,
+    computeReportAnalytics
 } from '../public/js/config.js';
 import {
     BACKUP_ENVELOPE_FORMAT,
@@ -110,13 +121,18 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.6) across entry points and Firestore rules
+// 5. Verify cache-buster consistency (?v=3.8.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.8.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
-assert.ok(indexHtml.includes('/css/styles.css?v=3.6'), 'index.html missing styles.css?v=3.6');
-assert.ok(indexHtml.includes('/js/app.js?v=3.6'), 'index.html missing app.js?v=3.6');
-for (const entry of ['app.js', 'auth.js', 'actions.js']) {
+assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
+assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
+for (const entry of ['app.js', 'auth.js', 'actions.js', 'ui.js', 'firebase.js']) {
     const src = fs.readFileSync(path.join(rootDir, 'public', 'js', entry), 'utf8');
-    assert.ok(src.includes('?v=3.6'), `${entry} missing ?v=3.6 cache-buster`);
+    const relImports = [...src.matchAll(/from\s+['"](\.\/[^'"]+)['"]/g)].map(m => m[1]);
+    assert.ok(relImports.length > 0, `${entry} expected relative ES module imports`);
+    for (const spec of relImports) {
+        assert.ok(spec.endsWith(EXPECTED_CACHE_VER), `${entry} import "${spec}" missing ${EXPECTED_CACHE_VER}`);
+    }
 }
 const rulesSrc = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
 assert.ok(
@@ -124,8 +140,13 @@ assert.ok(
     'firestore.rules must short-circuit isAdmin() on /settings so backup collection queries succeed'
 );
 assert.ok(rulesSrc.includes('match /vendors/{vendorId}'), 'firestore.rules missing /vendors collection rules');
+assert.ok(rulesSrc.includes('isFinanceManager()'), 'firestore.rules must support Finance Manager role');
+assert.ok(rulesSrc.includes('approve_requisitions'), 'firestore.rules must enforce store requisition approval permission');
+assert.ok(rulesSrc.includes("'Amendment Pending'"), 'firestore.rules must permit PO price amendment approval flow');
+assert.ok(rulesSrc.includes("'Qty Consent Pending'"), 'firestore.rules must permit partial qty shortage department consent flow');
+assert.ok(rulesSrc.includes("'Cancelled'"), 'firestore.rules must allow requester cancellation of Pending requests');
 assert.ok(BACKUP_COLLECTIONS.includes('vendors'), 'BACKUP_COLLECTIONS must include vendors');
-console.log('✓ Cache-buster (?v=3.6) & Firestore rule safety checks passed');
+console.log(`✓ Cache-buster (${EXPECTED_CACHE_VER}) & Firestore rule safety checks passed`);
 
 // 6. Backup serialization, Web Crypto AES-256-GCM encryption & Cloudinary safety policy
 class MockTimestamp {
@@ -226,11 +247,137 @@ assert.equal(budgetImpact.wouldExceed, true);
 assert.equal(budgetImpact.exceededBy, 1500);
 assert.equal(budgetImpact.remainingAfter, -1500);
 
-// Vendor price variance calculation
+// Vendor price variance & PO amendment tolerance evaluation
 assert.equal(computePriceChangePct(100, 115), 15);
 assert.equal(computePriceChangePct(200, 180), -10);
 assert.equal(computePriceChangePct(0, 100), null);
-console.log('✓ Tax/Discount totals, Budget Overrun guard & Price Variance checks passed');
+
+// Finance Manager & Requisition approval role separation
+assert.ok(ROLES.includes('Finance Manager'), 'ROLES must include Finance Manager');
+assert.ok(DEFAULT_ROLE_PERMISSIONS['Finance Manager'].includes('approve_requisitions'));
+assert.ok(!DEFAULT_ROLE_PERMISSIONS['Finance Manager'].includes('approve_requests'));
+assert.ok(DEFAULT_ROLE_PERMISSIONS['General Manager'].includes('approve_requisitions'));
+assert.ok(DEFAULT_ROLE_PERMISSIONS['General Manager'].includes('approve_requests'));
+
+// Effective request cost & configurable budget inclusion
+assert.equal(getEffectiveRequestCost({ totalCost: 1000, actualTotalCost: 1250 }), 1250);
+assert.equal(getEffectiveRequestCost({ totalCost: 850 }), 850);
+const sampleReq = { status: 'Approved', requestType: 'Requisition', department: 'Kitchen', totalCost: 500 };
+const samplePo = { status: 'Ordered', requestType: 'Purchase Order', department: 'Store', totalCost: 1500 };
+assert.equal(isBudgetCountableRequest(sampleReq, { budgetIncludeRequisitions: true }), true);
+assert.equal(isBudgetCountableRequest(sampleReq, { budgetIncludeRequisitions: false }), false);
+assert.equal(isBudgetCountableRequest(samplePo, { budgetIncludeRequisitions: false }), true);
+
+// PO Amendment tolerance & budget overrun escalation checks
+const savingsAmend = evaluatePriceAmendment({ originalTotal: 1000, amendedTotal: 900, tolerancePct: 5 });
+assert.equal(savingsAmend.isChanged, true);
+assert.equal(savingsAmend.isIncrease, false);
+assert.equal(savingsAmend.requiresReapproval, false);
+
+const minorAmend = evaluatePriceAmendment({ originalTotal: 1000, amendedTotal: 1040, tolerancePct: 5, budgetImpact: { hasBudget: true, wouldExceed: false } });
+assert.equal(minorAmend.deltaPct, 4);
+assert.equal(minorAmend.requiresReapproval, false);
+
+const majorAmend = evaluatePriceAmendment({ originalTotal: 1000, amendedTotal: 1120, tolerancePct: 5 });
+assert.equal(majorAmend.exceedsTolerance, true);
+assert.equal(majorAmend.requiresReapproval, true);
+
+const overrunAmend = evaluatePriceAmendment({ originalTotal: 1000, amendedTotal: 1030, tolerancePct: 5, budgetImpact: { hasBudget: true, wouldExceed: true, exceededBy: 200 } });
+assert.equal(overrunAmend.exceedsTolerance, false);
+assert.ok(overrunAmend.causesNewOverrun, true);
+assert.equal(overrunAmend.requiresReapproval, true);
+
+// 7b. Expanded Units (Pcs/Pis & metric conversions), Multi-Vendor, Unknown Price & Direct PO Handover
+assert.ok(UNITS.includes('Pcs'), 'UNITS must include Pcs');
+assert.ok(UNITS.includes('Dozen') && UNITS.includes('Sack') && UNITS.includes('Tray'), 'UNITS must include expanded choices');
+assert.ok(formatUnitLabel('Pcs').toLowerCase().includes('pis'), 'Pcs unit label should show Pis alias for clarity');
+assert.equal(getUnitConversionFactor('Gram', 'Kg'), 0.001);
+assert.equal(getUnitConversionFactor('Kg', 'Gram'), 1000);
+assert.equal(getUnitConversionFactor('ml', 'Liter'), 0.001);
+assert.equal(getUnitConversionFactor('Dozen', 'Each', 1), 12);
+
+const multiVendorPo = {
+    supplier: 'Fallback Vendor',
+    items: [
+        { name: 'Milk', quantity: 10, price: 80, vendorId: 'v1', supplier: 'Dairy PLC' },
+        { name: 'Cheese', quantity: 2, price: 350, vendorId: 'v1', supplier: 'Dairy PLC' },
+        { name: 'Pipes', quantity: 5, price: 200, vendorId: 'v2', supplier: 'Hardware Co' }
+    ]
+};
+const extractedVendors = extractRequestVendors(multiVendorPo);
+assert.equal(extractedVendors.length, 2);
+assert.equal(extractedVendors[0].name, 'Dairy PLC');
+assert.equal(extractedVendors[0].subtotal, 1500);
+assert.equal(extractedVendors[1].name, 'Hardware Co');
+assert.equal(extractedVendors[1].subtotal, 1000);
+
+const unquotedAmend = evaluatePriceAmendment({
+    originalTotal: 1000,
+    amendedTotal: 1020,
+    tolerancePct: 5,
+    hasUnquotedItems: true
+});
+assert.equal(unquotedAmend.hasFirstTimeQuotes, true);
+assert.equal(unquotedAmend.requiresReapproval, true);
+
+assert.equal(isDepartmentDirectPurchase({ requestType: 'Purchase Order', department: 'Kitchen' }), true);
+assert.equal(isDepartmentDirectPurchase({ requestType: 'Purchase Order', department: 'Store' }), false);
+assert.equal(isDepartmentDirectPurchase({ requestType: 'Purchase Order', department: 'Kitchen', forDepartmentUse: false }), false);
+assert.ok(PURCHASE_STATUSES.includes('Issued'), 'PURCHASE_STATUSES must support direct-issued POs');
+assert.ok(PURCHASE_STATUSES.includes('Qty Consent Pending'), 'PURCHASE_STATUSES must include Qty Consent Pending');
+assert.ok(COMMITTED_STATUSES.includes('Qty Consent Pending'), 'COMMITTED_STATUSES must include Qty Consent Pending');
+
+// 7c. Detailed report analytics (KPIs, variance, multi-vendor allocation, shortage tracking)
+const analyticsSample = computeReportAnalytics([
+    {
+        id: 'po1',
+        requestType: 'Purchase Order',
+        department: 'Kitchen',
+        status: 'Ordered',
+        supplier: 'Dairy PLC, Bakery Ltd',
+        estimatedTotalCost: 1000,
+        totalCost: 1150,
+        shortageConsentDecision: 'Accepted Reduced Qty',
+        createdAt: { toDate: () => new Date(2026, 11, 5) },
+        items: [
+            { name: 'Milk', quantity: 5, price: 100, supplier: 'Dairy PLC' },
+            { name: 'Flour', quantity: 10, price: 50, supplier: 'Bakery Ltd' }
+        ]
+    },
+    {
+        id: 'req1',
+        requestType: 'Requisition',
+        department: 'Housekeeping',
+        status: 'Issued',
+        totalCost: 300,
+        createdAt: { toDate: () => new Date(2026, 11, 6) },
+        items: [{ name: 'Soap', quantity: 30, price: 10 }]
+    },
+    {
+        id: 'po2',
+        requestType: 'Purchase Order',
+        department: 'Kitchen',
+        status: 'Rejected',
+        totalCost: 500,
+        createdAt: { toDate: () => new Date(2026, 11, 7) },
+        items: [{ name: 'Pen', quantity: 10, price: 50 }]
+    }
+]);
+assert.equal(analyticsSample.totalCount, 3);
+assert.equal(analyticsSample.purchaseCount, 2);
+assert.equal(analyticsSample.storeCount, 1);
+assert.equal(analyticsSample.completedCount, 1);
+assert.equal(analyticsSample.shortageCount, 1);
+assert.equal(analyticsSample.poCommittedSpend, 1150);
+assert.equal(analyticsSample.storeCommittedSpend, 300);
+assert.equal(analyticsSample.totalCommittedSpend, 1450);
+assert.equal(analyticsSample.varianceAmount, 150);
+assert.equal(analyticsSample.completionRatePct, 50);
+assert.equal(analyticsSample.vendors.length, 2);
+assert.equal(analyticsSample.vendors[0].committedSpend, 575);
+assert.equal(analyticsSample.vendors[1].committedSpend, 575);
+
+console.log('✓ Tax/Discount totals, Budget Overrun guard, Units, Multi-Vendor, Unknown Price, Shortage Consent & Reports Analytics checks passed');
 
 // 8. Native Android File Bridge & Browser fallback download checks
 const { saveBlobFile, saveJsPdfDocument } = await import('../public/js/config.js');

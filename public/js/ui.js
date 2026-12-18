@@ -3,16 +3,37 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js';
-import { doc, getDoc } from './firebase.js';
+import state from './state.js?v=3.8.0';
+import { doc, getDoc } from './firebase.js?v=3.8.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS,
-    UNITS, PAYMENT_TERMS, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
+    UNITS, formatUnitLabel, PAYMENT_TERMS, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
-    saveBlobFile
-} from './config.js';
+    getEffectiveRequestCost, isBudgetCountableRequest, evaluatePriceAmendment,
+    extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
+    computeReportAnalytics, ALL_REQUEST_STATUSES
+} from './config.js?v=3.8.0';
+
+function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
+    const cleanSelected = String(selectedUnit || 'Pcs').trim();
+    const isStandard = UNITS.includes(cleanSelected);
+    const options = UNITS.map(u =>
+        `<option value="${escapeHtml(u)}" ${cleanSelected === u ? 'selected' : ''}>${escapeHtml(formatUnitLabel(u))}</option>`
+    );
+    if (cleanSelected && cleanSelected !== '__other__' && !isStandard) {
+        options.push(`<option value="${escapeHtml(cleanSelected)}" selected>${escapeHtml(cleanSelected)}</option>`);
+    }
+    options.push('<option value="__other__">+ Other (Custom Unit)...</option>');
+    return options.join('');
+}
+
+function isPendingDepartmentHandoverPO(r) {
+    if (!r || !isPurchaseRequest(r) || !isDepartmentDirectPurchase(r)) return false;
+    if (r.status !== 'Partially Received' && r.status !== 'Received' && r.status !== 'Partially Issued') return false;
+    return (r.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
+}
 
 export function getHotelSettings() {
     return {
@@ -33,12 +54,16 @@ export function applyHotelBranding() {
     const footInput = document.getElementById('setting-footer-note');
     const taxLabelInput = document.getElementById('setting-tax-label');
     const defaultTaxInput = document.getElementById('setting-default-tax');
+    const priceToleranceInput = document.getElementById('setting-price-tolerance');
+    const budgetReqsInput = document.getElementById('setting-budget-reqs');
     if (nameInput && !nameInput.matches(':focus')) nameInput.value = cfg.hotelName;
     if (currInput && !currInput.matches(':focus')) currInput.value = cfg.currency;
     if (addrInput && !addrInput.matches(':focus')) addrInput.value = cfg.hotelAddress || '';
     if (footInput && !footInput.matches(':focus')) footInput.value = cfg.footerNote || '';
     if (taxLabelInput && !taxLabelInput.matches(':focus')) taxLabelInput.value = cfg.taxLabel || 'VAT';
     if (defaultTaxInput && !defaultTaxInput.matches(':focus')) defaultTaxInput.value = Number(cfg.defaultTaxRate || 0);
+    if (priceToleranceInput && !priceToleranceInput.matches(':focus')) priceToleranceInput.value = Number(cfg.priceAmendmentTolerancePct ?? 5);
+    if (budgetReqsInput && !budgetReqsInput.matches(':focus')) budgetReqsInput.checked = cfg.budgetIncludeRequisitions !== false;
 
     const taxLabelText = document.getElementById('req-tax-label-text');
     if (taxLabelText) taxLabelText.textContent = cfg.taxLabel || 'VAT';
@@ -110,6 +135,14 @@ export function getStatusBadge(status) {
             classes: 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700',
             icon: 'fa-check'
         },
+        'Amendment Pending': {
+            classes: 'bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600',
+            icon: 'fa-file-invoice-dollar'
+        },
+        'Qty Consent Pending': {
+            classes: 'bg-orange-100 text-orange-900 dark:bg-orange-900/60 dark:text-orange-200 border border-orange-400 dark:border-orange-600',
+            icon: 'fa-balance-scale-right'
+        },
         'Ordered': {
             classes: 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200 border border-purple-300 dark:border-purple-700',
             icon: 'fa-truck'
@@ -133,6 +166,10 @@ export function getStatusBadge(status) {
         'Rejected': {
             classes: 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200 border border-red-300 dark:border-red-700',
             icon: 'fa-times-circle'
+        },
+        'Cancelled': {
+            classes: 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600',
+            icon: 'fa-ban'
         }
     };
     const config = badgeConfigs[status] || {
@@ -154,18 +191,48 @@ export function hasPermission(role, permissionName) {
     const norm = normalizeRole(role);
     if (norm === 'System Administrator') return true;
     const altRole = norm === 'Storekeeper' ? 'Store Keeper' : null;
-    const isUnmigratedVendorMatrix =
-        permissionName === 'manage_vendors' &&
-        state.rolePermissions &&
-        Array.isArray(state.rolePermissions['System Administrator']) &&
-        !state.rolePermissions['System Administrator'].includes('manage_vendors');
+    const sysPerms = state.rolePermissions && Array.isArray(state.rolePermissions['System Administrator'])
+        ? state.rolePermissions['System Administrator']
+        : null;
+    const isUnmigratedMatrix = sysPerms && (
+        (permissionName === 'manage_vendors' && !sysPerms.includes('manage_vendors')) ||
+        (permissionName === 'approve_requisitions' && !sysPerms.includes('approve_requisitions'))
+    );
 
-    const permissions = (!isUnmigratedVendorMatrix && state.rolePermissions && state.rolePermissions[norm])
+    const permissions = (!isUnmigratedMatrix && state.rolePermissions && state.rolePermissions[norm])
         ? state.rolePermissions[norm]
-        : (!isUnmigratedVendorMatrix && altRole && state.rolePermissions && state.rolePermissions[altRole])
+        : (!isUnmigratedMatrix && altRole && state.rolePermissions && state.rolePermissions[altRole])
             ? state.rolePermissions[altRole]
             : (DEFAULT_ROLE_PERMISSIONS[norm] || (altRole ? DEFAULT_ROLE_PERMISSIONS[altRole] : []) || []);
     return permissions.includes(permissionName);
+}
+
+/**
+ * Returns true if the role can approve either external Purchase Orders or Store Requisitions.
+ */
+export function hasAnyApprovalPermission(role) {
+    return hasPermission(role, 'approve_requests') || hasPermission(role, 'approve_requisitions');
+}
+
+/**
+ * Checks whether a role is authorized to approve/reject a specific request document.
+ */
+export function canApproveRequest(role, req) {
+    if (!req) return false;
+    return isPurchaseRequest(req)
+        ? hasPermission(role, 'approve_requests')
+        : hasPermission(role, 'approve_requisitions');
+}
+
+/**
+ * Returns true if the role should load and view all departments' requests across the hotel.
+ * Note: 'view_reports' allows viewing/exporting Reports over whatever requests the user can access
+ * and does NOT imply cross-department access without 'view_all_requests'.
+ */
+export function canUserViewAllRequests(role = state.userRole) {
+    return hasPermission(role, 'view_all_requests') ||
+        hasAnyApprovalPermission(role) ||
+        hasPermission(role, 'manage_inventory');
 }
 
 /**
@@ -224,7 +291,8 @@ export function refreshDepartmentSelects() {
 export function updateUIVisibility() {
     // Permission map for primary navigation sections
     const sectionPermissionMap = {
-        'approvals': 'approve_requests',
+        'new-request': 'create_request',
+        'approvals': ['approve_requests', 'approve_requisitions'],
         'budgeting': 'manage_budgets',
         'inventory': 'manage_inventory',
         'vendors': 'manage_vendors',
@@ -239,7 +307,9 @@ export function updateUIVisibility() {
         const requiredPerm = sectionPermissionMap[section];
         const li = link.closest('li');
         if (li && requiredPerm) {
-            const hasAccess = hasPermission(state.userRole, requiredPerm);
+            const hasAccess = Array.isArray(requiredPerm)
+                ? requiredPerm.some(p => hasPermission(state.userRole, p))
+                : hasPermission(state.userRole, requiredPerm);
             li.style.display = hasAccess ? 'list-item' : 'none';
         }
     });
@@ -256,7 +326,8 @@ export function updateUIVisibility() {
         if (normUserRole === 'System Administrator') {
             isVisible = true;
         } else if (el.dataset.permission) {
-            isVisible = hasPermission(state.userRole, el.dataset.permission);
+            const perms = el.dataset.permission.split(',').map(p => p.trim()).filter(Boolean);
+            isVisible = perms.some(p => hasPermission(state.userRole, p));
         } else if (el.dataset.role) {
             const requiredRoles = el.dataset.role.split(',').map(r => normalizeRole(r.trim()));
             isVisible = requiredRoles.includes(normUserRole);
@@ -270,6 +341,27 @@ export function updateUIVisibility() {
             el.style.display = 'none';
         }
     });
+
+    // Sync quick-create controls (floating desktop button & mobile bottom CTA)
+    const canCreate = hasPermission(state.userRole, 'create_request');
+    const fabBtn = document.querySelector('.floating-action-btn');
+    if (fabBtn) fabBtn.style.display = canCreate ? 'flex' : 'none';
+    const mobileCta = document.querySelector('#mobile-bottom-nav .mobile-nav-cta');
+    if (mobileCta) mobileCta.classList.toggle('hidden', !canCreate);
+
+    // Context-aware 4th slot in Mobile Bottom Navigation (keep total bar <= 5 tabs)
+    const mobileStoreBtn = document.getElementById('mobile-nav-store');
+    const mobileApprovalsBtn = document.getElementById('mobile-nav-approvals');
+    const mobileReportsBtn = document.getElementById('mobile-nav-reports');
+    if (mobileStoreBtn && mobileApprovalsBtn && mobileReportsBtn) {
+        const canStore = hasPermission(state.userRole, 'manage_inventory');
+        const canApprove = hasAnyApprovalPermission(state.userRole);
+        const canReports = hasPermission(state.userRole, 'view_reports');
+
+        mobileStoreBtn.classList.toggle('hidden', !canStore);
+        mobileApprovalsBtn.classList.toggle('hidden', canStore || !canApprove);
+        mobileReportsBtn.classList.toggle('hidden', canStore || canApprove || !canReports);
+    }
 }
 
 // ============================================================================
@@ -341,7 +433,7 @@ export function renderPermissionsMatrix() {
     const tbody = document.getElementById('permissions-matrix-body');
     if (!tbody) return;
 
-    const roles = ['User', 'Purchasing', 'Storekeeper', 'General Manager', 'System Administrator'];
+    const roles = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager', 'System Administrator'];
 
     tbody.innerHTML = AVAILABLE_PERMISSIONS.map(perm => {
         const cellsHtml = roles.map(role => {
@@ -377,15 +469,79 @@ export function renderPermissionsMatrix() {
 // Navigation / Section Switching
 // ============================================================================
 
+export function openSidebarDrawer() {
+    const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
+    const backdrop = document.getElementById('sidebar-backdrop');
+    if (!sidebar) return;
+    sidebar.classList.add('open');
+    if (backdrop) backdrop.classList.remove('hidden');
+    document.body.classList.add('sidebar-drawer-open');
+    const openBtn = document.getElementById('mobile-menu-open');
+    if (openBtn) openBtn.setAttribute('aria-expanded', 'true');
+}
+
+export function closeSidebarDrawer({ restoreFocus = false } = {}) {
+    const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
+    const backdrop = document.getElementById('sidebar-backdrop');
+    if (sidebar) sidebar.classList.remove('open');
+    if (backdrop) backdrop.classList.add('hidden');
+    document.body.classList.remove('sidebar-drawer-open');
+    const openBtn = document.getElementById('mobile-menu-open');
+    if (openBtn) openBtn.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && openBtn && window.innerWidth < 1024) openBtn.focus();
+}
+
+export function setSidebarCollapsed(collapsed) {
+    const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
+    const collapseBtn = document.getElementById('sidebar-collapse-btn');
+    if (!sidebar) return;
+    sidebar.classList.toggle('is-collapsed', !!collapsed);
+    if (collapseBtn) {
+        collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+        collapseBtn.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+        collapseBtn.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    }
+    try {
+        localStorage.setItem('hotelPoSidebarCollapsed', collapsed ? '1' : '0');
+    } catch (_) { /* ignore storage errors */ }
+}
+
+export function syncSidebarGroupHeadings() {
+    document.querySelectorAll('#app-sidebar .sidebar-nav-group').forEach(group => {
+        const items = Array.from(group.querySelectorAll(':scope > ul > li'));
+        const hasVisible = items.some(li => !li.classList.contains('hidden') && li.style.display !== 'none');
+        group.classList.toggle('hidden', !hasVisible);
+    });
+}
+
 export function showSection(sectionId) {
     document.querySelectorAll('.section-content').forEach(s => s.classList.add('hidden'));
     const section = document.getElementById(sectionId);
     if (section) {
         section.classList.remove('hidden');
-        const title = document.querySelector(`.nav-link[data-section="${sectionId}"]`)?.textContent || 'Dashboard';
+        const navEl = document.querySelector(`.sidebar .nav-link[data-section="${sectionId}"]`) || document.querySelector(`.nav-link[data-section="${sectionId}"]`);
+        const title = (navEl?.querySelector('.nav-label')?.textContent || navEl?.textContent || 'Dashboard').trim();
         document.getElementById('page-title').textContent = title;
     }
-    document.querySelector('.sidebar').classList.remove('open');
+    closeSidebarDrawer();
+    syncSidebarGroupHeadings();
+
+    // Sync active highlight across sidebar nav links and mobile bottom dock
+    document.querySelectorAll('.sidebar .nav-link[data-section]').forEach(link => {
+        const isActive = link.dataset.section === sectionId;
+        link.classList.toggle('active', isActive);
+        link.setAttribute('aria-current', isActive ? 'page' : 'false');
+    });
+    let matchedBottomTab = false;
+    document.querySelectorAll('#mobile-bottom-nav .mobile-nav-btn[data-section]').forEach(btn => {
+        const isMatch = btn.dataset.section === sectionId && !btn.classList.contains('hidden');
+        btn.classList.toggle('is-active', isMatch);
+        if (isMatch) matchedBottomTab = true;
+    });
+    const moreBtn = document.getElementById('mobile-bottom-more-btn');
+    if (moreBtn) {
+        moreBtn.classList.toggle('is-active', !matchedBottomTab);
+    }
 
     // Handle automatic user and department recognition for New Request
     if (sectionId === 'new-request') {
@@ -427,11 +583,11 @@ export function showSection(sectionId) {
         const discInp = document.getElementById('req-discount');
         if (taxInp) taxInp.value = isDefaultPo ? Number(getHotelSettings().defaultTaxRate || 0) : 0;
         if (discInp) discInp.value = 0;
-        updateTotalCost();
+        syncReqTypeUI(isDefaultPo ? 'Purchase Order' : 'Requisition');
 
-        // Only GM and System Admin have permission to order on behalf of another department
+        // GM, Finance Manager, and System Admin can submit on behalf of another department
         if (overrideContainer) {
-            if (state.userRole === 'System Administrator' || state.userRole === 'General Manager') {
+            if (hasAnyApprovalPermission(state.userRole) || normalizeRole(state.userRole) === 'System Administrator') {
                 overrideContainer.classList.remove('hidden');
                 if (overrideCheck) overrideCheck.checked = false;
                 if (selectWrapper) selectWrapper.classList.add('hidden');
@@ -513,14 +669,14 @@ export function loadTheme() {
 export function showItemModal(item = null) {
     const modal = document.getElementById('item-modal');
     modal.innerHTML = `
-        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md transition-colors duration-300">
-            <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750 rounded-t-xl">
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md transition-colors duration-300 overflow-hidden mx-4 max-h-[92vh] flex flex-col">
+            <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750 rounded-t-xl shrink-0">
                 <h3 id="modal-title" class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                     <i class="fas fa-box-open mr-2 text-hotel-accent"></i> ${item ? 'Edit Inventory Item' : 'Add New Inventory Item'}
                 </h3>
                 <button id="close-item-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal"><i class="fas fa-times"></i></button>
             </div>
-            <div class="p-5">
+            <div class="p-4 sm:p-5 overflow-y-auto flex-1">
                 <form id="item-form">
                     <input type="hidden" id="item-id">
                     <input type="hidden" id="item-prev-stock" value="${item ? (item.stock ?? 0) : 0}">
@@ -533,15 +689,16 @@ export function showItemModal(item = null) {
                         <div>
                             <label for="item-category" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Category</label>
                             <select id="item-category" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm">
-                                <option>Housekeeping</option><option>Kitchen</option><option>Maintenance</option><option>Office</option><option>Information Technology</option><option>Food&Beverage</option><option>SPA</option><option>Security</option><option>Finance</option><option>Other</option>
+                                ${INVENTORY_CATEGORIES.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
                             </select>
                         </div>
                         <div class="grid grid-cols-2 gap-3">
                             <div>
                                 <label for="item-unit" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Base Unit</label>
                                 <select id="item-unit" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm">
-                                    ${UNITS.map(u => `<option value="${u}">${u}</option>`).join('')}
+                                    ${buildUnitOptionsHtml(item ? (item.unit || 'Each') : 'Pcs')}
                                 </select>
+                                <input type="text" id="item-unit-custom" class="hidden mt-1.5 w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 text-xs" placeholder="Enter custom unit (e.g. Bottle 5L, Scoop)">
                             </div>
                             <div>
                                 <label for="item-package-size" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1" title="Number of base units in one box/bag/pack">Units / Pkg</label>
@@ -593,6 +750,16 @@ export function showItemModal(item = null) {
     document.getElementById('close-item-modal-btn').addEventListener('click', hideItemModal);
     document.getElementById('cancel-item-modal-btn').addEventListener('click', hideItemModal);
 
+    const unitSelect = modal.querySelector('#item-unit');
+    const customUnitInput = modal.querySelector('#item-unit-custom');
+    const syncCustomUnit = () => {
+        if (!unitSelect || !customUnitInput) return;
+        const isOther = unitSelect.value === '__other__';
+        customUnitInput.classList.toggle('hidden', !isOther);
+        customUnitInput.required = isOther;
+    };
+    if (unitSelect) unitSelect.addEventListener('change', syncCustomUnit);
+
     const modalTitle = modal.querySelector('#modal-title');
     if (item) {
         if (modalTitle) modalTitle.innerHTML = '<i class="fas fa-edit mr-2 text-hotel-accent"></i> Edit Inventory Item';
@@ -611,9 +778,10 @@ export function showItemModal(item = null) {
         modal.querySelector('#item-id').value = '';
         modal.querySelector('#item-prev-stock').value = 0;
         modal.querySelector('#item-prev-price').value = 0;
-        modal.querySelector('#item-unit').value = 'Each';
+        modal.querySelector('#item-unit').value = 'Pcs';
         modal.querySelector('#item-package-size').value = 1;
     }
+    syncCustomUnit();
     modal.classList.remove('hidden', 'opacity-0', 'invisible');
 }
 
@@ -871,14 +1039,15 @@ export function showIssueRequisitionModal(req) {
     const modal = document.getElementById('issue-requisition-modal');
     if (!modal) return;
 
+    const isPO = isPurchaseRequest(req);
     let totalIssuableAcrossAll = 0;
 
     const itemsRowsHtml = (req.items || []).map((item, idx) => {
         const invItem = findInventoryItem(item);
         const currentStock = invItem ? Number(invItem.stock || 0) : 0;
-        const requestedQty = Number(item.quantity || 0);
+        const requestedQty = isPO ? Number(item.receivedQuantity || 0) : Number(item.quantity || 0);
         const issuedQty = Number(item.issuedQuantity || 0);
-        const remainingQty = Math.max(0, requestedQty - issuedQty);
+        const remainingQty = Math.max(0, roundQty(requestedQty - issuedQty));
 
         // Conversion factor from requested unit to base inventory unit
         const conversionFactor = Number(item.conversionFactor) || (invItem ? getUnitConversionFactor(item.unit, invItem.unit, invItem.packageSize) : 1);
@@ -923,7 +1092,7 @@ export function showIssueRequisitionModal(req) {
         if (isAlreadyFulfilled) {
             inputHtml = `
                 <div class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center justify-end">
-                    <i class="fas fa-check-double mr-1"></i> Fulfilled
+                    <i class="fas fa-check-double mr-1"></i> ${isPO && Number(item.receivedQuantity || 0) <= 0 ? 'Awaiting Delivery' : 'Fulfilled'}
                 </div>
                 <input type="hidden" class="issue-qty-input" data-index="${idx}" data-max="0" value="0">
             `;
@@ -960,7 +1129,7 @@ export function showIssueRequisitionModal(req) {
             <tr class="border-b border-gray-150 dark:border-gray-700/60 hover:bg-gray-50/50 dark:hover:bg-gray-755">
                 <td class="py-3 px-3">
                     <div class="font-medium text-gray-900 dark:text-gray-100">${escapeHtml(item.name)}</div>
-                    <div class="text-xs text-gray-500 dark:text-gray-400">${safeUnit}</div>
+                    <div class="text-xs text-gray-500 dark:text-gray-400">${safeUnit}${isPO && item.supplier ? ` • ${escapeHtml(item.supplier)}` : ''}</div>
                     ${packageHint}
                 </td>
                 <td class="py-3 px-3 text-center font-semibold text-gray-700 dark:text-gray-300">
@@ -989,9 +1158,9 @@ export function showIssueRequisitionModal(req) {
             <i class="fas fa-exclamation-triangle text-amber-600 dark:text-amber-400 text-base mt-0.5 shrink-0"></i>
             <div class="flex-1">
                 <p class="font-bold text-sm text-amber-800 dark:text-amber-300">Cannot Issue Items: Store Stock Is 0</p>
-                <p class="mt-0.5">All requested items on this requisition are currently <strong>out of stock in the store (0 available)</strong> or already fulfilled. Store levels must be restocked before issuance.</p>
+                <p class="mt-0.5">All requested items on this ${isPO ? 'purchase order' : 'requisition'} currently have <strong>0 available store stock</strong> or were already issued.</p>
                 <p class="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
-                    <strong>Next Steps:</strong> Restock via a <strong>Purchase Order (Restock Store)</strong> or use <strong>Auto-Baseline Opening Stock</strong> in Inventory Reconciliation.
+                    <strong>Next Steps:</strong> Receive goods or use <strong>Auto-Baseline Opening Stock</strong> in Inventory Reconciliation.
                 </p>
             </div>
         </div>
@@ -1006,7 +1175,7 @@ export function showIssueRequisitionModal(req) {
         </button>
     ` : `
         <button type="submit" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-md transition-colors shadow flex items-center">
-            <i class="fas fa-hand-holding-box mr-1.5"></i> Confirm Stock Issue
+            <i class="fas fa-hand-holding-box mr-1.5"></i> ${isPO ? `Hand Over to ${escapeHtml(req.department || 'Department')}` : 'Confirm Stock Issue'}
         </button>
     `;
 
@@ -1015,9 +1184,9 @@ export function showIssueRequisitionModal(req) {
             <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750">
                 <div>
                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
-                        <i class="fas fa-hand-holding-box mr-2 text-blue-600"></i> Issue Requisition to Department
+                        <i class="fas fa-hand-holding-box mr-2 text-blue-600"></i> ${isPO ? `Hand Over Received PO Items to ${escapeHtml(req.department || 'Department')}` : 'Issue Requisition to Department'}
                     </h3>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Dispense approved stock from store to department. Store stock will decrease.</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">${isPO ? 'Finish on the same request — issues delivered PO goods directly to the requesting department.' : 'Dispense approved stock from store to department. Store stock will decrease.'}</p>
                 </div>
                 <button id="close-issue-requisition-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal">
                     <i class="fas fa-times"></i>
@@ -1028,7 +1197,7 @@ export function showIssueRequisitionModal(req) {
 
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-blue-50/60 dark:bg-blue-950/20 p-3.5 rounded-lg border border-blue-200/60 dark:border-blue-900/40 text-xs">
                     <div>
-                        <span class="text-gray-500 dark:text-gray-400 block">Requisition #:</span>
+                        <span class="text-gray-500 dark:text-gray-400 block">${isPO ? 'PO Reference:' : 'Requisition #:'}</span>
                         <span class="font-bold text-gray-800 dark:text-gray-200">#${escapeHtml(req.id.substring(0, 8))}</span>
                     </div>
                     <div>
@@ -1050,7 +1219,7 @@ export function showIssueRequisitionModal(req) {
                 <div>
                     <div class="flex justify-between items-center mb-2">
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300">
-                            Requested Items & Quantities to Issue
+                            ${isPO ? 'Delivered PO Items & Quantities to Hand Over' : 'Requested Items & Quantities to Issue'}
                         </label>
                         ${totalIssuableAcrossAll > 0 ? `
                         <button type="button" id="issue-req-fill-max-btn" class="text-xs text-blue-600 hover:text-blue-800 dark:text-blue-400 font-semibold underline">
@@ -1063,7 +1232,7 @@ export function showIssueRequisitionModal(req) {
                             <thead class="bg-gray-50 dark:bg-gray-750 text-xs text-gray-500 dark:text-gray-400 uppercase tracking-wider border-b border-gray-200 dark:border-gray-700">
                                 <tr>
                                     <th class="py-2 px-3 text-left">Item</th>
-                                    <th class="py-2 px-3 text-center">Requested</th>
+                                    <th class="py-2 px-3 text-center">${isPO ? 'Received' : 'Requested'}</th>
                                     <th class="py-2 px-3 text-center">Issued</th>
                                     <th class="py-2 px-3 text-center">Remaining</th>
                                     <th class="py-2 px-3 text-center">In Store</th>
@@ -1082,7 +1251,7 @@ export function showIssueRequisitionModal(req) {
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
                             Issued To (Staff Member Name) *
                         </label>
-                        <input type="text" id="issue-req-recipient" placeholder="e.g. Abebe (Sous Chef), Kitchen staff" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-blue-500 focus:border-blue-500 transition-colors" required>
+                        <input type="text" id="issue-req-recipient" value="${isPO ? escapeHtml(req.createdByEmail || req.department || '') : ''}" placeholder="e.g. Abebe (Sous Chef), Kitchen staff" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-blue-500 focus:border-blue-500 transition-colors" required>
                     </div>
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
@@ -1149,16 +1318,14 @@ export function showOrderPOModal(req) {
     const modal = document.getElementById('order-po-modal');
     if (!modal) return;
 
-    const itemsSummary = (req.items || []).map(i =>
-        `<li class="flex justify-between text-xs py-1 border-b border-gray-100 dark:border-gray-700">
-            <span class="font-medium text-gray-800 dark:text-gray-200">${escapeHtml(i.name)} (${Number(i.quantity || 0)} ${escapeHtml(i.unit || '')})</span>
-            <span class="text-gray-600 dark:text-gray-400">${money((i.price || 0) * (i.quantity || 1))}</span>
-        </li>`
-    ).join('');
-
-    const d = new Date();
-    d.setDate(d.getDate() + 3);
-    const defaultDateStr = d.toISOString().split('T')[0];
+    const cfg = getHotelSettings();
+    const curr = escapeHtml(cfg.currency);
+    const items = req.items || [];
+    const origEstimateTotal = Number(req.estimatedTotalCost ?? req.totalCost ?? 0);
+    const approvedCeiling = Number(req.totalCost || 0);
+    const currentTaxRate = Number(req.taxRate || 0);
+    const currentDiscount = Number(req.discountAmount || 0);
+    const hasUnquotedPending = !req.amendmentApprovedAt && items.some(it => Boolean(it.priceUnknown));
 
     const activeVendors = (state.vendorsCache || []).filter(v => (v.status || 'Active') !== 'Inactive');
     const vendorOptionsHtml = activeVendors.map(v => {
@@ -1167,50 +1334,175 @@ export function showOrderPOModal(req) {
     }).join('');
     const termsOptionsHtml = PAYMENT_TERMS.map(t => `<option value="${escapeHtml(t)}" ${(req.paymentTerms || 'Net 30') === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
 
+    const itemsRowsHtml = items.map((item, idx) => {
+        const approvedQty = Number(item.quantity || 0);
+        const qtyStep = Number.isInteger(approvedQty) ? '1' : '0.001';
+        const isUnknownEst = Boolean(item.priceUnknown || item.wasPriceUnknown) && (item.estimatedPrice === null || item.estimatedPrice === undefined);
+        const estPrice = Number(item.estimatedPrice ?? item.price ?? 0);
+        const curPrice = Number(item.price || 0);
+        const lineTotal = roundQty(approvedQty * curPrice, 2);
+        const itemVendorId = (item.vendorId || '').trim();
+        const itemSupplier = (item.supplier || '').trim();
+        const matchedVendor = activeVendors.find(v =>
+            (itemVendorId && v.id === itemVendorId) ||
+            (itemSupplier && (v.name || '').trim().toLowerCase() === itemSupplier.toLowerCase())
+        );
+        const isCustomVendor = Boolean(itemSupplier && !matchedVendor && itemSupplier.toLowerCase() !== (req.supplier || '').trim().toLowerCase());
+        const itemVendorOpts = [
+            `<option value="">-- Same as Default Vendor --</option>`,
+            ...activeVendors.map(v => {
+                const sel = matchedVendor && matchedVendor.id === v.id ? 'selected' : '';
+                return `<option value="${escapeHtml(v.id)}" data-name="${escapeHtml(v.name)}" ${sel}>${escapeHtml(v.name)}</option>`;
+            }),
+            `<option value="__custom__" ${isCustomVendor ? 'selected' : ''}>+ Enter Custom Vendor...</option>`
+        ].join('');
+
+        return `
+            <tr class="border-b border-gray-150 dark:border-gray-700/60 align-top">
+                <td class="py-2 px-2">
+                    <div class="font-medium text-gray-900 dark:text-gray-100">${escapeHtml(item.name)}</div>
+                    <div class="text-[11px] text-gray-500 dark:text-gray-400">Approved: ${approvedQty} ${escapeHtml(formatUnitLabel(item.unit || 'Each'))}</div>
+                </td>
+                <td class="py-2 px-2 text-right whitespace-nowrap">
+                    <input type="number" step="any" data-step-hint="${qtyStep}" min="0" max="${approvedQty}"
+                        class="order-po-qty-input w-20 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500"
+                        data-index="${idx}" data-approved="${approvedQty}" data-name="${escapeHtml(item.name)}" data-unit="${escapeHtml(item.unit || 'Each')}" value="${approvedQty}">
+                    <div class="order-po-qty-delta text-[10px] mt-0.5" data-index="${idx}"></div>
+                </td>
+                <td class="py-2 px-2 text-right text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
+                    ${isUnknownEst
+                        ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Unknown</span>'
+                        : money(estPrice)}
+                </td>
+                <td class="py-2 px-2 min-w-[140px]">
+                    <select class="order-po-item-vendor-select w-full p-1 text-[11px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}">
+                        ${itemVendorOpts}
+                    </select>
+                    <input type="text"
+                        class="order-po-item-custom-vendor ${isCustomVendor ? '' : 'hidden'} w-full mt-1 p-1 text-[11px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"
+                        data-index="${idx}"
+                        value="${isCustomVendor ? escapeHtml(itemSupplier) : ''}"
+                        placeholder="Vendor name for item...">
+                </td>
+                <td class="py-2 px-2 text-right">
+                    <input type="number" step="0.01" min="0"
+                        class="order-po-price-input w-24 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500"
+                        data-index="${idx}" data-qty="${approvedQty}" data-est="${estPrice}" data-prev="${curPrice}" data-unknown="${item.priceUnknown ? '1' : '0'}" value="${curPrice.toFixed(2)}">
+                </td>
+                <td class="py-2 px-2 text-right text-xs font-bold text-gray-800 dark:text-gray-200 whitespace-nowrap">
+                    <span class="order-po-line-total" data-index="${idx}">${money(lineTotal)}</span>
+                    <div class="order-po-line-delta text-[10px]" data-index="${idx}"></div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    const d = new Date();
+    d.setDate(d.getDate() + 3);
+    const defaultDateStr = d.toISOString().split('T')[0];
+
     modal.innerHTML = `
-        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg transition-colors duration-300 overflow-hidden mx-4 max-h-[90vh] flex flex-col">
-            <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750">
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-3xl transition-colors duration-300 overflow-hidden mx-4 max-h-[92vh] flex flex-col">
+            <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750 shrink-0">
                 <div>
                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
-                        <i class="fas fa-shopping-cart mr-2 text-purple-600"></i> Place Purchase Order with Vendor
+                        <i class="fas fa-shopping-cart mr-2 text-purple-600"></i> Place Purchase Order / Assign Vendors
                     </h3>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Purchasing team order commitment. Does NOT edit inventory stock.</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Assign one or multiple vendors per item and enter actual supplier prices, VAT, or discounts.</p>
                 </div>
                 <button id="close-order-po-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal">
                     <i class="fas fa-times"></i>
                 </button>
             </div>
-            <form id="order-po-form" class="p-6 space-y-3.5 overflow-y-auto flex-1">
+            <form id="order-po-form" class="p-5 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
                 <input type="hidden" id="order-po-id" value="${escapeHtml(req.id)}">
                 <input type="hidden" id="order-po-vendor-id" value="${escapeHtml(req.vendorId || '')}">
-
-                <div class="bg-purple-50/60 dark:bg-purple-950/20 p-3.5 rounded-lg border border-purple-200/60 dark:border-purple-900/40 text-xs">
-                    <div class="flex justify-between mb-1.5">
-                        <span class="font-semibold text-gray-700 dark:text-gray-300">Purchase Order: #${escapeHtml(req.id.substring(0, 8))}</span>
-                        <span class="font-bold text-purple-700 dark:text-purple-300">Total: ${money(req.totalCost || 0)}</span>
-                    </div>
-                    <ul class="max-h-24 overflow-y-auto">
-                        ${itemsSummary}
-                    </ul>
-                </div>
 
                 ${activeVendors.length > 0 ? `
                 <div>
                     <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
-                        Select Registered Vendor (Optional Quick-Fill)
+                        Primary / Default Vendor (Applies to unassigned items)
                     </label>
-                    <select id="order-po-vendor-select" class="w-full p-2.5 text-sm border border-purple-300 dark:border-purple-700 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500">
-                        <option value="">-- Choose from Vendor Directory or enter below --</option>
-                        ${vendorOptionsHtml}
-                    </select>
+                    <div class="flex gap-2">
+                        <select id="order-po-vendor-select" class="flex-1 p-2.5 text-sm border border-purple-300 dark:border-purple-700 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500">
+                            <option value="">-- Choose from Vendor Directory or enter below --</option>
+                            ${vendorOptionsHtml}
+                        </select>
+                        <button type="button" id="apply-header-vendor-all-btn" class="px-3 py-2 text-xs font-semibold bg-purple-100 hover:bg-purple-200 dark:bg-purple-900/50 text-purple-800 dark:text-purple-200 rounded-md border border-purple-300 dark:border-purple-700 whitespace-nowrap" title="Reset all item rows to use the default vendor">
+                            Apply to All
+                        </button>
+                    </div>
                 </div>
                 ` : ''}
 
                 <div>
                     <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
-                        Supplier / Vendor Name *
+                        Default Supplier / Vendor Name *
                     </label>
-                    <input type="text" id="order-po-supplier" placeholder="e.g. Bole Wholesale Food Trading PLC, Ambassel..." value="${escapeHtml(req.supplier || '')}" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors" required>
+                    <input type="text" id="order-po-supplier" placeholder="e.g. Bole Wholesale Food Trading PLC (or assign per item below)" value="${escapeHtml(req.supplier || '')}" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors" required>
+                </div>
+
+                <div class="bg-purple-50/50 dark:bg-purple-950/20 p-3 rounded-lg border border-purple-200/70 dark:border-purple-900/40 space-y-2.5">
+                    <div class="flex flex-wrap justify-between items-center gap-2 text-xs">
+                        <span class="font-bold text-gray-800 dark:text-gray-200">PO #${escapeHtml(req.id.substring(0, 8))} — ${escapeHtml(req.department || 'Hotel')}</span>
+                        <span class="text-gray-600 dark:text-gray-300">Orig. Est.: <strong>${hasUnquotedPending && origEstimateTotal <= 0 ? 'Quote TBD' : money(origEstimateTotal)}</strong>${req.amendmentApprovedAt ? ` &nbsp;|&nbsp; Approved Quote: <strong>${money(approvedCeiling)}</strong>` : ''}</span>
+                    </div>
+                    <div class="overflow-x-auto rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+                        <table class="min-w-full text-xs">
+                            <thead class="bg-gray-50 dark:bg-gray-750 text-[11px] uppercase text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+                                <tr>
+                                    <th class="py-2 px-2 text-left">Item</th>
+                                    <th class="py-2 px-2 text-right">Order Qty</th>
+                                    <th class="py-2 px-2 text-right">Est.</th>
+                                    <th class="py-2 px-2 text-left">Vendor / Supplier</th>
+                                    <th class="py-2 px-2 text-right">Vendor Price (${curr})</th>
+                                    <th class="py-2 px-2 text-right">Line Total</th>
+                                </tr>
+                            </thead>
+                            <tbody>${itemsRowsHtml}</tbody>
+                        </table>
+                    </div>
+                    <div id="order-po-vendor-summary" class="text-[11px] text-purple-900 dark:text-purple-200 flex flex-wrap gap-1.5 items-center"></div>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center text-xs pt-1">
+                        <div>
+                            <label class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5">Discount (${curr})</label>
+                            <input type="number" step="0.01" min="0" id="order-po-discount" value="${currentDiscount.toFixed(2)}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5">${escapeHtml(cfg.taxLabel || 'VAT')} (%)</label>
+                            <input type="number" step="0.1" min="0" max="100" id="order-po-tax-rate" value="${currentTaxRate}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                        </div>
+                        <div class="col-span-2 text-right">
+                            <div class="text-[11px] text-gray-500 dark:text-gray-400">Quoted Order Total:</div>
+                            <div id="order-po-grand-total" class="text-base font-extrabold text-purple-700 dark:text-purple-300">${money(req.totalCost || 0)}</div>
+                            <div id="order-po-variance-summary" class="text-[11px] font-semibold"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="order-po-shortage-wrap" class="hidden p-3 bg-orange-50 dark:bg-orange-950/40 rounded-lg border border-orange-300 dark:border-orange-700 space-y-2">
+                    <div class="flex items-start space-x-2 text-xs text-orange-900 dark:text-orange-200">
+                        <i class="fas fa-balance-scale-right mt-0.5 text-orange-600 dark:text-orange-400"></i>
+                        <div id="order-po-shortage-text"></div>
+                    </div>
+                    <div>
+                        <label for="order-po-shortage-reason" class="block text-xs font-semibold uppercase tracking-wider text-orange-900 dark:text-orange-200 mb-1">
+                            Shortage / Partial Purchase Reason (Required) *
+                        </label>
+                        <input type="text" id="order-po-shortage-reason" value="${escapeHtml(req.shortageReason || '')}" placeholder="e.g. Cash shortage — only 5 of 10 units available for today's purchase" class="w-full p-2.5 text-sm border border-orange-300 dark:border-orange-700 rounded-md bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:ring-orange-500 focus:border-orange-500">
+                    </div>
+                </div>
+
+                <div id="order-po-amend-reason-wrap" class="hidden">
+                    <label id="order-po-amend-reason-label" for="order-po-amend-reason" class="block text-xs font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-1">
+                        ${hasUnquotedPending ? 'Vendor Quote / Proforma Reference *' : 'Price Amendment Reason *'}
+                    </label>
+                    <input type="text" id="order-po-amend-reason" value="${escapeHtml(req.amendmentReason || '')}" placeholder="e.g. Supplier quote entered per proforma #QT-104" class="w-full p-2.5 text-sm border border-amber-300 dark:border-amber-700 rounded-md bg-amber-50/40 dark:bg-amber-950/20 text-gray-800 dark:text-gray-100 focus:ring-amber-500 focus:border-amber-500">
+                </div>
+
+                <div id="order-po-escalation-banner" class="hidden p-3 bg-amber-50 dark:bg-amber-950/40 rounded-lg border border-amber-300 dark:border-amber-700 text-xs text-amber-900 dark:text-amber-200 flex items-start space-x-2">
+                    <i class="fas fa-exclamation-triangle mt-0.5 text-amber-600 dark:text-amber-400"></i>
+                    <div id="order-po-escalation-text"></div>
                 </div>
 
                 <div class="grid grid-cols-2 gap-3">
@@ -1249,23 +1541,230 @@ export function showOrderPOModal(req) {
                     <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
                         Purchasing Notes &amp; Delivery Terms
                     </label>
-                    <textarea id="order-po-notes" rows="2" placeholder="e.g. Free delivery to hotel loading dock..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors">${escapeHtml(req.purchasingNotes || '')}</textarea>
+                    <textarea id="order-po-notes" rows="2" placeholder="e.g. Vendor A delivers kitchen ware, Vendor B delivers dry foods..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors">${escapeHtml(req.purchasingNotes || '')}</textarea>
                 </div>
 
                 <div class="p-3 bg-purple-50 dark:bg-purple-950/30 rounded-lg border border-purple-200 dark:border-purple-800 text-xs text-purple-900 dark:text-purple-200 flex items-start space-x-2">
                     <i class="fas fa-shield-alt mt-0.5"></i>
                     <div>
-                        <strong>Purchasing Separation of Duty:</strong> Marking as <em>Ordered</em> commits the order to the vendor. Hotel inventory is <strong>NOT</strong> increased at this step. Only the Storekeeper adds stock when goods are physically received and inspected.
+                        <strong>Purchasing Separation of Duty:</strong> Placing the order records supplier prices and vendor assignments. Storekeeper receives physical deliveries into inventory.
                     </div>
                 </div>
 
                 <div class="flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700">
                     <button type="button" id="cancel-order-po-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">Cancel</button>
-                    <button type="submit" class="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold rounded-md transition-colors shadow">Mark as Ordered</button>
+                    <button type="submit" id="order-po-submit-btn" class="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold rounded-md transition-colors shadow">Mark as Ordered</button>
                 </div>
             </form>
         </div>
     `;
+
+    const resolveRowVendorName = (idx) => {
+        const sel = modal.querySelector(`.order-po-item-vendor-select[data-index="${idx}"]`);
+        const custom = modal.querySelector(`.order-po-item-custom-vendor[data-index="${idx}"]`);
+        const defaultName = (document.getElementById('order-po-supplier')?.value || '').trim();
+        if (!sel || !sel.value) return defaultName || 'Default Vendor';
+        if (sel.value === '__custom__') return (custom?.value || '').trim() || defaultName || 'Custom Vendor';
+        const opt = sel.options[sel.selectedIndex];
+        return (opt?.dataset?.name || opt?.textContent || '').trim() || defaultName;
+    };
+
+    const refreshOrderTotals = () => {
+        const lineItems = [];
+        const baselineLineItems = [];
+        const vendorMap = new Map();
+        let hasQtyShortage = false;
+        const shortageDescriptions = [];
+
+        modal.querySelectorAll('.order-po-price-input').forEach(inp => {
+            const idx = inp.dataset.index;
+            const qtyInp = modal.querySelector(`.order-po-qty-input[data-index="${idx}"]`);
+            const approvedQty = parseFloat(qtyInp?.dataset.approved ?? inp.dataset.qty) || 0;
+            const rawQty = qtyInp ? parseFloat(qtyInp.value) : approvedQty;
+            const qty = Math.min(approvedQty, Math.max(0, Number.isFinite(rawQty) ? rawQty : approvedQty));
+            const est = parseFloat(inp.dataset.est) || 0;
+            const prevUnit = parseFloat(inp.dataset.prev) || est;
+            const wasUnknown = inp.dataset.unknown === '1';
+            const price = Math.max(0, parseFloat(inp.value) || 0);
+            const lineTotal = roundQty(qty * price, 2);
+            lineItems.push({ qty, quantity: qty, price });
+            baselineLineItems.push({ qty, quantity: qty, price: prevUnit });
+
+            const isShort = qty < (approvedQty - 0.0001);
+            if (isShort) {
+                hasQtyShortage = true;
+                shortageDescriptions.push(`${qtyInp?.dataset.name || 'Item'}: ${qty} of ${approvedQty} ${formatUnitLabel(qtyInp?.dataset.unit || 'Each')}`);
+            }
+            const qtyDeltaEl = modal.querySelector(`.order-po-qty-delta[data-index="${idx}"]`);
+            if (qtyDeltaEl) {
+                qtyDeltaEl.textContent = isShort ? `Short -${roundQty(approvedQty - qty, 3)}` : '';
+                qtyDeltaEl.className = `order-po-qty-delta text-[10px] mt-0.5 ${isShort ? 'font-bold text-orange-600 dark:text-orange-400' : ''}`;
+            }
+
+            const vName = resolveRowVendorName(idx);
+            if (vName) {
+                const cur = vendorMap.get(vName) || { count: 0, total: 0 };
+                cur.count += 1;
+                cur.total = roundQty(cur.total + lineTotal, 2);
+                vendorMap.set(vName, cur);
+            }
+
+            const lineEl = modal.querySelector(`.order-po-line-total[data-index="${idx}"]`);
+            if (lineEl) lineEl.textContent = money(lineTotal);
+            const deltaEl = modal.querySelector(`.order-po-line-delta[data-index="${idx}"]`);
+            if (deltaEl) {
+                if (wasUnknown && price > 0) {
+                    deltaEl.className = 'order-po-line-delta text-[10px] font-semibold text-blue-600 dark:text-blue-400';
+                    deltaEl.textContent = 'Quoted';
+                } else if (!wasUnknown) {
+                    const diff = roundQty(price - est, 2);
+                    if (Math.abs(diff) > 0.009) {
+                        const sign = diff > 0 ? '+' : '';
+                        deltaEl.className = `order-po-line-delta text-[10px] font-semibold ${diff > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`;
+                        deltaEl.textContent = `${sign}${money(diff)}/unit`;
+                    } else {
+                        deltaEl.textContent = '';
+                    }
+                } else {
+                    deltaEl.textContent = '';
+                }
+            }
+        });
+
+        const vSumEl = document.getElementById('order-po-vendor-summary');
+        if (vSumEl) {
+            if (vendorMap.size > 0) {
+                const pills = Array.from(vendorMap.entries()).map(([name, info]) =>
+                    `<span class="inline-flex items-center px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/50 border border-purple-200 dark:border-purple-700 font-semibold">${escapeHtml(name)}: ${info.count} item${info.count === 1 ? '' : 's'} (${money(info.total)})</span>`
+                ).join('');
+                vSumEl.innerHTML = `<span class="font-bold mr-1">Vendors (${vendorMap.size}):</span>${pills}`;
+            } else {
+                vSumEl.innerHTML = '';
+            }
+        }
+
+        const taxRate = parseFloat(document.getElementById('order-po-tax-rate')?.value) || 0;
+        const discountAmount = parseFloat(document.getElementById('order-po-discount')?.value) || 0;
+        const totals = computeRequestTotals({ items: lineItems, taxRate, discountAmount });
+        const proportionalCeiling = hasQtyShortage
+            ? computeRequestTotals({ items: baselineLineItems, taxRate, discountAmount }).totalCost
+            : approvedCeiling;
+
+        const grandEl = document.getElementById('order-po-grand-total');
+        if (grandEl) grandEl.textContent = money(totals.totalCost);
+
+        const budgetImpact = computeBudgetImpact({
+            req: { ...req, totalCost: totals.totalCost, actualTotalCost: totals.totalCost },
+            budgets: state.budgetsCache,
+            requests: state.allRequestsCache,
+            hotelSettings: getHotelSettings()
+        });
+        const evalRes = evaluatePriceAmendment({
+            originalTotal: proportionalCeiling,
+            amendedTotal: totals.totalCost,
+            tolerancePct: Number(cfg.priceAmendmentTolerancePct ?? 5),
+            budgetImpact,
+            hasUnquotedItems: hasUnquotedPending
+        });
+
+        const varEl = document.getElementById('order-po-variance-summary');
+        const shortageWrap = document.getElementById('order-po-shortage-wrap');
+        const shortageText = document.getElementById('order-po-shortage-text');
+        const shortageInput = document.getElementById('order-po-shortage-reason');
+        const reasonWrap = document.getElementById('order-po-amend-reason-wrap');
+        const reasonInput = document.getElementById('order-po-amend-reason');
+        const escBanner = document.getElementById('order-po-escalation-banner');
+        const escText = document.getElementById('order-po-escalation-text');
+        const submitBtn = document.getElementById('order-po-submit-btn');
+
+        if (shortageWrap && shortageText && shortageInput) {
+            shortageWrap.classList.toggle('hidden', !hasQtyShortage);
+            shortageInput.required = hasQtyShortage;
+            if (hasQtyShortage) {
+                shortageText.innerHTML = `<strong>Partial Purchase / Dept Consent Required:</strong> Reducing to <strong>${escapeHtml(shortageDescriptions.join(', '))}</strong>. Submitting notifies the requesting department for permission and alerts <strong>GM &amp; Finance Manager</strong> immediately.`;
+            }
+        }
+
+        if (varEl) {
+            if (hasUnquotedPending && totals.totalCost > 0) {
+                varEl.className = 'text-[11px] font-bold text-amber-700 dark:text-amber-300';
+                varEl.textContent = 'First-time quote entered for unpriced item(s)';
+            } else if (!evalRes.isChanged) {
+                varEl.className = 'text-[11px] font-semibold text-gray-500 dark:text-gray-400';
+                varEl.textContent = hasQtyShortage ? 'Unit cost matches estimate (reduced qty)' : 'Matches approved estimate';
+            } else {
+                const sign = evalRes.deltaAmount > 0 ? '+' : '';
+                varEl.className = `text-[11px] font-bold ${evalRes.isIncrease ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`;
+                varEl.textContent = `${sign}${money(evalRes.deltaAmount)} (${sign}${evalRes.deltaPct}%) vs unit estimate`;
+            }
+        }
+        const needPriceReason = evalRes.isChanged || evalRes.hasFirstTimeQuotes;
+        if (reasonWrap && reasonInput) {
+            reasonWrap.classList.toggle('hidden', !needPriceReason);
+            reasonInput.required = needPriceReason;
+        }
+        if (escBanner && escText && submitBtn) {
+            if (hasQtyShortage) {
+                escBanner.classList.toggle('hidden', !evalRes.requiresReapproval);
+                if (evalRes.requiresReapproval) {
+                    escText.innerHTML = `<strong>Note:</strong> Unit price change (+${evalRes.deltaPct}%) will ALSO go to <strong>General Manager</strong> after the requesting department accepts the reduced quantity.`;
+                }
+                submitBtn.textContent = 'Ask Dept Permission & Alert GM';
+                submitBtn.className = 'px-5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold rounded-md transition-colors shadow';
+            } else if (evalRes.requiresReapproval) {
+                const reasons = [];
+                if (evalRes.hasFirstTimeQuotes) {
+                    reasons.push('department requested unknown-price item(s) now priced');
+                } else if (evalRes.exceedsTolerance) {
+                    reasons.push(`increase of +${evalRes.deltaPct}% exceeds the ${evalRes.tolerancePct}% auto-approve limit`);
+                }
+                if (evalRes.causesNewOverrun) {
+                    reasons.push(`exceeds ${req.department} monthly budget by ${money(budgetImpact.exceededBy)}`);
+                }
+                escBanner.classList.remove('hidden');
+                escText.innerHTML = `<strong>GM Sign-Off Required:</strong> ${reasons.join(' & ')}. Submitting routes this quoted total to the <strong>General Manager</strong> before final placement.`;
+                submitBtn.textContent = hasUnquotedPending ? 'Submit Quote for GM Sign-Off' : 'Submit Amendment for Approval';
+                submitBtn.className = 'px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-md transition-colors shadow';
+            } else {
+                escBanner.classList.add('hidden');
+                submitBtn.textContent = 'Mark as Ordered';
+                submitBtn.className = 'px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold rounded-md transition-colors shadow';
+            }
+        }
+    };
+
+    modal.querySelectorAll('.order-po-qty-input').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
+    modal.querySelectorAll('.order-po-price-input').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
+    modal.querySelectorAll('.order-po-item-vendor-select').forEach(sel => {
+        sel.addEventListener('change', () => {
+            const idx = sel.dataset.index;
+            const customInp = modal.querySelector(`.order-po-item-custom-vendor[data-index="${idx}"]`);
+            if (customInp) {
+                const isCustom = sel.value === '__custom__';
+                customInp.classList.toggle('hidden', !isCustom);
+                customInp.required = isCustom;
+            }
+            refreshOrderTotals();
+        });
+    });
+    modal.querySelectorAll('.order-po-item-custom-vendor').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
+    document.getElementById('order-po-supplier')?.addEventListener('input', refreshOrderTotals);
+    document.getElementById('order-po-discount')?.addEventListener('input', refreshOrderTotals);
+    document.getElementById('order-po-tax-rate')?.addEventListener('input', refreshOrderTotals);
+    document.getElementById('apply-header-vendor-all-btn')?.addEventListener('click', () => {
+        modal.querySelectorAll('.order-po-item-vendor-select').forEach(sel => {
+            sel.value = '';
+            const idx = sel.dataset.index;
+            const customInp = modal.querySelector(`.order-po-item-custom-vendor[data-index="${idx}"]`);
+            if (customInp) {
+                customInp.classList.add('hidden');
+                customInp.required = false;
+                customInp.value = '';
+            }
+        });
+        refreshOrderTotals();
+    });
+    refreshOrderTotals();
 
     const vSelect = document.getElementById('order-po-vendor-select');
     if (vSelect) {
@@ -1279,6 +1778,7 @@ export function showOrderPOModal(req) {
                 const termsEl = document.getElementById('order-po-payment-terms');
                 if (termsEl && opt.dataset.terms) termsEl.value = opt.dataset.terms;
             }
+            refreshOrderTotals();
         });
     }
 
@@ -1303,6 +1803,10 @@ export function showReceiveGoodsModal(req) {
     if (!modal) return;
 
     const curr = escapeHtml(getHotelSettings().currency);
+    const assignedVendors = extractRequestVendors(req);
+    const isDirectEligible = isPurchaseRequest(req) && Boolean(req.department && req.department !== 'Store' && req.department !== 'Purchasing');
+    const defaultDirectChecked = isDepartmentDirectPurchase(req);
+
     const itemsRowsHtml = (req.items || []).map((item, idx) => {
         const orderedQty = Number(item.quantity || 0);
         const receivedQty = Number(item.receivedQuantity || 0);
@@ -1315,8 +1819,12 @@ export function showReceiveGoodsModal(req) {
         const prevBasePrice = Number(invItem?.price || 0);
         const actualBaseNow = conversionFactor > 0 ? (currentPrice / conversionFactor) : currentPrice;
         const pctDelta = computePriceChangePct(prevBasePrice, actualBaseNow);
+        const itemVendorName = (item.supplier || req.supplier || '').trim();
         const packageNote = conversionFactor !== 1
             ? `<div class="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">1 ${safeUnit} = ${conversionFactor} ${safeBaseUnit}</div>`
+            : '';
+        const vendorNote = itemVendorName
+            ? `<div class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold mt-0.5"><i class="fas fa-store mr-0.5"></i>${escapeHtml(itemVendorName)}</div>`
             : '';
         const baseCostNote = conversionFactor !== 1 && currentPrice > 0
             ? `<div class="text-[10px] text-gray-400 text-right mt-0.5">≈ ${(currentPrice / conversionFactor).toFixed(2)} ${curr} / ${safeBaseUnit}</div>`
@@ -1328,11 +1836,12 @@ export function showReceiveGoodsModal(req) {
         }
 
         return `
-            <tr class="border-b border-gray-150 dark:border-gray-700/60 hover:bg-gray-50/50 dark:hover:bg-gray-755">
+            <tr class="receive-goods-item-row border-b border-gray-150 dark:border-gray-700/60 hover:bg-gray-50/50 dark:hover:bg-gray-755" data-vendor="${escapeHtml(itemVendorName.toLowerCase())}">
                 <td class="py-3 px-2.5">
                     <div class="font-medium text-gray-900 dark:text-gray-100">${escapeHtml(item.name)}</div>
                     <div class="text-xs text-gray-500 dark:text-gray-400">${safeUnit}</div>
                     ${packageNote}
+                    ${vendorNote}
                 </td>
                 <td class="py-3 px-2 text-center font-semibold text-gray-700 dark:text-gray-300">
                     ${orderedQty}
@@ -1387,7 +1896,7 @@ export function showReceiveGoodsModal(req) {
                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                         <i class="fas fa-truck-loading mr-2 text-emerald-600"></i> Receive Goods into Store
                     </h3>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Inspect vendor shipment and stock into hotel warehouse. Stock will INCREASE.</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Inspect vendor shipment and record GRN. Optionally issue directly to ordering department on this same request.</p>
                 </div>
                 <button id="close-receive-goods-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal">
                     <i class="fas fa-times"></i>
@@ -1402,12 +1911,12 @@ export function showReceiveGoodsModal(req) {
                         <span class="font-bold text-gray-800 dark:text-gray-200">#${escapeHtml(req.id.substring(0, 8))}</span>
                     </div>
                     <div>
-                        <span class="text-gray-500 dark:text-gray-400 block">Supplier:</span>
+                        <span class="text-gray-500 dark:text-gray-400 block">Vendor(s):</span>
                         <span class="font-bold text-gray-800 dark:text-gray-200 truncate block" title="${escapeHtml(req.supplier || 'Vendor')}">${escapeHtml(req.supplier || 'N/A')}</span>
                     </div>
                     <div>
-                        <span class="text-gray-500 dark:text-gray-400 block">Supplier Ref:</span>
-                        <span class="font-bold text-gray-800 dark:text-gray-200">${escapeHtml(req.orderRef || 'N/A')}</span>
+                        <span class="text-gray-500 dark:text-gray-400 block">Department:</span>
+                        <span class="font-bold text-gray-800 dark:text-gray-200">${escapeHtml(req.department || 'Store')}</span>
                     </div>
                     <div>
                         <span class="text-gray-500 dark:text-gray-400 block">Expected Date:</span>
@@ -1416,13 +1925,21 @@ export function showReceiveGoodsModal(req) {
                 </div>
 
                 <div>
-                    <div class="flex justify-between items-center mb-2">
+                    <div class="flex flex-wrap justify-between items-center gap-2 mb-2">
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300">
-                            Shipment Line Items (Actual Delivered & Price)
+                            Shipment Line Items (Actual Delivered &amp; Price)
                         </label>
-                        <button type="button" id="receive-goods-fill-remaining-btn" class="text-xs text-emerald-600 hover:text-emerald-800 dark:text-emerald-400 font-semibold underline">
-                            Receive All Remaining
-                        </button>
+                        <div class="flex items-center gap-2">
+                            ${assignedVendors.length > 1 ? `
+                            <select id="receive-goods-vendor-filter" class="p-1 text-xs border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                <option value="">All Vendors (${assignedVendors.length})</option>
+                                ${assignedVendors.map(v => `<option value="${escapeHtml(v.name.toLowerCase())}">${escapeHtml(v.name)} (${v.itemCount})</option>`).join('')}
+                            </select>
+                            ` : ''}
+                            <button type="button" id="receive-goods-fill-remaining-btn" class="text-xs text-emerald-600 hover:text-emerald-800 dark:text-emerald-400 font-semibold underline">
+                                Receive All Remaining
+                            </button>
+                        </div>
                     </div>
                     <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
                         <table class="min-w-full text-sm">
@@ -1459,10 +1976,26 @@ export function showReceiveGoodsModal(req) {
                     </div>
                 </div>
 
+                ${isDirectEligible ? `
+                <div class="p-3.5 bg-indigo-50 dark:bg-indigo-950/30 rounded-lg border border-indigo-200 dark:border-indigo-800 space-y-2">
+                    <label class="flex items-start gap-2.5 text-xs text-indigo-950 dark:text-indigo-100 cursor-pointer">
+                        <input type="checkbox" id="receive-goods-direct-issue" class="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500" ${defaultDirectChecked ? 'checked' : ''}>
+                        <span>
+                            <strong class="block">Hand Over / Issue Directly to ${escapeHtml(req.department)} Upon Receipt (Finish Same Request)</strong>
+                            <span class="text-indigo-800/80 dark:text-indigo-300">Logs Store Receipt (for GRN PDF) and immediately issues accepted items out to ${escapeHtml(req.department)} — requester does not need to order again.</span>
+                        </span>
+                    </label>
+                    <div id="receive-goods-recipient-wrap" class="${defaultDirectChecked ? '' : 'hidden'} pl-6">
+                        <label class="block text-[11px] font-semibold uppercase tracking-wider text-indigo-800 dark:text-indigo-300 mb-1">Issued To (Recipient / Dept Staff) *</label>
+                        <input type="text" id="receive-goods-recipient" value="${escapeHtml(req.createdByEmail || req.department || '')}" ${defaultDirectChecked ? 'required' : ''} placeholder="e.g. Department staff / requester" class="w-full p-2 text-xs border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                </div>
+                ` : ''}
+
                 <div class="p-3 bg-emerald-50 dark:bg-emerald-950/30 rounded-lg border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex items-start space-x-2">
                     <i class="fas fa-boxes mt-0.5"></i>
                     <div>
-                        <strong>Storekeeper Action:</strong> Confirming receipt immediately increments store stock levels and recalculates the weighted average cost. If partial delivery, the PO remains open as <em>Partially Received</em>.
+                        <strong>Storekeeper Action:</strong> Confirming receipt logs the supplier delivery and updates weighted average cost. You can print the GRN PDF immediately afterward.
                     </div>
                 </div>
 
@@ -1474,11 +2007,35 @@ export function showReceiveGoodsModal(req) {
         </div>
     `;
 
-    // Hook up Fill Remaining button
+    const vendorFilter = document.getElementById('receive-goods-vendor-filter');
+    if (vendorFilter) {
+        vendorFilter.addEventListener('change', () => {
+            const target = vendorFilter.value;
+            modal.querySelectorAll('.receive-goods-item-row').forEach(row => {
+                const match = !target || row.dataset.vendor === target;
+                row.classList.toggle('hidden', !match);
+                const qtyInp = row.querySelector('.receive-goods-qty-input');
+                if (qtyInp && !match) qtyInp.value = 0;
+                else if (qtyInp && match) qtyInp.value = qtyInp.dataset.remaining || 0;
+            });
+        });
+    }
+
+    const directCb = document.getElementById('receive-goods-direct-issue');
+    const recipWrap = document.getElementById('receive-goods-recipient-wrap');
+    const recipInput = document.getElementById('receive-goods-recipient');
+    if (directCb && recipWrap && recipInput) {
+        directCb.addEventListener('change', () => {
+            recipWrap.classList.toggle('hidden', !directCb.checked);
+            recipInput.required = directCb.checked;
+        });
+    }
+
+    // Hook up Fill Remaining button (fills only visible vendor rows)
     const fillRemBtn = document.getElementById('receive-goods-fill-remaining-btn');
     if (fillRemBtn) {
         fillRemBtn.addEventListener('click', () => {
-            modal.querySelectorAll('.receive-goods-qty-input').forEach(input => {
+            modal.querySelectorAll('.receive-goods-item-row:not(.hidden) .receive-goods-qty-input').forEach(input => {
                 input.value = input.dataset.remaining || 0;
             });
         });
@@ -1703,12 +2260,12 @@ export function renderStockMovements(movements) {
 export function showConfirmModal(message, onConfirm) {
     const modal = document.getElementById('confirm-modal');
     modal.innerHTML = `
-        <div class="bg-white rounded-lg shadow-xl w-full max-w-sm transition-colors duration-300">
-            <div class="p-6 text-center">
-                <p id="confirm-message" class="mb-4 text-lg">${escapeHtml(message)}</p>
-                <div class="flex justify-center space-x-4">
-                    <button id="confirm-cancel-btn" class="px-6 py-2 border rounded-md text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors">Cancel</button>
-                    <button id="confirm-ok-btn" class="px-6 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors">Confirm</button>
+        <div class="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-xl shadow-xl w-full max-w-sm mx-4 max-h-[92vh] overflow-y-auto transition-colors duration-300">
+            <div class="p-5 sm:p-6 text-center">
+                <p id="confirm-message" class="mb-4 text-base sm:text-lg">${escapeHtml(message)}</p>
+                <div class="flex flex-wrap justify-center gap-3">
+                    <button id="confirm-cancel-btn" class="px-5 py-2 border rounded-md text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors">Cancel</button>
+                    <button id="confirm-ok-btn" class="px-5 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors">Confirm</button>
                 </div>
             </div>
         </div>
@@ -1735,7 +2292,13 @@ export function hideConfirmModal() {
 
 export function showRequestDetailsModal(req) {
     const modal = document.getElementById('request-details-modal');
-    const isPO = req.requestType === 'purchase' || req.requestType === 'Purchase Order' || req.department === 'Store' || req.department === 'Purchasing' || req.isRestockOrder === true;
+    const isPO = isPurchaseRequest(req);
+    const effectiveTotal = getEffectiveRequestCost(req);
+    const origEstimate = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
+        ? Number(req.estimatedTotalCost)
+        : Number(req.totalCost || 0);
+    const hasPriceVariance = Math.abs(effectiveTotal - origEstimate) > 0.01;
+    const vendors = isPO ? extractRequestVendors(req) : [];
 
     const typeBadge = isPO
         ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (Stock In)</span>'
@@ -1743,40 +2306,88 @@ export function showRequestDetailsModal(req) {
 
     const itemsRows = (req.items || []).map(i => {
         const dmgNote = Number(i.damagedQuantity || 0) > 0 ? ` (${i.damagedQuantity} dmg)` : '';
+        const issuedNote = isPO && Number(i.issuedQuantity || 0) > 0 ? ` • Issued: ${i.issuedQuantity}` : '';
         const progressText = isPO
-            ? `Received: ${i.receivedQuantity || 0} / ${i.quantity}${dmgNote}`
+            ? `Recv: ${i.receivedQuantity || 0} / ${i.quantity}${dmgNote}${issuedNote}`
             : `Issued: ${i.issuedQuantity || 0} / ${i.quantity}`;
+        const activePrice = Number((isPO && i.actualPrice > 0) ? i.actualPrice : (i.price || 0));
+        const isUnknownPrice = Boolean(i.priceUnknown) && activePrice <= 0;
+        const estPrice = i.estimatedPrice !== undefined && i.estimatedPrice !== null ? Number(i.estimatedPrice) : null;
+        const estSubHtml = (estPrice !== null && Math.abs(estPrice - activePrice) > 0.01)
+            ? `<div class="text-[10px] text-gray-400 line-through">${money(estPrice)}</div>`
+            : '';
+        const vendorLine = isPO && i.supplier
+            ? `<div class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">${escapeHtml(i.supplier)}</div>`
+            : '';
         return `
             <tr class="border-b border-gray-150 dark:border-gray-700/60 text-xs">
-                <td class="py-2 px-3 font-medium text-gray-900 dark:text-gray-100">${escapeHtml(i.name)}</td>
+                <td class="py-2 px-3 font-medium text-gray-900 dark:text-gray-100">${escapeHtml(i.name)}${vendorLine}</td>
                 <td class="py-2 px-3 text-center text-gray-700 dark:text-gray-300">${Number(i.quantity || 0)} ${escapeHtml(i.unit || '')}</td>
-                <td class="py-2 px-3 text-right text-gray-600 dark:text-gray-400">${money(i.price || 0)}</td>
-                <td class="py-2 px-3 text-right font-semibold text-gray-800 dark:text-gray-200">${money((i.price || 0) * (i.quantity || 1))}</td>
+                <td class="py-2 px-3 text-right text-gray-600 dark:text-gray-400">${isUnknownPrice ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>' : `${estSubHtml}${money(activePrice)}`}</td>
+                <td class="py-2 px-3 text-right font-semibold text-gray-800 dark:text-gray-200">${isUnknownPrice ? '<span class="text-amber-700 dark:text-amber-300">TBD</span>' : money(activePrice * (i.quantity || 1))}</td>
                 <td class="py-2 px-3 text-center font-semibold text-slate-700 dark:text-slate-300">${escapeHtml(progressText)}</td>
             </tr>
         `;
     }).join('');
 
-    const hasFinBreakdown = Number(req.taxRate || 0) > 0 || Number(req.discountAmount || 0) > 0;
-    const grnBtnHtml = (isPO && (req.status === 'Partially Received' || req.status === 'Received'))
+    const rejectedItemsBox = Array.isArray(req.rejectedItems) && req.rejectedItems.length > 0
+        ? `<div class="bg-rose-50/80 dark:bg-rose-950/30 p-3 rounded-lg border border-rose-200 dark:border-rose-800 text-xs space-y-1">
+               <div class="font-bold text-rose-900 dark:text-rose-200 flex items-center"><i class="fas fa-ban mr-1.5"></i>Pinned-Out / Rejected Items (${req.rejectedItems.length}):</div>
+               <ul class="list-disc pl-5 text-rose-800 dark:text-rose-300 space-y-0.5">
+                   ${req.rejectedItems.map(r => `<li><strong>${escapeHtml(r.name)}</strong> (${Number(r.quantity || 0)} ${escapeHtml(r.unit || '')})${r.rejectedReason ? ` — <em>${escapeHtml(r.rejectedReason)}</em>` : ''}</li>`).join('')}
+               </ul>
+           </div>`
+        : '';
+
+    const hasFinBreakdown = Number(req.taxRate || 0) > 0 || Number(req.discountAmount || 0) > 0 || hasPriceVariance;
+    const grnBtnHtml = (isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status))
         ? `<button type="button" class="download-grn-pdf-btn px-3.5 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
                <i class="fas fa-clipboard-check mr-1.5"></i>Print / PDF GRN
            </button>`
         : '';
 
+    const amendmentsList = Array.isArray(req.amendments) && req.amendments.length > 0
+        ? `<div class="bg-amber-50/70 dark:bg-amber-950/20 p-3 rounded-lg border border-amber-200 dark:border-amber-800 text-xs space-y-1">
+               <div class="font-bold text-amber-900 dark:text-amber-200 flex items-center"><i class="fas fa-edit mr-1.5"></i>Price Amendment History:</div>
+               ${req.amendments.map(a => `
+                   <div class="text-gray-700 dark:text-gray-300">
+                       <strong>${escapeHtml(a.byEmail || a.byRole || 'Purchasing')}</strong>: ${money(a.fromTotal || 0)} &rarr; <strong>${money(a.toTotal || 0)}</strong>
+                       ${a.reason ? ` — <em>"${escapeHtml(a.reason)}"</em>` : ''}
+                   </div>
+               `).join('')}
+           </div>`
+        : '';
+
+    const hasUnissuedDelivered = isPO && ['Partially Received', 'Received', 'Partially Issued'].includes(req.status) &&
+        (req.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
+
     let actionBtnHtml = '';
     if (!isPO && (req.status === 'Approved' || req.status === 'Partially Issued') && hasPermission(state.userRole, 'manage_inventory')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-issue-btn px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-hand-holding-box mr-1.5"></i>Issue Items</button>`;
     } else if (isPO && req.status === 'Approved' && (state.userRole === 'Purchasing' || state.userRole === 'System Administrator')) {
-        actionBtnHtml = `<button type="button" class="modal-detail-action-order-btn px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-shopping-cart mr-1.5"></i>Place Order</button>`;
+        actionBtnHtml = `<button type="button" class="modal-detail-action-order-btn px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-shopping-cart mr-1.5"></i>Place / Amend Order</button>`;
     } else if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && hasPermission(state.userRole, 'manage_inventory')) {
-        actionBtnHtml = `<button type="button" class="modal-detail-action-receive-btn px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-truck-loading mr-1.5"></i>Receive Goods into Store</button>`;
+        actionBtnHtml = `<button type="button" class="modal-detail-action-receive-btn px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-truck-loading mr-1.5"></i>Receive Goods</button>`;
+    } else if (hasUnissuedDelivered && hasPermission(state.userRole, 'manage_inventory') && req.department !== 'Store' && req.department !== 'Purchasing') {
+        actionBtnHtml = `<button type="button" class="modal-detail-action-issue-btn px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-hand-holding-box mr-1.5"></i>Issue to ${escapeHtml(req.department)}</button>`;
+    } else if (req.status === 'Qty Consent Pending' && (req.createdBy === state.userId || hasPermission(state.userRole, 'approve_requests') || normalizeRole(state.userRole) === 'System Administrator')) {
+        actionBtnHtml = `
+            <button type="button" class="accept-qty-shortage-btn px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-check mr-1.5"></i>Accept Reduced Qty</button>
+            <button type="button" class="decline-qty-shortage-btn px-4 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-sm font-semibold transition-colors flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-pause mr-1.5"></i>Hold (Full Qty)</button>
+            <button type="button" class="cancel-request-btn px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-ban mr-1.5"></i>Cancel</button>
+        `;
+    } else if (req.status === 'Pending' && (req.createdBy === state.userId || normalizeRole(state.userRole) === 'System Administrator')) {
+        actionBtnHtml = `<button type="button" class="cancel-request-btn px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-ban mr-1.5"></i>Cancel Request</button>`;
     }
+
+    const totalCostLabel = (req.hasUnquotedItems && effectiveTotal <= 0)
+        ? '<span class="text-amber-700 dark:text-amber-300 font-bold">Quote TBD</span>'
+        : money(effectiveTotal);
 
     modal.innerHTML = `
         <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl transition-colors duration-300 relative overflow-hidden mx-4 max-h-[90vh] flex flex-col">
             <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750">
-                <div class="flex items-center space-x-2">
+                <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100">Request #${escapeHtml(req.id.substring(0, 8))}</h3>
                     ${typeBadge}
                 </div>
@@ -1797,8 +2408,9 @@ export function showRequestDetailsModal(req) {
                         <span class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(req.priority)}</span>
                     </div>
                     <div>
-                        <span class="text-gray-500 dark:text-gray-400 block">Total Estimated</span>
-                        <span class="font-extrabold text-gray-900 dark:text-gray-100">${money(req.totalCost || 0)}</span>
+                        <span class="text-gray-500 dark:text-gray-400 block">${hasPriceVariance ? 'Final / Actual Total' : 'Total Cost'}</span>
+                        <span class="font-extrabold text-gray-900 dark:text-gray-100">${totalCostLabel}</span>
+                        ${hasPriceVariance ? `<span class="block text-[10px] text-gray-400 line-through">Est: ${money(origEstimate)}</span>` : ''}
                     </div>
                 </div>
 
@@ -1806,13 +2418,15 @@ export function showRequestDetailsModal(req) {
                     <div><span class="font-semibold text-gray-800 dark:text-gray-200">Requested By:</span> ${escapeHtml(req.createdByEmail || 'N/A')}</div>
                     <div><span class="font-semibold text-gray-800 dark:text-gray-200">Required By Date:</span> ${escapeHtml(req.requiredBy || 'N/A')}</div>
                     ${req.createdAt?.toDate ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Created:</span> ${escapeHtml(req.createdAt.toDate().toLocaleString())}</div>` : ''}
+                    ${req.processedByEmail ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Reviewed By:</span> ${escapeHtml(req.processedByEmail)} (${escapeHtml(req.processedByRole || 'Approver')})</div>` : ''}
+                    ${req.lastIssuedRecipient ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Issued To:</span> ${escapeHtml(req.lastIssuedRecipient)}</div>` : ''}
                     <div><span class="font-semibold text-gray-800 dark:text-gray-200">Notes:</span> ${escapeHtml(req.notes || 'None')}</div>
                 </div>
 
-                ${isPO && (req.supplier || req.expectedDeliveryDate) ? `
+                ${isPO && (req.supplier || req.expectedDeliveryDate || vendors.length > 0) ? `
                     <div class="bg-purple-50/70 dark:bg-purple-950/20 p-3 rounded-lg border border-purple-200/60 dark:border-purple-900/40 text-xs space-y-1">
                         <div class="font-bold text-purple-900 dark:text-purple-300">Vendor Purchase Details:</div>
-                        <div><span class="font-semibold">Supplier:</span> ${escapeHtml(req.supplier || 'N/A')}${req.supplierTin ? ` &nbsp;|&nbsp; <span class="font-semibold">TIN:</span> ${escapeHtml(req.supplierTin)}` : ''}${req.paymentTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Terms:</span> ${escapeHtml(req.paymentTerms)}` : ''}</div>
+                        <div><span class="font-semibold">${vendors.length > 1 ? `Suppliers (${vendors.length}):` : 'Supplier:'}</span> ${escapeHtml(req.supplier || vendors.map(v => v.name).join(', ') || 'N/A')}${req.supplierTin ? ` &nbsp;|&nbsp; <span class="font-semibold">TIN:</span> ${escapeHtml(req.supplierTin)}` : ''}${req.paymentTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Terms:</span> ${escapeHtml(req.paymentTerms)}` : ''}</div>
                         <div><span class="font-semibold">Order / Quote Ref:</span> ${escapeHtml(req.orderRef || 'N/A')}</div>
                         <div><span class="font-semibold">Expected Delivery:</span> ${escapeHtml(req.expectedDeliveryDate || 'N/A')}</div>
                         ${req.deliveryNote ? `<div><span class="font-semibold">Last Delivery Note / Inv #:</span> ${escapeHtml(req.deliveryNote)}</div>` : ''}
@@ -1820,15 +2434,29 @@ export function showRequestDetailsModal(req) {
                     </div>
                 ` : ''}
 
+                ${amendmentsList}
+
+                ${req.shortagePending || req.shortageConsentDecision || req.shortageReason ? `
+                    <div class="bg-orange-50/90 dark:bg-orange-950/30 p-3.5 rounded-lg border border-orange-300 dark:border-orange-700 text-xs space-y-1">
+                        <div class="font-bold text-orange-900 dark:text-orange-200 flex items-center gap-1.5">
+                            <i class="fas fa-balance-scale-right text-orange-600 dark:text-orange-400"></i>
+                            ${req.shortagePending ? 'Cash / Supply Shortage — Awaiting Department Permission' : `Partial Purchase Notice (${escapeHtml(req.shortageConsentDecision || 'Recorded')})`}
+                        </div>
+                        ${req.shortageSummary ? `<div><span class="font-semibold">Purchased / Available:</span> ${escapeHtml(req.shortageSummary)}</div>` : ''}
+                        ${req.shortageReason ? `<div><span class="font-semibold">Reason:</span> ${escapeHtml(req.shortageReason)}</div>` : ''}
+                        ${req.shortageProposedByEmail ? `<div class="text-[11px] text-orange-800/80 dark:text-orange-300/80">Reported by ${escapeHtml(req.shortageProposedByEmail)}${req.shortageDecidedByEmail ? ` &bull; Responded by ${escapeHtml(req.shortageDecidedByEmail)}` : ''}</div>` : ''}
+                    </div>
+                ` : ''}
+
                 ${req.approvalNotes ? `
                     <div class="bg-blue-50/70 dark:bg-blue-950/20 p-3 rounded-lg border border-blue-200/60 dark:border-blue-900/40 text-xs">
-                        <span class="font-bold text-blue-900 dark:text-blue-300">GM Approval Notes:</span>
+                        <span class="font-bold text-blue-900 dark:text-blue-300">${escapeHtml(req.processedByRole || 'Approver')} Decision Notes:</span>
                         <p class="text-gray-700 dark:text-gray-300 mt-0.5">${escapeHtml(req.approvalNotes)}</p>
                     </div>
                 ` : ''}
 
                 <div>
-                    <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-2">Item Breakdown</h4>
+                    <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-2">Approved Items</h4>
                     <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
                         <table class="min-w-full text-xs">
                             <thead class="bg-gray-50 dark:bg-gray-750 text-gray-500 dark:text-gray-400 uppercase tracking-wider border-b border-gray-200 dark:border-gray-700">
@@ -1846,12 +2474,14 @@ export function showRequestDetailsModal(req) {
                         </table>
                     </div>
                 </div>
+                ${rejectedItemsBox}
                 ${hasFinBreakdown ? `
                 <div class="bg-gray-50 dark:bg-gray-750 p-3 rounded-lg border border-gray-200 dark:border-gray-700 text-xs space-y-1 max-w-xs ml-auto">
-                    <div class="flex justify-between"><span class="text-gray-500">Items Subtotal:</span><span class="font-semibold">${money(req.subtotalCost || 0)}</span></div>
+                    ${hasPriceVariance ? `<div class="flex justify-between text-gray-500"><span>Original Estimate:</span><span>${money(origEstimate)}</span></div>` : ''}
+                    <div class="flex justify-between"><span class="text-gray-500">Items Subtotal:</span><span class="font-semibold">${money(req.actualSubtotalCost ?? req.subtotalCost ?? 0)}</span></div>
                     ${Number(req.discountAmount || 0) > 0 ? `<div class="flex justify-between text-emerald-700 dark:text-emerald-400"><span>Discount:</span><span>-${money(req.discountAmount)}</span></div>` : ''}
-                    ${Number(req.taxRate || 0) > 0 ? `<div class="flex justify-between"><span>${escapeHtml(req.taxLabel || 'VAT')} (${Number(req.taxRate)}%):</span><span>${money(req.taxAmount || 0)}</span></div>` : ''}
-                    <div class="flex justify-between font-extrabold text-sm pt-1 border-t border-gray-200 dark:border-gray-600"><span>Grand Total:</span><span>${money(req.totalCost || 0)}</span></div>
+                    ${Number(req.taxRate || 0) > 0 ? `<div class="flex justify-between"><span>${escapeHtml(req.taxLabel || 'VAT')} (${Number(req.taxRate)}%):</span><span>${money(req.actualTaxAmount ?? req.taxAmount ?? 0)}</span></div>` : ''}
+                    <div class="flex justify-between font-extrabold text-sm pt-1 border-t border-gray-200 dark:border-gray-600"><span>Grand Total:</span><span>${money(effectiveTotal)}</span></div>
                 </div>
                 ` : ''}
             </div>
@@ -1910,14 +2540,17 @@ export function hideRequestDetailsModal() {
 export function addRequestItemRow() {
     const container = document.getElementById('items-container');
     if (!container) return;
+    const reqRadio = document.getElementById('req-type-requisition');
+    const isPoActive = !(reqRadio && reqRadio.checked);
     const itemRow = document.createElement('div');
     itemRow.className = 'item-row grid grid-cols-12 gap-2 md:gap-3 items-start bg-gray-50/50 dark:bg-gray-800/40 p-2.5 rounded-lg border border-gray-100 dark:border-gray-700/50';
     itemRow.dataset.basePrice = "0";
-    itemRow.dataset.baseUnit = "Each";
+    itemRow.dataset.baseUnit = "Pcs";
     itemRow.dataset.packageSize = "1";
     itemRow.dataset.conversionFactor = "1";
     itemRow.dataset.inStore = "false";
     itemRow.dataset.storeStock = "0";
+    itemRow.dataset.priceUnknown = "false";
     const curr = escapeHtml(getHotelSettings().currency);
     itemRow.innerHTML = `
         <div class="col-span-12 md:col-span-4">
@@ -1932,13 +2565,18 @@ export function addRequestItemRow() {
         <div class="col-span-6 md:col-span-2">
             <label class="block md:hidden text-xs font-semibold text-gray-500 mb-1">Unit</label>
             <select class="item-unit w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md transition-colors duration-300 text-sm">
-                ${UNITS.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('')}
+                ${buildUnitOptionsHtml('Pcs')}
             </select>
+            <input type="text" class="item-unit-custom hidden w-full mt-1 p-1.5 border border-blue-300 dark:border-blue-700 dark:bg-gray-700 dark:text-gray-100 rounded text-xs" placeholder="Custom unit...">
             <div class="item-unit-note text-[10px] text-blue-600 dark:text-blue-400 mt-0.5 hidden truncate font-medium"></div>
         </div>
         <div class="col-span-6 md:col-span-2">
             <label class="block md:hidden text-xs font-semibold text-gray-500 mb-1">Unit Price (${curr})</label>
             <input type="number" step="0.01" min="0" value="0.00" class="item-price w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md transition-colors duration-300 text-sm text-right" required>
+            <label class="item-price-unknown-wrap ${isPoActive ? 'flex' : 'hidden'} items-center gap-1 mt-1 text-[11px] text-amber-700 dark:text-amber-300 font-medium cursor-pointer select-none" title="Select if you do not know the vendor price yet — Purchasing will get a quote">
+                <input type="checkbox" class="item-price-unknown rounded text-amber-600 focus:ring-amber-500">
+                <span>I don't know price</span>
+            </label>
         </div>
         <div class="col-span-4 md:col-span-1 text-right pt-2">
             <label class="block md:hidden text-xs font-semibold text-gray-500 mb-1">Subtotal</label>
@@ -1950,6 +2588,30 @@ export function addRequestItemRow() {
     `;
     container.appendChild(itemRow);
     populateItemNameDatalist();
+}
+
+export function handleItemPriceUnknownToggle(row, isUnknown) {
+    if (!row) return;
+    const priceInput = row.querySelector('.item-price');
+    const cb = row.querySelector('.item-price-unknown');
+    if (cb) cb.checked = Boolean(isUnknown);
+    row.dataset.priceUnknown = isUnknown ? 'true' : 'false';
+    if (priceInput) {
+        priceInput.disabled = Boolean(isUnknown);
+        priceInput.required = !isUnknown;
+        priceInput.classList.toggle('opacity-50', Boolean(isUnknown));
+        priceInput.classList.toggle('bg-gray-100', Boolean(isUnknown));
+        if (isUnknown) {
+            priceInput.value = '';
+            priceInput.placeholder = 'Quote TBD';
+        } else {
+            priceInput.placeholder = '0.00';
+            const basePrice = parseFloat(row.dataset.basePrice) || 0;
+            const factor = parseFloat(row.dataset.conversionFactor) || 1;
+            priceInput.value = basePrice > 0 ? (basePrice * factor).toFixed(2) : '0.00';
+        }
+    }
+    updateItemSubtotal(row);
 }
 
 /**
@@ -1964,8 +2626,10 @@ export function handleItemRowNameChange(row) {
     const val = itemNameInput.value.trim();
     const stockHint = row.querySelector('.item-stock-hint');
     const unitSelect = row.querySelector('.item-unit');
+    const customUnitInput = row.querySelector('.item-unit-custom');
     const priceInput = row.querySelector('.item-price');
     const unitNote = row.querySelector('.item-unit-note');
+    const isPriceUnknown = row.dataset.priceUnknown === 'true';
 
     const reqTypeInput = document.querySelector('input[name="req-type"]:checked');
     const isRequisition = !reqTypeInput || reqTypeInput.value === 'Requisition';
@@ -1982,19 +2646,33 @@ export function handleItemRowNameChange(row) {
         row.dataset.packageSize = invItem.packageSize || 1;
 
         if (unitSelect && invItem.unit) {
-            unitSelect.value = invItem.unit;
+            if (UNITS.includes(invItem.unit)) {
+                unitSelect.value = invItem.unit;
+                if (customUnitInput) {
+                    customUnitInput.classList.add('hidden');
+                    customUnitInput.required = false;
+                }
+            } else {
+                unitSelect.value = '__other__';
+                if (customUnitInput) {
+                    customUnitInput.value = invItem.unit;
+                    customUnitInput.classList.remove('hidden');
+                    customUnitInput.required = true;
+                }
+            }
         }
 
-        const factor = getUnitConversionFactor(unitSelect ? unitSelect.value : invItem.unit, invItem.unit, invItem.packageSize);
+        const effectiveUnit = (unitSelect?.value === '__other__' ? customUnitInput?.value.trim() : unitSelect?.value) || invItem.unit;
+        const factor = getUnitConversionFactor(effectiveUnit, invItem.unit, invItem.packageSize);
         row.dataset.conversionFactor = factor;
 
-        if (priceInput) {
+        if (priceInput && !isPriceUnknown) {
             priceInput.value = (Number(invItem.price || 0) * factor).toFixed(2);
         }
 
         if (unitNote) {
             if (factor !== 1) {
-                unitNote.textContent = `1 ${unitSelect.value} = ${factor} ${invItem.unit}`;
+                unitNote.textContent = `1 ${effectiveUnit} = ${factor} ${invItem.unit}`;
                 unitNote.classList.remove('hidden');
             } else {
                 unitNote.classList.add('hidden');
@@ -2009,14 +2687,14 @@ export function handleItemRowNameChange(row) {
                 stockHint.innerHTML = `<i class="fas fa-check-circle mr-1"></i> In Store: <strong>${stock} ${escapeHtml(invItem.unit || 'units')}</strong> available`;
             } else {
                 stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-red-600 dark:text-red-400';
-                stockHint.innerHTML = `<i class="fas fa-times-circle mr-1"></i> <span class="font-bold">Out of Stock (0 ${escapeHtml(invItem.unit || '')})</span> — Restock via Purchase Order`;
+                stockHint.innerHTML = `<i class="fas fa-times-circle mr-1"></i> <span class="font-bold">Out of Stock (0 ${escapeHtml(invItem.unit || '')})</span> — Submit Purchase Order instead`;
             }
         }
     } else {
         row.dataset.inStore = "false";
         row.dataset.storeStock = "0";
-        const currentPrice = parseFloat(priceInput ? priceInput.value : 0) || 0;
-        const currentUnit = unitSelect ? unitSelect.value : 'Each';
+        const currentPrice = isPriceUnknown ? 0 : (parseFloat(priceInput ? priceInput.value : 0) || 0);
+        const currentUnit = (unitSelect?.value === '__other__' ? customUnitInput?.value.trim() : unitSelect?.value) || 'Pcs';
         row.dataset.basePrice = currentPrice;
         row.dataset.baseUnit = currentUnit;
         row.dataset.packageSize = 1;
@@ -2050,11 +2728,18 @@ export function handleItemRowNameChange(row) {
 export function handleItemRowUnitChange(row) {
     if (!row) return;
     const unitSelect = row.querySelector('.item-unit');
+    const customUnitInput = row.querySelector('.item-unit-custom');
     const priceInput = row.querySelector('.item-price');
     const unitNote = row.querySelector('.item-unit-note');
     if (!unitSelect || !priceInput) return;
 
-    const selectedUnit = unitSelect.value;
+    const isCustom = unitSelect.value === '__other__';
+    if (customUnitInput) {
+        customUnitInput.classList.toggle('hidden', !isCustom);
+        customUnitInput.required = isCustom;
+    }
+
+    const selectedUnit = isCustom ? (customUnitInput?.value.trim() || 'Unit') : unitSelect.value;
     const baseUnit = row.dataset.baseUnit || selectedUnit;
     const basePrice = parseFloat(row.dataset.basePrice) || 0;
     const packageSize = parseFloat(row.dataset.packageSize) || 1;
@@ -2062,7 +2747,7 @@ export function handleItemRowUnitChange(row) {
     const factor = getUnitConversionFactor(selectedUnit, baseUnit, packageSize);
     row.dataset.conversionFactor = factor;
 
-    if (basePrice > 0) {
+    if (basePrice > 0 && row.dataset.priceUnknown !== 'true') {
         priceInput.value = (basePrice * factor).toFixed(2);
     }
 
@@ -2090,36 +2775,104 @@ export function populateItemNameDatalist() {
 }
 
 export function updateItemSubtotal(row) {
+    const subEl = row.querySelector('.item-subtotal');
+    if (row.dataset.priceUnknown === 'true') {
+        if (subEl) subEl.innerHTML = '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[11px] font-bold">Quote TBD</span>';
+        updateTotalCost();
+        return;
+    }
     const price = parseFloat(row.querySelector('.item-price').value) || 0;
     const quantity = parseFloat(row.querySelector('.item-quantity').value) || 0;
     const subtotal = price * quantity;
-    row.querySelector('.item-subtotal').textContent = money(subtotal);
+    if (subEl) subEl.textContent = money(subtotal);
+    updateTotalCost();
+}
+
+export function syncReqTypeUI(selectedValue = null) {
+    const reqRadio = document.getElementById('req-type-requisition');
+    const isPo = selectedValue
+        ? (selectedValue === 'Purchase Order' || selectedValue === 'purchase')
+        : !(reqRadio && reqRadio.checked);
+    const reqLabel = document.getElementById('req-type-requisition-label');
+    const poLabel = document.getElementById('req-type-po-label');
+    const financialsBox = document.getElementById('req-po-financials');
+    const directWrap = document.getElementById('req-po-direct-issue-wrap');
+    const directCb = document.getElementById('req-for-dept-use');
+    const taxInp = document.getElementById('req-tax-rate');
+    const discInp = document.getElementById('req-discount');
+    const dept = (document.getElementById('req-department')?.value || state.userDepartment || '').trim();
+
+    if (reqLabel && poLabel) {
+        if (!isPo) {
+            reqLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-hotel-accent/60 shadow-sm';
+            poLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
+        } else {
+            poLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-emerald-500/60 shadow-sm';
+            reqLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
+        }
+    }
+    if (financialsBox) {
+        financialsBox.classList.toggle('hidden', !isPo);
+    }
+    if (directWrap) {
+        directWrap.classList.toggle('hidden', !isPo);
+    }
+    if (directCb && isPo) {
+        directCb.checked = Boolean(dept && dept !== 'Store' && dept !== 'Purchasing');
+    }
+    document.querySelectorAll('#items-container .item-row').forEach(row => {
+        const wrap = row.querySelector('.item-price-unknown-wrap');
+        if (wrap) {
+            wrap.classList.toggle('hidden', !isPo);
+            wrap.classList.toggle('flex', isPo);
+        }
+        if (!isPo && row.dataset.priceUnknown === 'true') {
+            handleItemPriceUnknownToggle(row, false);
+        }
+    });
+    if (!isPo) {
+        if (taxInp) taxInp.value = 0;
+        if (discInp) discInp.value = 0;
+    }
     updateTotalCost();
 }
 
 export function updateTotalCost() {
-    const items = Array.from(document.querySelectorAll('#items-container .item-row')).map(row => ({
-        price: parseFloat(row.querySelector('.item-price')?.value) || 0,
-        quantity: parseFloat(row.querySelector('.item-quantity')?.value) || 0
-    }));
-    const taxRate = parseFloat(document.getElementById('req-tax-rate')?.value) || 0;
-    const discountAmount = parseFloat(document.getElementById('req-discount')?.value) || 0;
+    let unknownCount = 0;
+    const items = Array.from(document.querySelectorAll('#items-container .item-row')).map(row => {
+        const isUnknown = row.dataset.priceUnknown === 'true';
+        if (isUnknown) unknownCount += 1;
+        return {
+            price: isUnknown ? 0 : (parseFloat(row.querySelector('.item-price')?.value) || 0),
+            quantity: parseFloat(row.querySelector('.item-quantity')?.value) || 0
+        };
+    });
+    const reqRadio = document.getElementById('req-type-requisition');
+    const isPo = !(reqRadio && reqRadio.checked);
+    const taxRate = isPo ? (parseFloat(document.getElementById('req-tax-rate')?.value) || 0) : 0;
+    const discountAmount = isPo ? (parseFloat(document.getElementById('req-discount')?.value) || 0) : 0;
     const totals = computeRequestTotals({ items, taxRate, discountAmount });
 
     const subEl = document.getElementById('req-subtotal-display');
     const taxEl = document.getElementById('req-tax-display');
     const grandEl = document.getElementById('total-cost-display');
-    if (subEl) subEl.textContent = money(totals.subtotal);
+    const unknownSuffix = unknownCount > 0 ? ` + ${unknownCount} quote TBD` : '';
+    if (subEl) subEl.textContent = (totals.subtotal <= 0 && unknownCount > 0) ? `${unknownCount} item(s) Quote TBD` : `${money(totals.subtotal)}${unknownSuffix}`;
     if (taxEl) taxEl.textContent = money(totals.taxAmount);
-    if (grandEl) grandEl.textContent = money(totals.totalCost);
+    if (grandEl) grandEl.textContent = (totals.totalCost <= 0 && unknownCount > 0) ? 'Quote TBD' : `${money(totals.totalCost)}${unknownSuffix}`;
 
     const hintEl = document.getElementById('req-budget-impact-hint');
     if (hintEl) {
         const dept = document.getElementById('req-department')?.value || state.userDepartment || '';
         const impact = computeBudgetImpact({
-            req: { department: dept, totalCost: totals.totalCost },
+            req: {
+                department: dept,
+                requestType: isPo ? 'Purchase Order' : 'Requisition',
+                totalCost: totals.totalCost
+            },
             budgets: state.budgetsCache,
-            requests: state.allRequestsCache
+            requests: state.allRequestsCache,
+            hotelSettings: getHotelSettings()
         });
         if (impact.hasBudget) {
             hintEl.classList.remove('hidden');
@@ -2128,7 +2881,7 @@ export function updateTotalCost() {
                 hintEl.innerHTML = `<i class="fas fa-exclamation-triangle mr-1"></i> Exceeds ${escapeHtml(dept)} ${escapeHtml(impact.period)} budget by ${money(impact.exceededBy)}!`;
             } else {
                 hintEl.className = 'pt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400';
-                hintEl.innerHTML = `<i class="fas fa-wallet mr-1"></i> ${escapeHtml(dept)} budget remaining after request: ${money(impact.remainingAfter)}`;
+                hintEl.innerHTML = `<i class="fas fa-wallet mr-1"></i> ${escapeHtml(dept)} budget remaining after request: ${money(impact.remainingAfter)}${unknownCount > 0 ? ' (excl. unpriced items)' : ''}`;
             }
         } else {
             hintEl.classList.add('hidden');
@@ -2161,11 +2914,11 @@ export function renderDashboard(requests, filterStatus = null) {
     } else {
         emptyState.classList.add('hidden');
         tableBody.innerHTML = requestsToDisplay.map(req => `
-            <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
-                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300">${escapeHtml(req.id.substring(0, 8))}...</td>
-                <td class="px-6 py-4 whitespace-nowrap text-gray-800 dark:text-gray-200">${escapeHtml(req.department)}</td>
-                <td class="px-6 py-4 whitespace-nowrap text-gray-800 dark:text-gray-200">${(req.items || []).length} items</td>
-                <td class="px-6 py-4 whitespace-nowrap">${getStatusBadge(req.status)}</td>
+            <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors view-request-btn cursor-pointer" data-id="${escapeHtml(req.id)}" title="Click to view request details">
+                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300" data-label="Request ID">${escapeHtml(req.id.substring(0, 8))}...</td>
+                <td class="px-6 py-4 whitespace-nowrap text-gray-800 dark:text-gray-200" data-label="Department">${escapeHtml(req.department)}</td>
+                <td class="px-6 py-4 whitespace-nowrap text-gray-800 dark:text-gray-200" data-label="Items">${(req.items || []).length} items</td>
+                <td class="px-6 py-4 whitespace-nowrap" data-label="Status">${getStatusBadge(req.status)}</td>
             </tr>
         `).join('');
     }
@@ -2281,7 +3034,8 @@ export function renderMyRequests(requests, searchTerm = '') {
     if (!tableBody || !emptyState) return;
 
     let baseRequests = requests || state.allRequestsCache || [];
-    if (!hasPermission(state.userRole, 'view_all_requests')) {
+    const canViewAll = canUserViewAllRequests(state.userRole);
+    if (!canViewAll) {
         baseRequests = baseRequests.filter(r => r.createdBy === state.userId);
     }
 
@@ -2351,14 +3105,33 @@ export function renderMyRequests(requests, searchTerm = '') {
                 ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700" title="Vendor Purchase Order (Stock In)"><i class="fas fa-truck-loading mr-1"></i>Purchase</span>'
                 : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700" title="Department Requisition (Stock Out)"><i class="fas fa-hand-holding-box mr-1"></i>Requisition</span>';
 
+            const rejectedNote = Array.isArray(req.rejectedItems) && req.rejectedItems.length > 0
+                ? `<div class="text-[10px] text-rose-600 dark:text-rose-400 font-semibold">${req.rejectedItems.length} item(s) rejected</div>`
+                : '';
             const itemsSummary = req.items && req.items.length > 0
                 ? `${req.items.map(i => `${Number(i.quantity || 0)}x ${i.name}`).slice(0, 2).join(', ')}${req.items.length > 2 ? ` (+${req.items.length - 2})` : ''}`
                 : 'No items';
 
+            const effectiveCost = getEffectiveRequestCost(req);
+            const origCost = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
+                ? Number(req.estimatedTotalCost)
+                : Number(req.totalCost || 0);
+            const hasDiffCost = Math.abs(effectiveCost - origCost) > 0.01;
+            const costCellHtml = (req.hasUnquotedItems && effectiveCost <= 0)
+                ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>'
+                : (hasDiffCost
+                    ? `<div>${money(effectiveCost)}</div><div class="text-[10px] text-gray-400 font-normal line-through">Est: ${money(origCost)}</div>`
+                    : `${money(effectiveCost)}`);
+
             const viewBtn = `<button class="view-request-btn px-2.5 py-1 bg-hotel-accent hover:bg-blue-600 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1.5" data-id="${escapeHtml(req.id)}"><i class="fas fa-eye mr-1"></i>View</button>`;
 
             let contextualAction = '';
-            if (!po) {
+            const hasUnissuedPOItems = po && ['Partially Received', 'Received', 'Partially Issued'].includes(req.status) &&
+                (req.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
+
+            if ((req.status === 'Pending' || req.status === 'Qty Consent Pending') && req.status === 'Pending' && (req.createdBy === state.userId || normalizeRole(state.userRole) === 'System Administrator')) {
+                contextualAction = `<button type="button" class="cancel-request-btn px-2 py-1 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Cancel Pending Request"><i class="fas fa-ban mr-1"></i>Cancel</button>`;
+            } else if (!po) {
                 // Flow A: Requisition
                 if ((req.status === 'Approved' || req.status === 'Partially Issued')) {
                     if (hasPermission(state.userRole, 'manage_inventory')) {
@@ -2373,18 +3146,37 @@ export function renderMyRequests(requests, searchTerm = '') {
                 // Flow B: Purchase Order
                 if (req.status === 'Approved') {
                     if (state.userRole === 'Purchasing' || state.userRole === 'System Administrator') {
-                        contextualAction = `<button class="order-po-btn px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Place order with vendor"><i class="fas fa-shopping-cart mr-1"></i>Place Order</button>`;
+                        contextualAction = `<button class="order-po-btn px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Assign vendors & place order"><i class="fas fa-shopping-cart mr-1"></i>Place Order</button>`;
                     } else {
                         contextualAction = `<span class="text-xs text-purple-700 dark:text-purple-400 italic">Awaiting Purchasing</span>`;
                     }
+                } else if (req.status === 'Qty Consent Pending') {
+                    const canRespondShortage = req.createdBy === state.userId || hasPermission(state.userRole, 'approve_requests') || normalizeRole(state.userRole) === 'System Administrator';
+                    if (canRespondShortage) {
+                        contextualAction = `<div class="inline-flex flex-wrap gap-1 justify-end">
+                            <button type="button" class="accept-qty-shortage-btn px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs font-semibold transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="${escapeHtml(req.shortageReason || 'Accept reduced quantity')}"><i class="fas fa-check mr-1"></i>Accept Qty</button>
+                            <button type="button" class="decline-qty-shortage-btn px-2 py-1 border border-amber-400 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Decline partial qty & keep waiting for full qty">Hold</button>
+                            <button type="button" class="cancel-request-btn px-2 py-1 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Cancel request">Cancel</button>
+                        </div>`;
+                    } else {
+                        contextualAction = `<span class="text-xs text-orange-700 dark:text-orange-300 font-semibold italic">Awaiting Dept Qty Consent</span>`;
+                    }
+                } else if (req.status === 'Amendment Pending') {
+                    contextualAction = `<span class="text-xs text-amber-700 dark:text-amber-300 font-semibold italic">Awaiting Price Approval</span>`;
                 } else if (req.status === 'Ordered' || req.status === 'Partially Received') {
                     if (hasPermission(state.userRole, 'manage_inventory')) {
                         contextualAction = `<button class="receive-po-goods-btn px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Receive goods into store (increases stock)"><i class="fas fa-truck-loading mr-1"></i>Receive Goods</button>`;
                     } else {
-                        contextualAction = `<span class="text-xs text-blue-700 dark:text-blue-400 italic">Awaiting Store Goods</span>`;
+                        contextualAction = `<span class="text-xs text-blue-700 dark:text-blue-400 italic">Awaiting Delivery</span>`;
                     }
-                } else if (req.status === 'Received') {
-                    contextualAction = `<button type="button" class="download-grn-pdf-btn px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Download Goods Received Note PDF"><i class="fas fa-clipboard-check mr-1"></i>GRN PDF</button>`;
+                } else if (req.status === 'Received' || req.status === 'Partially Issued' || req.status === 'Issued') {
+                    const grnBtn = `<button type="button" class="download-grn-pdf-btn px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1" data-id="${escapeHtml(req.id)}" title="Download Goods Received Note PDF"><i class="fas fa-clipboard-check mr-1"></i>GRN</button>`;
+                    const issueDeptBtn = (hasUnissuedPOItems && hasPermission(state.userRole, 'manage_inventory') && req.department !== 'Store' && req.department !== 'Purchasing')
+                        ? `<button type="button" class="issue-req-btn px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Issue delivered items directly to ${escapeHtml(req.department)}"><i class="fas fa-hand-holding-box mr-1"></i>Issue to Dept</button>`
+                        : (req.status === 'Issued'
+                            ? `<span class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center"><i class="fas fa-check-double mr-1"></i>Issued</span>`
+                            : '');
+                    contextualAction = `${grnBtn}${issueDeptBtn}`;
                 }
             }
 
@@ -2400,11 +3192,12 @@ export function renderMyRequests(requests, searchTerm = '') {
                         <div class="font-medium text-gray-900 dark:text-gray-100">${escapeHtml(req.department)}</div>
                         <div class="text-[11px] text-gray-500 dark:text-gray-400 truncate max-w-[140px]" title="${escapeHtml(req.createdByEmail || '')}">${escapeHtml(req.createdByEmail || '')}</div>
                     </td>
-                    <td class="px-4 py-3 text-xs text-gray-700 dark:text-gray-300 max-w-[180px] truncate" title="${escapeHtml(itemsSummary)}">
-                        ${escapeHtml(itemsSummary)}
+                    <td class="px-4 py-3 text-xs text-gray-700 dark:text-gray-300 max-w-[180px]" title="${escapeHtml(itemsSummary)}">
+                        <div class="truncate">${escapeHtml(itemsSummary)}</div>
+                        ${rejectedNote}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-xs font-bold text-gray-900 dark:text-gray-100">
-                        ${money(req.totalCost || 0)}
+                        ${costCellHtml}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-xs">
                         <span class="font-semibold text-gray-700 dark:text-gray-300">${escapeHtml(req.priority)}</span>
@@ -2442,25 +3235,70 @@ export function renderApprovals(requests) {
     const emptyState = document.getElementById('approvals-empty');
     if (!container || !emptyState) return;
 
-    const pending = requests.filter(r => r.status === 'Pending');
+    const pending = (requests || []).filter(r =>
+        (r.status === 'Pending' || r.status === 'Amendment Pending') &&
+        canApproveRequest(state.userRole, r)
+    );
     if (pending.length === 0) {
         container.innerHTML = '';
         emptyState.classList.remove('hidden');
     } else {
         emptyState.classList.add('hidden');
         container.innerHTML = pending.map(req => {
-            const isPO = req.requestType === 'purchase' || req.requestType === 'Purchase Order' || req.department === 'Store' || req.department === 'Purchasing' || req.isRestockOrder === true;
+            const isPO = isPurchaseRequest(req);
+            const isAmendment = req.status === 'Amendment Pending';
+            const effectiveCost = getEffectiveRequestCost(req);
+            const origCost = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
+                ? Number(req.estimatedTotalCost)
+                : effectiveCost;
 
-            const typeBanner = isPO
-                ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (Vendor Stock In)</span>'
-                : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Dept Requisition (Store Stock Out)</span>';
+            const typeBanner = isAmendment
+                ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600"><i class="fas fa-file-invoice-dollar mr-1"></i>PO Price Amendment Approval</span>'
+                : (isPO
+                    ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (External Vendor)</span>'
+                    : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Dept Requisition (Store Stock Out)</span>');
 
-            const itemsList = (req.items || []).map(i => `<li>${escapeHtml(i.name)} - ${Number(i.quantity || 0)} ${escapeHtml(i.unit || '')} (@ ${money(i.price || 0)})</li>`).join('');
+            const itemsChecklist = (req.items || []).map((i, idx) => {
+                const qty = Number(i.quantity || 0);
+                const curP = Number(i.price || 0);
+                const isUnknown = Boolean(i.priceUnknown) && curP <= 0;
+                const estP = i.estimatedPrice !== undefined && i.estimatedPrice !== null ? Number(i.estimatedPrice) : null;
+                const priceDiff = isUnknown
+                    ? ' <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>'
+                    : (estP !== null && Math.abs(estP - curP) > 0.01
+                        ? ` <span class="text-amber-700 dark:text-amber-300 font-semibold">(was ${money(estP)} &rarr; ${money(curP)})</span>`
+                        : ` (@ ${money(curP)})`);
+                const vendorTag = i.supplier ? ` <span class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">[${escapeHtml(i.supplier)}]</span>` : '';
+                return `
+                    <div class="approval-item-row p-2 rounded border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-750/60 transition-colors" data-index="${idx}">
+                        <label class="flex items-start gap-2 cursor-pointer text-xs">
+                            <input type="checkbox"
+                                class="approval-item-toggle mt-0.5 rounded text-green-600 focus:ring-green-500"
+                                data-id="${escapeHtml(req.id)}"
+                                data-index="${idx}"
+                                data-qty="${qty}"
+                                data-price="${isUnknown ? 0 : curP}"
+                                data-unknown="${isUnknown ? '1' : '0'}"
+                                checked>
+                            <span class="approval-item-label flex-1 text-gray-800 dark:text-gray-200">
+                                <strong>${escapeHtml(i.name)}</strong> — ${qty} ${escapeHtml(i.unit || '')}${priceDiff}${vendorTag}
+                            </span>
+                        </label>
+                        <input type="text"
+                            class="approval-item-reason hidden mt-1.5 w-full p-1.5 text-[11px] border border-rose-300 dark:border-rose-700 rounded bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100"
+                            data-id="${escapeHtml(req.id)}"
+                            data-index="${idx}"
+                            placeholder="Optional reason for rejecting/pinning out this item...">
+                    </div>
+                `;
+            }).join('');
+
             const requestedByEmail = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
             const budgetImpact = computeBudgetImpact({
                 req,
                 budgets: state.budgetsCache,
-                requests: state.allRequestsCache
+                requests: state.allRequestsCache,
+                hotelSettings: getHotelSettings()
             });
             const budgetBadgeHtml = !budgetImpact.hasBudget ? '' : (
                 budgetImpact.wouldExceed
@@ -2474,15 +3312,39 @@ export function renderApprovals(requests) {
             const taxBadge = Number(req.taxRate || 0) > 0
                 ? `<span class="ml-1.5 text-[11px] font-normal text-gray-500 dark:text-gray-400">(incl. ${Number(req.taxRate)}% ${escapeHtml(req.taxLabel || 'VAT')})</span>`
                 : '';
+            const deltaDiff = roundQty(effectiveCost - origCost, 2);
+            const deltaPct = origCost > 0 ? roundQty((deltaDiff / origCost) * 100, 1) : 100;
+            const amendmentBox = isAmendment
+                ? `<div class="mt-2 p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 text-[11px] text-amber-900 dark:text-amber-200 space-y-0.5">
+                       <div><strong>Orig. Estimate:</strong> ${money(origCost)} &rarr; <strong>Vendor Quote:</strong> ${money(effectiveCost)} (${deltaDiff >= 0 ? '+' : ''}${deltaPct}%)</div>
+                       ${req.supplier ? `<div><strong>Vendor(s):</strong> ${escapeHtml(req.supplier)}</div>` : ''}
+                       ${req.amendmentReason ? `<div><strong>Quote / Amendment Note:</strong> <em>${escapeHtml(req.amendmentReason)}</em></div>` : ''}
+                   </div>`
+                : '';
+
+            const decisionHeading = isAmendment
+                ? 'GM Quote / Amendment Decision'
+                : (isPO ? 'General Manager PO Decision' : 'Finance / GM Requisition Decision');
+            const baseApproveLabel = isAmendment
+                ? (budgetImpact.wouldExceed ? 'Approve Quote (Over Budget)' : 'Approve Quote')
+                : (budgetImpact.wouldExceed ? 'Approve (Over Budget)' : 'Approve');
+            const totalDisplayText = (req.hasUnquotedItems && effectiveCost <= 0)
+                ? 'Quote TBD (Unknown Prices)'
+                : `${money(effectiveCost)}${req.hasUnquotedItems ? ' + Quote TBD' : ''}`;
+
             return `
-                <div class="approval-card border rounded-lg overflow-hidden bg-white dark:bg-gray-800 hover:shadow-md transition-shadow duration-200">
+                <div class="approval-card border rounded-lg overflow-hidden bg-white dark:bg-gray-800 hover:shadow-md transition-shadow duration-200"
+                     data-id="${escapeHtml(req.id)}"
+                     data-tax-rate="${Number(req.taxRate || 0)}"
+                     data-discount="${Number(req.discountAmount || 0)}"
+                     data-base-approve="${escapeHtml(baseApproveLabel)}">
                     <div class="bg-gray-50 dark:bg-gray-750 px-4 py-3 flex flex-wrap justify-between items-center gap-2 border-b border-gray-200 dark:border-gray-700">
-                        <div class="flex items-center space-x-3">
+                        <div class="flex flex-wrap items-center gap-2 min-w-0">
                             <span class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(req.department)}</span>
                             ${typeBanner}
                         </div>
-                        <div class="flex items-center space-x-2 text-xs text-gray-500 dark:text-gray-400">
-                            <span>Requested by: <strong class="text-gray-700 dark:text-gray-300">${escapeHtml(requestedByEmail)}</strong></span>
+                        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400 min-w-0">
+                            <span class="break-all">Requested by: <strong class="text-gray-700 dark:text-gray-300">${escapeHtml(requestedByEmail)}</strong></span>
                             <span>•</span>
                             <span>Required: <strong class="text-gray-700 dark:text-gray-300">${escapeHtml(req.requiredBy || 'N/A')}</strong></span>
                             <span>•</span>
@@ -2490,22 +3352,28 @@ export function renderApprovals(requests) {
                         </div>
                     </div>
                     <div class="p-4">
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                            <div>
-                                <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Items Requested</h4>
-                                <ul class="list-disc pl-5 text-sm text-gray-700 dark:text-gray-300 space-y-0.5">${itemsList}</ul>
-                                <p class="font-extrabold text-sm text-gray-900 dark:text-gray-100 mt-2">Total: ${money(req.totalCost || 0)}${taxBadge}</p>
+                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                            <div class="lg:col-span-5">
+                                <div class="flex items-center justify-between mb-1.5">
+                                    <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Items (Uncheck to Reject)</h4>
+                                    <span class="approval-kept-badge text-[11px] font-bold text-emerald-700 dark:text-emerald-300" data-id="${escapeHtml(req.id)}">${(req.items || []).length}/${(req.items || []).length} selected</span>
+                                </div>
+                                <div class="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">${itemsChecklist}</div>
+                                <p class="font-extrabold text-sm text-gray-900 dark:text-gray-100 mt-2">
+                                    Total: <span class="approval-card-total" data-id="${escapeHtml(req.id)}">${totalDisplayText}</span>${taxBadge}
+                                </p>
+                                ${amendmentBox}
                                 ${budgetBadgeHtml}
                             </div>
-                            <div>
+                            <div class="lg:col-span-3">
                                 <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Notes &amp; Justification</h4>
                                 <p class="text-sm text-gray-700 dark:text-gray-300 italic">${escapeHtml(req.notes || 'No notes provided.')}</p>
                             </div>
-                            <div>
-                                <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">General Manager Decision</h4>
+                            <div class="lg:col-span-4">
+                                <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">${decisionHeading}</h4>
                                 <textarea data-id="${escapeHtml(req.id)}" class="approval-notes-input w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 resize-none mb-2" rows="2" placeholder="Optional approval / rejection instructions..."></textarea>
                                 <div class="flex space-x-2">
-                                    <button data-id="${escapeHtml(req.id)}" data-over-budget="${budgetImpact.wouldExceed ? 'true' : 'false'}" class="approve-btn flex-1 px-3 py-2 ${budgetImpact.wouldExceed ? 'bg-amber-600 hover:bg-amber-700' : 'bg-green-600 hover:bg-green-700'} text-white rounded-md text-sm font-semibold transition-colors shadow-sm"><i class="fas fa-check mr-1"></i>${budgetImpact.wouldExceed ? 'Approve (Over Budget)' : 'Approve'}</button>
+                                    <button data-id="${escapeHtml(req.id)}" data-over-budget="${budgetImpact.wouldExceed ? 'true' : 'false'}" class="approve-btn flex-1 px-3 py-2 ${budgetImpact.wouldExceed ? 'bg-amber-600 hover:bg-amber-700' : 'bg-green-600 hover:bg-green-700'} text-white rounded-md text-sm font-semibold transition-colors shadow-sm"><i class="fas fa-check mr-1"></i>${baseApproveLabel}</button>
                                     <button data-id="${escapeHtml(req.id)}" class="reject-btn flex-1 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-semibold transition-colors shadow-sm"><i class="fas fa-times mr-1"></i>Reject</button>
                                 </div>
                             </div>
@@ -2514,6 +3382,58 @@ export function renderApprovals(requests) {
                 </div>
             `;
         }).join('');
+
+        container.querySelectorAll('.approval-item-toggle').forEach(cb => {
+            cb.addEventListener('change', () => {
+                const reqId = cb.dataset.id;
+                const card = cb.closest('.approval-card');
+                if (!card) return;
+                const row = cb.closest('.approval-item-row');
+                const reasonInp = row?.querySelector('.approval-item-reason');
+                const labelEl = row?.querySelector('.approval-item-label');
+                if (row) {
+                    row.classList.toggle('bg-rose-50/70', !cb.checked);
+                    row.classList.toggle('dark:bg-rose-950/30', !cb.checked);
+                    row.classList.toggle('border-rose-300', !cb.checked);
+                }
+                if (labelEl) labelEl.classList.toggle('line-through', !cb.checked);
+                if (reasonInp) reasonInp.classList.toggle('hidden', cb.checked);
+
+                const toggles = Array.from(card.querySelectorAll('.approval-item-toggle'));
+                const kept = toggles.filter(t => t.checked);
+                const taxRate = parseFloat(card.dataset.taxRate) || 0;
+                const discountAmount = parseFloat(card.dataset.discount) || 0;
+                const keptItems = kept.map(t => ({
+                    quantity: parseFloat(t.dataset.qty) || 0,
+                    price: parseFloat(t.dataset.price) || 0
+                }));
+                const unquotedKept = kept.filter(t => t.dataset.unknown === '1').length;
+                const totals = computeRequestTotals({ items: keptItems, taxRate, discountAmount });
+
+                const keptBadge = card.querySelector(`.approval-kept-badge[data-id="${reqId}"]`);
+                if (keptBadge) keptBadge.textContent = `${kept.length}/${toggles.length} selected`;
+
+                const totalEl = card.querySelector(`.approval-card-total[data-id="${reqId}"]`);
+                if (totalEl) {
+                    totalEl.textContent = (totals.totalCost <= 0 && unquotedKept > 0)
+                        ? `${unquotedKept} Quote TBD`
+                        : `${money(totals.totalCost)}${unquotedKept > 0 ? ` + ${unquotedKept} TBD` : ''}`;
+                }
+
+                const approveBtn = card.querySelector(`.approve-btn[data-id="${reqId}"]`);
+                if (approveBtn) {
+                    const baseLabel = card.dataset.baseApprove || 'Approve';
+                    approveBtn.disabled = kept.length === 0;
+                    approveBtn.classList.toggle('opacity-50', kept.length === 0);
+                    approveBtn.classList.toggle('cursor-not-allowed', kept.length === 0);
+                    approveBtn.innerHTML = kept.length === toggles.length
+                        ? `<i class="fas fa-check mr-1"></i>${escapeHtml(baseLabel)}`
+                        : (kept.length > 0
+                            ? `<i class="fas fa-check mr-1"></i>Approve (${kept.length}/${toggles.length})`
+                            : `<i class="fas fa-ban mr-1"></i>None Selected`);
+                }
+            });
+        });
     }
 }
 
@@ -2642,45 +3562,146 @@ function getPeriodStart(date, periodType) {
 }
 
 export function renderReports(requestsToRender) {
-    const now = new Date();
-    const periods = [
-        { label: 'This Week', start: getPeriodStart(now, 'week') },
-        { label: 'This Month', start: getPeriodStart(now, 'month') },
-        { label: 'This Year', start: getPeriodStart(now, 'year') },
-    ];
+    const kpiContainer = document.getElementById('report-kpis');
     const reportSummaryDiv = document.getElementById('report-summary');
+    const deptContainer = document.getElementById('report-dept-breakdown');
+    const vendorContainer = document.getElementById('report-vendor-breakdown');
     const detailedReportTableDiv = document.getElementById('detailed-report-table');
     const reportsEmptyState = document.getElementById('reports-empty');
     if (!reportSummaryDiv || !detailedReportTableDiv || !reportsEmptyState) return;
 
-    let summaryHtml = `<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 mb-6">
-        <thead class="bg-gray-50 dark:bg-gray-800"><tr>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Period</th>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Total Requests</th>
-            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Approved / Fulfilled</th>
-            <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Committed Spend</th>
-        </tr></thead><tbody>`;
-    periods.forEach(period => {
-        const inPeriod = requestsToRender.filter(r => (r.createdAt?.toDate ? r.createdAt.toDate().getTime() : 0) >= period.start);
-        const committed = inPeriod.filter(r => COMMITTED_STATUSES.includes(r.status));
-        const totalSpend = committed.reduce((acc, r) => acc + Number(r.totalCost || 0), 0);
-        summaryHtml += `<tr><td class="px-6 py-4">${period.label}</td><td class="px-6 py-4">${inPeriod.length}</td><td class="px-6 py-4">${committed.length}</td><td class="px-6 py-4 text-right font-semibold">${money(totalSpend)}</td></tr>`;
-    });
-    summaryHtml += '</tbody></table>';
-    reportSummaryDiv.innerHTML = summaryHtml;
+    const list = Array.isArray(requestsToRender) ? requestsToRender : [];
+    const analytics = computeReportAnalytics(list);
 
-    let detailedHtml = `<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+    if (kpiContainer) {
+        const varPositive = analytics.varianceAmount > 0.01;
+        const varNegative = analytics.varianceAmount < -0.01;
+        const varColor = varPositive ? 'text-rose-600 dark:text-rose-400' : varNegative ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-700 dark:text-gray-200';
+        const varPrefix = analytics.varianceAmount > 0 ? '+' : '';
+        kpiContainer.innerHTML = `
+            <div class="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40">
+                <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Filtered Requests</p>
+                <p class="text-2xl font-bold text-hotel-primary dark:text-hotel-accent mt-1">${analytics.totalCount}</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">${analytics.purchaseCount} POs &bull; ${analytics.storeCount} Store &bull; ${analytics.totalItemLines} line items</p>
+            </div>
+            <div class="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40">
+                <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Committed Spend</p>
+                <p class="text-2xl font-bold text-gray-900 dark:text-gray-100 mt-1">${money(analytics.totalCommittedSpend)}</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">PO: ${money(analytics.poCommittedSpend)} &bull; Store: ${money(analytics.storeCommittedSpend)}</p>
+            </div>
+            <div class="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40">
+                <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">PO Variance vs Estimate</p>
+                <p class="text-2xl font-bold ${varColor} mt-1">${varPrefix}${money(analytics.varianceAmount)}</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">${varPrefix}${analytics.variancePct}% vs Est ${money(analytics.poEstimatedOnCommitted)}</p>
+            </div>
+            <div class="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40">
+                <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Fulfillment &amp; Vendors</p>
+                <p class="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">${analytics.completionRatePct}%</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">${analytics.completedCount} completed &bull; ${analytics.vendors.length} vendors${analytics.shortageCount ? ` &bull; ${analytics.shortageCount} shortage` : ''}</p>
+            </div>
+        `;
+    }
+
+    reportSummaryDiv.innerHTML = analytics.periods.length === 0
+        ? '<p class="text-xs text-gray-500 py-2">No period activity for active filters.</p>'
+        : `<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 mb-2 text-xs sm:text-sm">
+            <thead class="bg-gray-50 dark:bg-gray-800"><tr>
+                <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Period</th>
+                <th class="px-4 py-2.5 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Requests</th>
+                <th class="px-4 py-2.5 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">PO / Store</th>
+                <th class="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Estimated (PO)</th>
+                <th class="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Committed PO</th>
+                <th class="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Store Issues</th>
+                <th class="px-4 py-2.5 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider dark:text-gray-400">Variance</th>
+            </tr></thead>
+            <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+                ${analytics.periods.map(p => {
+                    const pVarCls = p.variance > 0.01 ? 'text-rose-600 dark:text-rose-400' : p.variance < -0.01 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500';
+                    const pVarPrefix = p.variance > 0 ? '+' : '';
+                    return `<tr>
+                        <td class="px-4 py-2.5 font-semibold text-gray-900 dark:text-gray-100">${escapeHtml(p.label)}</td>
+                        <td class="px-4 py-2.5 text-center">${p.count} <span class="text-[11px] text-gray-400">(${p.completedCount} done)</span></td>
+                        <td class="px-4 py-2.5 text-center">${p.poCount} / ${p.storeCount}</td>
+                        <td class="px-4 py-2.5 text-right text-gray-600 dark:text-gray-300">${money(p.estimated)}</td>
+                        <td class="px-4 py-2.5 text-right font-semibold">${money(p.poCommitted)}</td>
+                        <td class="px-4 py-2.5 text-right text-gray-600 dark:text-gray-300">${money(p.storeCommitted)}</td>
+                        <td class="px-4 py-2.5 text-right font-semibold ${pVarCls}">${pVarPrefix}${money(p.variance)}</td>
+                    </tr>`;
+                }).join('')}
+            </tbody>
+            <tfoot class="bg-gray-100 dark:bg-gray-700 font-bold text-gray-900 dark:text-gray-100"><tr>
+                <td class="px-4 py-2.5">Total (${analytics.periods.length} ${analytics.periods.length === 1 ? 'period' : 'periods'})</td>
+                <td class="px-4 py-2.5 text-center">${analytics.totalCount} (${analytics.completedCount} done)</td>
+                <td class="px-4 py-2.5 text-center">${analytics.purchaseCount} / ${analytics.storeCount}</td>
+                <td class="px-4 py-2.5 text-right">${money(analytics.poEstimatedOnCommitted)}</td>
+                <td class="px-4 py-2.5 text-right">${money(analytics.poCommittedSpend)}</td>
+                <td class="px-4 py-2.5 text-right">${money(analytics.storeCommittedSpend)}</td>
+                <td class="px-4 py-2.5 text-right">${analytics.varianceAmount > 0 ? '+' : ''}${money(analytics.varianceAmount)}</td>
+            </tr></tfoot>
+        </table>`;
+
+    if (deptContainer) {
+        deptContainer.innerHTML = analytics.departments.length === 0
+            ? '<p class="text-xs text-gray-500">No department data for active filters.</p>'
+            : `<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                <thead class="bg-white/80 dark:bg-gray-800"><tr>
+                    <th class="px-3 py-2 text-left font-semibold text-gray-500 uppercase">Department</th>
+                    <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">Reqs</th>
+                    <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">PO Spend</th>
+                    <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Store</th>
+                    <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Total</th>
+                    <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Share</th>
+                </tr></thead>
+                <tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">
+                    ${analytics.departments.map(d => `<tr>
+                        <td class="px-3 py-2 font-semibold text-gray-800 dark:text-gray-100">${escapeHtml(d.department)}</td>
+                        <td class="px-3 py-2 text-center">${d.count}</td>
+                        <td class="px-3 py-2 text-right">${money(d.poSpend)}</td>
+                        <td class="px-3 py-2 text-right">${money(d.storeSpend)}</td>
+                        <td class="px-3 py-2 text-right font-semibold text-hotel-primary dark:text-hotel-accent">${money(d.committedTotal)}</td>
+                        <td class="px-3 py-2 text-right text-gray-500">${d.sharePct}%</td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>`;
+    }
+
+    if (vendorContainer) {
+        vendorContainer.innerHTML = analytics.vendors.length === 0
+            ? '<p class="text-xs text-gray-500">No committed vendor spend for active filters.</p>'
+            : `<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                <thead class="bg-white/80 dark:bg-gray-800"><tr>
+                    <th class="px-3 py-2 text-left font-semibold text-gray-500 uppercase">Vendor / Supplier</th>
+                    <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">POs</th>
+                    <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">Lines</th>
+                    <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Committed</th>
+                    <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Share</th>
+                </tr></thead>
+                <tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">
+                    ${analytics.vendors.map(v => `<tr>
+                        <td class="px-3 py-2 font-semibold text-gray-800 dark:text-gray-100">${escapeHtml(v.vendor)}</td>
+                        <td class="px-3 py-2 text-center">${v.poCount}</td>
+                        <td class="px-3 py-2 text-center">${v.itemCount}</td>
+                        <td class="px-3 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">${money(v.committedSpend)}</td>
+                        <td class="px-3 py-2 text-right text-gray-500">${v.sharePct}%</td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>`;
+    }
+
+    let detailedHtml = `<table class="min-w-[880px] w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs sm:text-sm">
         <thead class="bg-gray-50 dark:bg-gray-800"><tr>
-            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Date</th>
-            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Department</th>
-            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Total Cost</th>
-            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Requested By</th>
-            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Status</th>
-        </tr></thead><tbody>`;
-    const sorted = [...requestsToRender].sort((a, b) => (b.createdAt?.toDate ? b.createdAt.toDate().getTime() : 0) - (a.createdAt?.toDate ? a.createdAt.toDate().getTime() : 0));
+            <th class="px-3 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Date &amp; Ref #</th>
+            <th class="px-3 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Flow &amp; Dept</th>
+            <th class="px-3 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Vendor(s)</th>
+            <th class="px-3 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Line Items &amp; Qty</th>
+            <th class="px-3 py-2.5 text-right text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Financials</th>
+            <th class="px-3 py-2.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Status &amp; Audit</th>
+            <th class="px-3 py-2.5 text-right text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">Actions</th>
+        </tr></thead><tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">`;
+    const sorted = [...list].sort((a, b) => (b.createdAt?.toDate ? b.createdAt.toDate().getTime() : 0) - (a.createdAt?.toDate ? a.createdAt.toDate().getTime() : 0));
 
     if (sorted.length === 0) {
-        detailedHtml += `<tr><td colspan="5" class="text-center p-4 text-gray-500">No requests found with current filters.</td></tr>`;
+        detailedHtml += `<tr><td colspan="7" class="text-center p-4 text-gray-500">No requests found with current filters.</td></tr>`;
         reportsEmptyState.classList.remove('hidden');
         detailedHtml += '</tbody></table>';
         detailedReportTableDiv.innerHTML = detailedHtml;
@@ -2702,15 +3723,75 @@ export function renderReports(requestsToRender) {
         const pageRows = sorted.slice(startIdx, startIdx + pageSize);
 
         pageRows.forEach(req => {
+            const isPO = isPurchaseRequest(req);
             const date = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleDateString() : 'N/A';
+            const refId = (req.id || '').slice(0, 8);
             const requestedByEmail = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
+            const flowBadge = isPO
+                ? '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200">PO</span>'
+                : '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200">Store</span>';
+            const vendorsList = isPO ? extractRequestVendors(req) : ['Central Store'];
+            const vendorHtml = vendorsList.length > 0
+                ? vendorsList.map(v => `<span class="inline-block px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-[11px] font-medium mr-1 mb-0.5">${escapeHtml(v)}</span>`).join('')
+                : '<span class="text-gray-400 text-xs">Unassigned</span>';
+            const items = Array.isArray(req.items) ? req.items : [];
+            const itemsHtml = items.slice(0, 3).map(it => {
+                const origQ = Number(it.originalRequestedQuantity || 0);
+                const qtyStr = origQ > 0 && origQ !== Number(it.quantity)
+                    ? `${it.quantity}/${origQ}`
+                    : `${it.quantity ?? 0}`;
+                const unitStr = formatUnitLabel(it.unit || 'Each');
+                const rejTag = it.rejectedByApprover ? ' <span class="text-rose-500 font-semibold">[Rej]</span>' : '';
+                return `<div class="truncate max-w-[230px] text-xs">${escapeHtml(it.name || 'Item')} &times; ${qtyStr} ${escapeHtml(unitStr)}${rejTag}</div>`;
+            }).join('');
+            const moreItemsHtml = items.length > 3 ? `<div class="text-[11px] text-gray-400">+${items.length - 3} more item(s)</div>` : '';
+            const effectiveCost = getEffectiveRequestCost(req);
+            const estCost = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null ? Number(req.estimatedTotalCost) : null;
+            const varDelta = estCost !== null ? roundQty(effectiveCost - estCost, 2) : 0;
+            const varHtml = estCost !== null && Math.abs(varDelta) >= 0.01
+                ? `<div class="text-[11px] ${varDelta > 0 ? 'text-rose-600' : 'text-emerald-600'}">Est ${money(estCost)} (${varDelta > 0 ? '+' : ''}${money(varDelta)})</div>`
+                : (req.hasUnknownPrices ? '<div class="text-[11px] text-amber-600">Unquoted Estimate</div>' : '');
+            const taxHtml = (Number(req.taxAmount || 0) > 0 || Number(req.discountAmount || 0) > 0)
+                ? `<div class="text-[10px] text-gray-400">${Number(req.taxAmount || 0) > 0 ? `Tax +${money(req.taxAmount)}` : ''}${Number(req.discountAmount || 0) > 0 ? ` Disc -${money(req.discountAmount)}` : ''}</div>`
+                : '';
+            const auditTrailParts = [];
+            if (req.processedByEmail) auditTrailParts.push(`Apr: ${req.processedByEmail}`);
+            if (req.orderedByEmail) auditTrailParts.push(`Ord: ${req.orderedByEmail}`);
+            if (req.shortagePending) auditTrailParts.push('Shortage: Awaiting Dept Consent');
+            else if (req.shortageConsentDecision) auditTrailParts.push(`Shortage: ${req.shortageConsentDecision}`);
+            const showVoucher = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status);
+            const showGrn = isPO && ((Array.isArray(req.grnHistory) && req.grnHistory.length > 0) || ['Partially Received', 'Received', 'Issued'].includes(req.status));
+            const safeId = escapeHtml(req.id || '');
+
             detailedHtml += `
-                <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
-                    <td class="px-4 py-2">${escapeHtml(date)}</td>
-                    <td class="px-4 py-2">${escapeHtml(req.department)}</td>
-                    <td class="px-4 py-2">${money(req.totalCost || 0)}</td>
-                    <td class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300">${escapeHtml(requestedByEmail)}</td>
-                    <td class="px-4 py-2">${getStatusBadge(req.status)}</td>
+                <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/60 transition-colors">
+                    <td class="px-3 py-2.5 align-top whitespace-nowrap">
+                        <div class="font-medium">${escapeHtml(date)}</div>
+                        <div class="font-mono text-[11px] text-gray-500">#${escapeHtml(refId)}</div>
+                        ${req.invoiceNumber || req.deliveryNote ? `<div class="text-[10px] text-indigo-600 dark:text-indigo-400">Inv: ${escapeHtml(req.invoiceNumber || req.deliveryNote)}</div>` : ''}
+                    </td>
+                    <td class="px-3 py-2.5 align-top">
+                        <div class="flex items-center gap-1.5 mb-0.5">${flowBadge} <span class="font-semibold">${escapeHtml(req.department || 'N/A')}</span></div>
+                        <div class="text-[11px] text-gray-500 dark:text-gray-300 truncate max-w-[165px]">${escapeHtml(requestedByEmail)}</div>
+                    </td>
+                    <td class="px-3 py-2.5 align-top max-w-[165px]">${vendorHtml}</td>
+                    <td class="px-3 py-2.5 align-top">${itemsHtml || '<span class="text-xs text-gray-400">—</span>'}${moreItemsHtml}</td>
+                    <td class="px-3 py-2.5 align-top text-right whitespace-nowrap">
+                        <div class="font-bold">${money(effectiveCost)}</div>
+                        ${varHtml}
+                        ${taxHtml}
+                    </td>
+                    <td class="px-3 py-2.5 align-top">
+                        ${getStatusBadge(req.status)}
+                        ${auditTrailParts.length ? `<div class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 max-w-[180px] truncate" title="${escapeHtml(auditTrailParts.join(' | '))}">${escapeHtml(auditTrailParts.join(' | '))}</div>` : ''}
+                    </td>
+                    <td class="px-3 py-2.5 align-top text-right whitespace-nowrap">
+                        <div class="inline-flex flex-wrap justify-end gap-1">
+                            <button type="button" class="view-request-btn px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium text-gray-700 dark:text-gray-200" data-id="${safeId}" title="View full request & audit trail"><i class="fas fa-eye"></i></button>
+                            ${showVoucher ? `<button type="button" class="download-voucher-pdf-btn px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/40 text-xs font-medium text-blue-700 dark:text-blue-200" data-id="${safeId}" title="Download PO / Slip PDF"><i class="fas fa-file-pdf"></i></button>` : ''}
+                            ${showGrn ? `<button type="button" class="download-grn-pdf-btn px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/40 text-xs font-medium text-emerald-700 dark:text-emerald-200" data-id="${safeId}" title="Download GRN PDF"><i class="fas fa-clipboard-check"></i></button>` : ''}
+                        </div>
+                    </td>
                 </tr>
             `;
         });
@@ -2728,21 +3809,25 @@ export function renderReports(requestsToRender) {
     }
 }
 
-export function applyReportFilters() {
-    const fromDate = document.getElementById('from-date-filter').value;
-    const toDate = document.getElementById('to-date-filter').value;
-    const status = document.getElementById('status-filter').value;
-    const userIdFilter = document.getElementById('user-filter').value;
+export function getFilteredReportRequests() {
+    const fromDate = document.getElementById('from-date-filter')?.value || '';
+    const toDate = document.getElementById('to-date-filter')?.value || '';
+    const status = document.getElementById('status-filter')?.value || '';
+    const userIdFilter = document.getElementById('user-filter')?.value || '';
+    const flowFilter = document.getElementById('report-flow-filter')?.value || '';
+    const deptFilter = document.getElementById('report-department-filter')?.value || '';
+    const vendorFilter = document.getElementById('report-vendor-filter')?.value || '';
+    const searchQuery = (document.getElementById('report-search-filter')?.value || '').trim().toLowerCase();
 
-    let filtered = [...state.allRequestsCache];
+    let filtered = [...(state.allRequestsCache || [])];
     if (fromDate) {
         const startTimestamp = new Date(fromDate).getTime();
-        filtered = filtered.filter(req => req.createdAt?.toDate().getTime() >= startTimestamp);
+        filtered = filtered.filter(req => (req.createdAt?.toDate ? req.createdAt.toDate().getTime() : 0) >= startTimestamp);
     }
     if (toDate) {
         const endTimestamp = new Date(toDate);
         endTimestamp.setHours(23, 59, 59, 999);
-        filtered = filtered.filter(req => req.createdAt?.toDate().getTime() <= endTimestamp.getTime());
+        filtered = filtered.filter(req => (req.createdAt?.toDate ? req.createdAt.toDate().getTime() : 0) <= endTimestamp.getTime());
     }
     if (status) {
         filtered = filtered.filter(req => req.status === status);
@@ -2750,22 +3835,111 @@ export function applyReportFilters() {
     if (userIdFilter) {
         filtered = filtered.filter(req => req.createdBy === userIdFilter);
     }
-    state.currentFilteredRequests = filtered;
+    if (flowFilter === 'purchase') {
+        filtered = filtered.filter(req => isPurchaseRequest(req));
+    } else if (flowFilter === 'store') {
+        filtered = filtered.filter(req => !isPurchaseRequest(req));
+    }
+    if (deptFilter) {
+        filtered = filtered.filter(req => (req.department || '').trim() === deptFilter);
+    }
+    if (vendorFilter) {
+        filtered = filtered.filter(req => {
+            if (!isPurchaseRequest(req)) return false;
+            const vendors = extractRequestVendors(req);
+            return vendors.includes(vendorFilter);
+        });
+    }
+    if (searchQuery) {
+        filtered = filtered.filter(req => {
+            const itemsText = Array.isArray(req.items)
+                ? req.items.map(it => `${it.name || ''} ${it.vendor || ''}`).join(' ')
+                : '';
+            const vendorsText = extractRequestVendors(req).join(' ');
+            const haystack = [
+                req.id,
+                req.id?.slice(0, 8),
+                req.department,
+                req.createdByEmail,
+                req.orderedByEmail,
+                req.approvedByEmail,
+                req.invoiceNumber,
+                req.deliveryNote,
+                req.supplier,
+                req.justification,
+                req.shortageReason,
+                vendorsText,
+                itemsText
+            ].filter(Boolean).join(' ').toLowerCase();
+            return haystack.includes(searchQuery);
+        });
+    }
+    return filtered;
+}
+
+export function applyReportFilters() {
+    state.currentFilteredRequests = getFilteredReportRequests();
     renderReports(state.currentFilteredRequests);
 }
 
-export function populateReportFilters(users) {
+export function populateReportFilters(users = []) {
     const userFilter = document.getElementById('user-filter');
-    if (!userFilter) return;
-    const currentVal = userFilter.value;
-    userFilter.innerHTML = '<option value="">All Users</option>';
-    users.forEach(user => {
-        const option = document.createElement('option');
-        option.value = user.id;
-        option.textContent = user.email;
-        userFilter.appendChild(option);
-    });
-    userFilter.value = currentVal;
+    if (userFilter) {
+        const currentVal = userFilter.value;
+        const userMap = new Map();
+        (users || []).forEach(u => {
+            if (u?.id) userMap.set(u.id, u.displayName ? `${u.displayName} (${u.email || u.id})` : (u.email || u.id));
+        });
+        (state.allRequestsCache || []).forEach(req => {
+            if (req?.createdBy && !userMap.has(req.createdBy)) {
+                userMap.set(req.createdBy, req.createdByEmail || req.createdBy);
+            }
+        });
+        userFilter.innerHTML = '<option value="">All Users</option>';
+        Array.from(userMap.entries())
+            .sort((a, b) => a[1].localeCompare(b[1]))
+            .forEach(([uid, label]) => {
+                const option = document.createElement('option');
+                option.value = uid;
+                option.textContent = label;
+                userFilter.appendChild(option);
+            });
+        userFilter.value = currentVal;
+    }
+
+    const deptFilter = document.getElementById('report-department-filter');
+    if (deptFilter) {
+        const currentDept = deptFilter.value;
+        const deptSet = new Set(getActiveDepartments());
+        (state.allRequestsCache || []).forEach(req => {
+            if (req?.department) deptSet.add(req.department.trim());
+        });
+        deptFilter.innerHTML = '<option value="">All Departments</option>';
+        Array.from(deptSet).filter(Boolean).sort().forEach(dept => {
+            const opt = document.createElement('option');
+            opt.value = dept;
+            opt.textContent = dept;
+            deptFilter.appendChild(opt);
+        });
+        deptFilter.value = currentDept;
+    }
+
+    const vendorFilter = document.getElementById('report-vendor-filter');
+    if (vendorFilter) {
+        const currentVendor = vendorFilter.value;
+        const vendorSet = new Set((state.vendorsCache || []).map(v => (v?.name || '').trim()).filter(Boolean));
+        (state.allRequestsCache || []).forEach(req => {
+            extractRequestVendors(req).forEach(v => vendorSet.add(v));
+        });
+        vendorFilter.innerHTML = '<option value="">All Vendors</option>';
+        Array.from(vendorSet).filter(Boolean).sort().forEach(vendor => {
+            const opt = document.createElement('option');
+            opt.value = vendor;
+            opt.textContent = vendor;
+            vendorFilter.appendChild(opt);
+        });
+        vendorFilter.value = currentVendor;
+    }
 }
 
 // ============================================================================
@@ -2790,17 +3964,18 @@ export function renderBudgets(budgets, requests) {
 
     emptyState.classList.add('hidden');
 
+    const hotelCfg = getHotelSettings();
     const budgetData = currentYearBudgets.map(budget => {
         const [year, month] = budget.month.split('-');
         const spent = (requests || [])
             .filter(req =>
-                COMMITTED_STATUSES.includes(req.status) &&
+                isBudgetCountableRequest(req, hotelCfg) &&
                 req.department === budget.department &&
                 req.createdAt?.toDate &&
                 req.createdAt.toDate().getFullYear().toString() === year &&
                 (req.createdAt.toDate().getMonth() + 1).toString().padStart(2, '0') === month
             )
-            .reduce((acc, req) => acc + Number(req.totalCost || 0), 0);
+            .reduce((acc, req) => acc + getEffectiveRequestCost(req), 0);
         const amount = Number(budget.amount || 0);
         const remaining = amount - spent;
         const percentage = amount > 0 ? (spent / amount) * 100 : 0;
@@ -2908,6 +4083,8 @@ function getRoleBadge(role) {
             return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900/60 dark:text-purple-200 inline-flex items-center"><i class="fas fa-shield-alt mr-1"></i>Admin</span>';
         case 'General Manager':
             return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 inline-flex items-center"><i class="fas fa-user-tie mr-1"></i>GM</span>';
+        case 'Finance Manager':
+            return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200 inline-flex items-center"><i class="fas fa-coins mr-1"></i>Finance Mgr</span>';
         case 'Storekeeper':
             return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 inline-flex items-center"><i class="fas fa-warehouse mr-1"></i>Storekeeper</span>';
         case 'Purchasing':
@@ -3522,10 +4699,12 @@ export function renderNotificationBell() {
 
     const myNotifications = (state.notificationsCache || []).filter(n => {
         if (!state.userId) return false;
+        const normRole = normalizeRole(state.userRole);
         if (n.recipientUserId && n.recipientUserId === state.userId) return true;
         if (n.recipientRole === 'All') return true;
-        if (n.recipientRole && normalizeRole(n.recipientRole) === normalizeRole(state.userRole)) return true;
-        if (state.userRole === 'System Administrator') return true;
+        if (n.recipientRole && normalizeRole(n.recipientRole) === normRole) return true;
+        if (Array.isArray(n.recipientRoles) && n.recipientRoles.some(r => normalizeRole(r) === normRole)) return true;
+        if (normRole === 'System Administrator') return true;
         return false;
     });
 
@@ -3549,6 +4728,7 @@ export function renderNotificationBell() {
         const isRead = Array.isArray(n.readBy) && n.readBy.includes(state.userId);
         let iconHtml = '<i class="fas fa-bell text-amber-500"></i>';
         if (n.type === 'new_request') iconHtml = '<i class="fas fa-file-invoice text-blue-500"></i>';
+        else if (n.type === 'amendment') iconHtml = '<i class="fas fa-file-invoice-dollar text-amber-600"></i>';
         else if (n.type === 'approved') iconHtml = '<i class="fas fa-check-circle text-emerald-500"></i>';
         else if (n.type === 'rejected') iconHtml = '<i class="fas fa-times-circle text-rose-500"></i>';
         else if (n.type === 'ordered') iconHtml = '<i class="fas fa-truck text-indigo-500"></i>';
@@ -3574,51 +4754,61 @@ export function renderNotificationBell() {
 }
 
 export function updateSidebarBadges() {
+    syncSidebarGroupHeadings();
     const approvalsBadge = document.getElementById('sidebar-approvals-badge');
     const storeBadge = document.getElementById('sidebar-store-badge');
+    const mobileApprovalsBadge = document.getElementById('mobile-approvals-badge');
+    const mobileStoreBadge = document.getElementById('mobile-store-badge');
     const requests = state.allRequestsCache || [];
 
-    if (approvalsBadge) {
-        if (state.userRole === 'General Manager' || state.userRole === 'System Administrator') {
-            const pendingApprovals = requests.filter(r => r.status === 'Pending').length;
+    if (approvalsBadge || mobileApprovalsBadge) {
+        const pendingApprovals = hasAnyApprovalPermission(state.userRole)
+            ? requests.filter(r =>
+                (r.status === 'Pending' || r.status === 'Amendment Pending') &&
+                canApproveRequest(state.userRole, r)
+            ).length
+            : 0;
+        [approvalsBadge, mobileApprovalsBadge].forEach(badge => {
+            if (!badge) return;
             if (pendingApprovals > 0) {
-                approvalsBadge.textContent = pendingApprovals;
-                approvalsBadge.classList.remove('hidden');
+                badge.textContent = pendingApprovals;
+                badge.classList.remove('hidden');
             } else {
-                approvalsBadge.classList.add('hidden');
+                badge.classList.add('hidden');
             }
-        } else {
-            approvalsBadge.classList.add('hidden');
-        }
+        });
     }
 
-    if (storeBadge) {
-        if (state.userRole === 'Storekeeper' || state.userRole === 'Store Keeper' || state.userRole === 'System Administrator') {
-            const pendingStore = requests.filter(r =>
-                (r.status === 'Approved' && (r.requestType === 'Requisition' || r.requestType === 'requisition')) ||
-                (r.status === 'Ordered')
-            ).length;
+    if (storeBadge || mobileStoreBadge) {
+        const canSeeStore = hasPermission(state.userRole, 'manage_inventory');
+        const pendingStore = canSeeStore
+            ? requests.filter(r =>
+                ((r.status === 'Approved' || r.status === 'Partially Issued') && !isPurchaseRequest(r)) ||
+                (r.status === 'Ordered' || r.status === 'Partially Received') ||
+                isPendingDepartmentHandoverPO(r)
+            ).length
+            : 0;
+        [storeBadge, mobileStoreBadge].forEach(badge => {
+            if (!badge) return;
             if (pendingStore > 0) {
-                storeBadge.textContent = pendingStore;
-                storeBadge.classList.remove('hidden');
+                badge.textContent = pendingStore;
+                badge.classList.remove('hidden');
             } else {
-                storeBadge.classList.add('hidden');
+                badge.classList.add('hidden');
             }
-        } else {
-            storeBadge.classList.add('hidden');
-        }
+        });
     }
 }
 
 /**
  * Renders the Storekeeper Action Center directly above the inventory table.
- * Shows pending requisitions to issue and POs to receive, matching the sidebar badge.
+ * Shows pending requisitions/delivered dept POs to issue and POs to receive, matching the sidebar badge.
  */
 export function renderStoreOperations() {
     const container = document.getElementById('store-operations-action-center');
     if (!container) return;
 
-    const isStoreStaff = state.userRole === 'Storekeeper' || state.userRole === 'Store Keeper' || state.userRole === 'System Administrator';
+    const isStoreStaff = hasPermission(state.userRole, 'manage_inventory');
     if (!isStoreStaff) {
         container.classList.add('hidden');
         container.innerHTML = '';
@@ -3627,8 +4817,9 @@ export function renderStoreOperations() {
 
     const requests = state.allRequestsCache || [];
     const requisitionsToIssue = requests.filter(r =>
-        (r.status === 'Approved' || r.status === 'Partially Issued') &&
-        (r.requestType === 'requisition' || r.requestType === 'Requisition' || !isPurchaseRequest(r))
+        ((r.status === 'Approved' || r.status === 'Partially Issued') &&
+        (r.requestType === 'requisition' || r.requestType === 'Requisition' || !isPurchaseRequest(r))) ||
+        isPendingDepartmentHandoverPO(r)
     );
     const posToReceive = requests.filter(r =>
         (r.status === 'Ordered' || r.status === 'Partially Received')
@@ -4061,11 +5252,13 @@ export function renderVendorsTable(vendors, searchTerm = '') {
         const isActive = (v.status || 'Active') !== 'Inactive';
         const poCount = poCountsByVendor.get(v.id) ?? poCountsByVendor.get(`name:${(v.name || '').trim().toLowerCase()}`) ?? Number(v.orderCount || 0);
         const safeId = escapeHtml(v.id);
+        const normRole = normalizeRole(state.userRole);
+        const canDeleteVendor = normRole === 'System Administrator' || normRole === 'General Manager';
         const actionsCell = canManage ? `
             <td class="px-4 py-3 whitespace-nowrap text-right text-xs">
                 <div class="inline-flex items-center space-x-1">
                     <button type="button" data-id="${safeId}" class="edit-vendor-btn p-1.5 text-hotel-accent hover:text-hotel-secondary hover:bg-blue-50 dark:hover:bg-gray-700 rounded transition-colors" title="Edit Vendor"><i class="fas fa-edit"></i></button>
-                    <button type="button" data-id="${safeId}" class="delete-vendor-btn p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded transition-colors" title="Delete Vendor"><i class="fas fa-trash"></i></button>
+                    ${canDeleteVendor ? `<button type="button" data-id="${safeId}" class="delete-vendor-btn p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded transition-colors" title="Delete Vendor"><i class="fas fa-trash"></i></button>` : ''}
                 </div>
             </td>` : '';
 
@@ -4225,7 +5418,7 @@ export function showStocktakeModal() {
                             <option value="">All Categories</option>
                             ${cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
                         </select>
-                        <input type="text" id="stocktake-search-input" placeholder="Search item..." class="p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 w-48">
+                        <input type="text" id="stocktake-search-input" placeholder="Search item..." class="p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 w-full sm:w-48">
                         <label class="inline-flex items-center text-xs text-gray-700 dark:text-gray-300 cursor-pointer ml-1" title="Hide System Stock quantities when printing PDF so counters verify blindly">
                             <input type="checkbox" id="stocktake-blind-pdf" class="mr-1.5 rounded text-violet-600">
                             Blind Count Sheet PDF

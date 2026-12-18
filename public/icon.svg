@@ -1,4 +1,48 @@
-<svg width="512" height="512" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect width="32" height="32" rx="6" fill="#1a365d"/>
-  <path fill="#90cdf4" fill-rule="evenodd" clip-rule="evenodd" d="M16 5L25 10V24H7V10L16 5ZM18 12H14V16H18V12ZM14 18H18V22H14V18Z"/>
+<svg width="512" height="512" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1a365d"/>
+      <stop offset="100%" stop-color="#0f2342"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="54" cy="24" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4299e1" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#1a365d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sealGrad" x1="62" y1="61" x2="82" y2="81" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4299e1"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="104" height="104" rx="23" fill="url(#bgGrad)"/>
+  <rect x="2" y="2" width="104" height="104" rx="23" fill="url(#topGlow)"/>
+  <rect x="2.75" y="2.75" width="102.5" height="102.5" rx="22.25" stroke="#bfa76f" stroke-opacity="0.28" stroke-width="1.5"/>
+
+  <g transform="translate(54 54) scale(1.16) translate(-54 -54)">
+    <!-- Hospitality Gold Crest Star -->
+    <path d="M54 21.5L56.4 26.2L61 28L56.4 29.8L54 34.5L51.6 29.8L47 28L51.6 26.2Z" fill="#d4af37"/>
+    <!-- Left & Right Wings -->
+    <rect x="27" y="48" width="13" height="27" rx="2" fill="#e2f0ff" fill-opacity="0.92"/>
+    <rect x="68" y="48" width="13" height="27" rx="2" fill="#e2f0ff" fill-opacity="0.92"/>
+    <rect x="30.5" y="53" width="6" height="4.5" rx="1" fill="#90cdf4"/>
+    <rect x="30.5" y="61" width="6" height="4.5" rx="1" fill="#90cdf4"/>
+    <rect x="71.5" y="53" width="6" height="4.5" rx="1" fill="#90cdf4"/>
+    <rect x="71.5" y="61" width="6" height="4.5" rx="1" fill="#90cdf4"/>
+    <!-- Center Hotel Tower -->
+    <rect x="43" y="37.5" width="22" height="4.5" rx="1.8" fill="#ffffff"/>
+    <rect x="38" y="41.5" width="32" height="33.5" rx="2.5" fill="#ffffff"/>
+    <!-- Tower Windows -->
+    <rect x="42.5" y="46.5" width="5.5" height="4.8" rx="1" fill="#1a365d"/>
+    <rect x="51" y="46.5" width="5.5" height="4.8" rx="1" fill="#1a365d"/>
+    <rect x="59.5" y="46.5" width="5.5" height="4.8" rx="1" fill="#1a365d"/>
+    <rect x="42.5" y="54" width="5.5" height="4.8" rx="1" fill="#1a365d"/>
+    <rect x="51" y="54" width="5.5" height="4.8" rx="1" fill="#1a365d"/>
+    <rect x="59.5" y="54" width="5.5" height="4.8" rx="1" fill="#1a365d"/>
+    <!-- Grand Entrance Arch & Gold Base -->
+    <rect x="49" y="63" width="10" height="12" rx="3" fill="#1a365d"/>
+    <rect x="24.5" y="74" width="59" height="4.2" rx="2.1" fill="#d4af37"/>
+    <!-- PO Approved Checkmark Seal -->
+    <circle cx="72" cy="71" r="12" fill="#1a365d"/>
+    <circle cx="72" cy="71" r="10" fill="url(#sealGrad)"/>
+    <path d="M67.2 71.2L70.5 74.6L77.2 67.4" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>
