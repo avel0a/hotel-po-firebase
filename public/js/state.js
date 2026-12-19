@@ -79,6 +79,7 @@ const state = {
 
     // Request filter state
     requestFlowFilter: 'all', // 'all', 'requisition', 'purchase'
+    dashboardPeriod: 'month', // 'month' (resets 1st of month) or 'all' (managers only)
 
     // UI state
     confirmCallback: null,

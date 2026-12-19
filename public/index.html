@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.9.1">
+    <link rel="stylesheet" href="/css/styles.css?v=3.10.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -296,6 +296,18 @@
                 <!-- ====== Dashboard Section ====== -->
                 <section id="dashboard" class="section-content">
                     <div id="admin-backup-reminder" class="hidden mb-6"></div>
+                    <div id="dashboard-period-bar" class="mb-4 flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+                            <span id="dashboard-period-badge" class="inline-flex items-center px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 font-semibold">
+                                <i class="fas fa-calendar-alt mr-1.5"></i> This Month
+                            </span>
+                            <span id="dashboard-period-note" class="text-gray-500 dark:text-gray-400">Dashboard counts reset on the 1st of every month (full history in Orders)</span>
+                        </div>
+                        <div id="dashboard-period-toggle-wrap" class="hidden inline-flex rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-0.5 text-xs">
+                            <button type="button" id="dashboard-scope-month-btn" class="dashboard-scope-btn px-2.5 py-1 rounded-md font-semibold bg-hotel-primary text-white transition-colors" data-scope="month">This Month</button>
+                            <button type="button" id="dashboard-scope-all-btn" class="dashboard-scope-btn px-2.5 py-1 rounded-md font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors" data-scope="all">All Time</button>
+                        </div>
+                    </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
                         <div class="bg-white p-6 rounded-xl shadow-lg cursor-pointer hover:shadow-xl transform hover:-translate-y-1 transition-all duration-300 dashboard-stat-card" data-filter-status="Pending">
                             <div class="flex justify-between items-center">
@@ -315,9 +327,13 @@
                                 <div class="p-3 rounded-full bg-red-100 text-red-600 dark:bg-red-700 dark:text-red-200"><i class="fas fa-times text-xl"></i></div>
                             </div>
                         </div>
-                        <div class="bg-white p-6 rounded-xl shadow-lg">
+                        <div id="low-stock-stat-card" class="bg-white p-6 rounded-xl shadow-lg cursor-pointer hover:shadow-xl transform hover:-translate-y-1 transition-all duration-300" title="View low stock items">
                             <div class="flex justify-between items-center">
-                                <div><p class="text-gray-500 text-sm font-medium">Low Stock Items</p><h3 id="stats-low-stock" class="text-3xl font-bold text-hotel-primary mt-1">0</h3></div>
+                                <div>
+                                    <p class="text-gray-500 text-sm font-medium">Low Stock Items</p>
+                                    <h3 id="stats-low-stock" class="text-3xl font-bold text-hotel-primary mt-1">0</h3>
+                                    <p id="stats-low-stock-scope" class="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5"></p>
+                                </div>
                                 <div class="p-3 rounded-full bg-yellow-100 text-yellow-600 dark:bg-yellow-700 dark:text-yellow-200"><i class="fas fa-exclamation-triangle text-xl"></i></div>
                             </div>
                         </div>
@@ -485,15 +501,21 @@
                                                 <label for="req-discount" class="text-gray-600 dark:text-gray-300 whitespace-nowrap">Discount (<span class="req-currency-inline">Birr</span>):</label>
                                                 <input type="number" step="0.01" min="0" value="0" id="req-discount" class="w-28 p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
                                             </div>
-                                            <div class="flex justify-between items-center gap-2">
-                                                <div class="flex items-center gap-1.5">
-                                                    <label for="req-tax-rate" class="text-gray-600 dark:text-gray-300 whitespace-nowrap"><span id="req-tax-label-text">VAT</span> (%):</label>
-                                                    <button type="button" id="req-apply-15-vat-btn" class="px-1.5 py-0.5 text-[10px] rounded bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/50 text-blue-700 dark:text-blue-200 font-semibold" title="Set 15% VAT">15%</button>
+                                            <div class="space-y-1.5 pt-1 border-t border-gray-200 dark:border-gray-700">
+                                                <div class="flex justify-between items-center gap-2">
+                                                    <label for="req-add-vat-checkbox" class="inline-flex items-center gap-1.5 text-gray-700 dark:text-gray-200 font-semibold cursor-pointer select-none">
+                                                        <input type="checkbox" id="req-add-vat-checkbox" class="rounded text-hotel-accent focus:ring-hotel-accent">
+                                                        <span>Add +<span id="req-vat-pct-label">15</span>% <span id="req-tax-label-text">VAT</span></span>
+                                                    </label>
+                                                    <div class="flex items-center gap-1.5 justify-end">
+                                                        <div id="req-tax-rate-input-wrap" class="hidden items-center gap-1">
+                                                            <input type="number" step="0.1" min="0" max="100" value="15" id="req-tax-rate" class="w-16 p-1 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                                                            <span class="text-gray-500 dark:text-gray-400">%</span>
+                                                        </div>
+                                                        <span id="req-tax-display" class="text-right font-semibold text-gray-700 dark:text-gray-200">Incl. 15% VAT (Birr 0.00)</span>
+                                                    </div>
                                                 </div>
-                                                <div class="flex items-center gap-2 flex-wrap justify-end">
-                                                    <input type="number" step="0.1" min="0" max="100" value="0" id="req-tax-rate" class="w-16 sm:w-20 p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
-                                                    <span id="req-tax-display" class="min-w-[4.5rem] text-right font-semibold text-gray-700 dark:text-gray-200">Birr 0.00</span>
-                                                </div>
+                                                <p id="req-vat-status-note" class="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">Unmarked = Prices include 15% VAT (mark checkbox only if prices exclude VAT).</p>
                                             </div>
                                         </div>
                                         <div class="flex justify-between items-center pt-2 border-t border-gray-200 dark:border-gray-600">
@@ -1209,9 +1231,10 @@
     <div id="user-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="request-details-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
+    <div id="low-stock-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.9.1"></script>
+    <script type="module" src="/js/app.js?v=3.10.0"></script>
 </body>
 </html>

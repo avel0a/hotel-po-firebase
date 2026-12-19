@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.9.1';
-import { doc, getDoc } from './firebase.js?v=3.9.1';
+import state from './state.js?v=3.10.0';
+import { doc, getDoc } from './firebase.js?v=3.10.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -13,8 +13,10 @@ import {
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
     getEffectiveRequestCost, isBudgetCountableRequest, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
-    computeReportAnalytics, ALL_REQUEST_STATUSES
-} from './config.js?v=3.9.1';
+    computeReportAnalytics, ALL_REQUEST_STATUSES,
+    doesInventoryMatchDepartment, isNotificationVisibleToUser,
+    getLockedStoreUnit, filterRequestsByMonth
+} from './config.js?v=3.10.0';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -67,6 +69,9 @@ export function applyHotelBranding() {
 
     const taxLabelText = document.getElementById('req-tax-label-text');
     if (taxLabelText) taxLabelText.textContent = cfg.taxLabel || 'VAT';
+    const vatPctLabel = document.getElementById('req-vat-pct-label');
+    const effDefaultVat = Number(cfg.defaultTaxRate) > 0 ? Number(cfg.defaultTaxRate) : 15;
+    if (vatPctLabel) vatPctLabel.textContent = String(effDefaultVat);
     document.querySelectorAll('.req-currency-inline').forEach(el => {
         el.textContent = cfg.currency;
     });
@@ -229,6 +234,98 @@ export function canApproveRequest(role, req) {
     return isPurchaseRequest(req)
         ? hasPermission(role, 'approve_requests')
         : hasPermission(role, 'approve_requisitions');
+}
+
+export function hasHotelWideStockVisibility(role = state.userRole) {
+    return canUserViewAllRequests(role) ||
+        INVENTORY_ACCESS_PERMISSIONS.some(p => hasPermission(role, p)) ||
+        hasAnyApprovalPermission(role);
+}
+
+export function getScopedLowStockItems(inventory = state.inventoryItemsCache || []) {
+    const items = Array.isArray(inventory) ? inventory : [];
+    const lowAll = items.filter(i => Number(i?.stock || 0) < Number(i?.min || 0));
+    if (hasHotelWideStockVisibility(state.userRole)) {
+        return lowAll;
+    }
+    return lowAll.filter(i => doesInventoryMatchDepartment(i, state.userDepartment));
+}
+
+export function showLowStockModal() {
+    const modal = document.getElementById('low-stock-modal');
+    if (!modal) return;
+    const isHotelWide = hasHotelWideStockVisibility(state.userRole);
+    const lowItems = getScopedLowStockItems(state.inventoryItemsCache || []);
+    const deptLabel = state.userDepartment || 'Department';
+    const scopeTitle = isHotelWide ? 'All Store Low Stock Items' : `${deptLabel} Department Low Stock`;
+
+    const rowsHtml = lowItems.length === 0
+        ? `<div class="p-8 text-center text-sm text-gray-500 dark:text-gray-400">
+               <i class="fas fa-check-circle text-3xl text-emerald-500 mb-2"></i>
+               <p class="font-semibold">All ${isHotelWide ? 'store' : escapeHtml(deptLabel) + ' department'} stock levels are healthy!</p>
+           </div>`
+        : `<div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+               <table class="min-w-full text-xs">
+                   <thead class="bg-gray-50 dark:bg-gray-750 text-gray-500 dark:text-gray-400 uppercase border-b border-gray-200 dark:border-gray-700">
+                       <tr>
+                           <th class="py-2.5 px-3 text-left">Item</th>
+                           <th class="py-2.5 px-3 text-left">Category</th>
+                           <th class="py-2.5 px-3 text-center">In Store</th>
+                           <th class="py-2.5 px-3 text-center">Min Level</th>
+                           <th class="py-2.5 px-3 text-center">Deficit</th>
+                       </tr>
+                   </thead>
+                   <tbody class="divide-y divide-gray-150 dark:divide-gray-700/60 bg-white dark:bg-gray-800">
+                       ${lowItems.map(it => {
+                           const stock = Number(it.stock || 0);
+                           const min = Number(it.min || 0);
+                           const unit = escapeHtml(it.unit || 'units');
+                           const deficit = roundQty(Math.max(0, min - stock));
+                           return `
+                               <tr>
+                                   <td class="py-2 px-3 font-semibold text-gray-900 dark:text-gray-100">${escapeHtml(it.name)}</td>
+                                   <td class="py-2 px-3 text-gray-600 dark:text-gray-300">${escapeHtml(it.category || 'General')}</td>
+                                   <td class="py-2 px-3 text-center font-bold ${stock <= 0 ? 'text-rose-600' : 'text-amber-600'}">${stock} ${unit}</td>
+                                   <td class="py-2 px-3 text-center text-gray-500 dark:text-gray-400">${min} ${unit}</td>
+                                   <td class="py-2 px-3 text-center font-bold text-rose-600 dark:text-rose-400">-${deficit} ${unit}</td>
+                               </tr>
+                           `;
+                       }).join('')}
+                   </tbody>
+               </table>
+           </div>`;
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl transition-colors duration-300 overflow-hidden mx-4 max-h-[85vh] flex flex-col">
+            <div class="p-4 sm:p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750 shrink-0">
+                <div>
+                    <h3 class="text-base sm:text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
+                        <i class="fas fa-exclamation-triangle mr-2 text-amber-500"></i> ${escapeHtml(scopeTitle)}
+                    </h3>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">${isHotelWide ? 'Showing all low-stock SKUs across the hotel store.' : `Scoped strictly to your department (${escapeHtml(deptLabel)}).`}</p>
+                </div>
+                <button type="button" id="close-low-stock-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="p-4 sm:p-5 overflow-y-auto flex-1">
+                ${rowsHtml}
+            </div>
+            <div class="p-3.5 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 flex justify-end">
+                <button type="button" id="close-low-stock-modal-footer-btn" class="px-4 py-2 bg-hotel-primary hover:bg-hotel-secondary text-white rounded-md text-xs font-semibold transition-colors">Close</button>
+            </div>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-low-stock-modal-btn')?.addEventListener('click', hideLowStockModal);
+    document.getElementById('close-low-stock-modal-footer-btn')?.addEventListener('click', hideLowStockModal);
+}
+
+export function hideLowStockModal() {
+    const modal = document.getElementById('low-stock-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
 }
 
 /**
@@ -740,9 +837,12 @@ export function showSection(sectionId) {
                 reqTypePo.checked = false;
             }
         }
+        const addVatCb = document.getElementById('req-add-vat-checkbox');
         const taxInp = document.getElementById('req-tax-rate');
         const discInp = document.getElementById('req-discount');
-        if (taxInp) taxInp.value = isDefaultPo ? Number(getHotelSettings().defaultTaxRate || 0) : 0;
+        const cfgDefaultRate = Number(getHotelSettings().defaultTaxRate) > 0 ? Number(getHotelSettings().defaultTaxRate) : 15;
+        if (addVatCb) addVatCb.checked = false;
+        if (taxInp) taxInp.value = cfgDefaultRate;
         if (discInp) discInp.value = 0;
         syncReqTypeUI(isDefaultPo ? 'Purchase Order' : 'Requisition');
 
@@ -1194,9 +1294,9 @@ export function hideReceiveModal() {
 // ============================================================================
 
 /**
- * Robustly matches an inventory item by ID, normalized name, or fuzzy inclusion.
+ * Matches an inventory item by ID, exact normalized name, or optional fuzzy substring fallback.
  */
-export function findInventoryItem(reqItem) {
+export function findInventoryItem(reqItem, { exactOnly = false } = {}) {
     if (!reqItem) return null;
     const cache = state.inventoryItemsCache || [];
     if (reqItem.itemId || reqItem.id) {
@@ -1207,11 +1307,35 @@ export function findInventoryItem(reqItem) {
     const target = norm(reqItem.name);
     if (!target) return null;
     const exact = cache.find(i => norm(i.name) === target);
-    if (exact) return exact;
+    if (exact || exactOnly) return exact || null;
     return cache.find(i => {
         const iname = norm(i.name);
         return iname.includes(target) || target.includes(iname);
     }) || null;
+}
+
+/**
+ * Returns total unissued base quantity currently reserved by open Store Requisitions (Pending / Approved / Partially Issued)
+ * visible in cache for an inventory item.
+ */
+export function getOpenReservedRequisitionQty(invItem, excludeReqId = null) {
+    if (!invItem) return 0;
+    const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const targetName = norm(invItem.name);
+    let totalReserved = 0;
+    for (const r of (state.allRequestsCache || [])) {
+        if (!r || r.id === excludeReqId || isPurchaseRequest(r)) continue;
+        if (!['Pending', 'Approved', 'Partially Issued'].includes(r.status)) continue;
+        for (const it of (r.items || [])) {
+            const matchedById = it.itemId && invItem.id && it.itemId === invItem.id;
+            const matchedByName = targetName && norm(it.name) === targetName;
+            if (!matchedById && !matchedByName) continue;
+            const rem = Math.max(0, roundQty(Number(it.quantity || 0) - Number(it.issuedQuantity || 0)));
+            const factor = Number(it.conversionFactor) || getUnitConversionFactor(it.unit || invItem.unit, invItem.unit, invItem.packageSize);
+            totalReserved = roundQty(totalReserved + (rem * factor));
+        }
+    }
+    return totalReserved;
 }
 
 export function showIssueRequisitionModal(req) {
@@ -1650,6 +1774,10 @@ export function showOrderPOModal(req) {
                         <div>
                             <label class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5">${escapeHtml(cfg.taxLabel || 'VAT')} (%)</label>
                             <input type="number" step="0.1" min="0" max="100" id="order-po-tax-rate" value="${currentTaxRate}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                            <label class="inline-flex items-center gap-1 mt-1 text-[10px] text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+                                <input type="checkbox" id="order-po-tax-included" class="rounded text-purple-600" ${req.taxIncluded ? 'checked' : ''}>
+                                <span>Prices include VAT</span>
+                            </label>
                         </div>
                         <div class="col-span-2 text-right">
                             <div class="text-[11px] text-gray-500 dark:text-gray-400">Quoted Order Total:</div>
@@ -1823,10 +1951,11 @@ export function showOrderPOModal(req) {
         }
 
         const taxRate = parseFloat(document.getElementById('order-po-tax-rate')?.value) || 0;
+        const taxIncluded = Boolean(document.getElementById('order-po-tax-included')?.checked);
         const discountAmount = parseFloat(document.getElementById('order-po-discount')?.value) || 0;
-        const totals = computeRequestTotals({ items: lineItems, taxRate, discountAmount });
+        const totals = computeRequestTotals({ items: lineItems, taxRate, discountAmount, taxIncluded });
         const proportionalCeiling = hasQtyShortage
-            ? computeRequestTotals({ items: baselineLineItems, taxRate, discountAmount }).totalCost
+            ? computeRequestTotals({ items: baselineLineItems, taxRate, discountAmount, taxIncluded }).totalCost
             : approvedCeiling;
 
         const grandEl = document.getElementById('order-po-grand-total');
@@ -1930,6 +2059,7 @@ export function showOrderPOModal(req) {
     document.getElementById('order-po-supplier')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-discount')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-tax-rate')?.addEventListener('input', refreshOrderTotals);
+    document.getElementById('order-po-tax-included')?.addEventListener('change', refreshOrderTotals);
     document.getElementById('apply-header-vendor-all-btn')?.addEventListener('click', () => {
         modal.querySelectorAll('.order-po-item-vendor-select').forEach(sel => {
             sel.value = '';
@@ -2661,7 +2791,7 @@ export function showRequestDetailsModal(req) {
                     ${hasPriceVariance ? `<div class="flex justify-between text-gray-500"><span>Original Estimate:</span><span>${money(origEstimate)}</span></div>` : ''}
                     <div class="flex justify-between"><span class="text-gray-500">Items Subtotal:</span><span class="font-semibold">${money(req.actualSubtotalCost ?? req.subtotalCost ?? 0)}</span></div>
                     ${Number(req.discountAmount || 0) > 0 ? `<div class="flex justify-between text-emerald-700 dark:text-emerald-400"><span>Discount:</span><span>-${money(req.discountAmount)}</span></div>` : ''}
-                    ${Number(req.taxRate || 0) > 0 ? `<div class="flex justify-between"><span>${escapeHtml(req.taxLabel || 'VAT')} (${Number(req.taxRate)}%):</span><span>${money(req.actualTaxAmount ?? req.taxAmount ?? 0)}</span></div>` : ''}
+                    ${Number(req.taxRate || 0) > 0 ? `<div class="flex justify-between"><span>${escapeHtml(req.taxLabel || 'VAT')} (${Number(req.taxRate)}%${req.taxIncluded ? ' Incl.' : ''}):</span><span>${req.taxIncluded ? `${money(req.actualTaxAmount ?? req.taxAmount ?? 0)} incl.` : money(req.actualTaxAmount ?? req.taxAmount ?? 0)}</span></div>` : ''}
                     <div class="flex justify-between font-extrabold text-sm pt-1 border-t border-gray-200 dark:border-gray-600"><span>Grand Total:</span><span>${money(effectiveTotal)}</span></div>
                 </div>
                 ` : ''}
@@ -2731,6 +2861,8 @@ export function addRequestItemRow() {
     itemRow.dataset.conversionFactor = "1";
     itemRow.dataset.inStore = "false";
     itemRow.dataset.storeStock = "0";
+    itemRow.dataset.storeUnit = "";
+    itemRow.dataset.matchedItemId = "";
     itemRow.dataset.priceUnknown = "false";
     const curr = escapeHtml(getHotelSettings().currency);
     itemRow.innerHTML = `
@@ -2796,8 +2928,115 @@ export function handleItemPriceUnknownToggle(row, isUnknown) {
 }
 
 /**
+ * Computes total requested quantity across all OTHER rows in the request form targeting the same inventory item.
+ */
+function getOtherRowsRequestedQty(targetRow, invItem) {
+    if (!targetRow || !invItem) return 0;
+    const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const targetName = norm(invItem.name);
+    let sum = 0;
+    document.querySelectorAll('#items-container .item-row').forEach(r => {
+        if (r === targetRow) return;
+        const rName = norm(r.querySelector('.item-name')?.value);
+        const sameId = r.dataset.matchedItemId && invItem.id && r.dataset.matchedItemId === invItem.id;
+        const sameName = targetName && rName === targetName;
+        if (sameId || sameName) {
+            const q = Math.max(0, parseFloat(r.querySelector('.item-quantity')?.value) || 0);
+            const f = parseFloat(r.dataset.conversionFactor) || 1;
+            sum = roundQty(sum + (q * f));
+        }
+    });
+    return sum;
+}
+
+/**
+ * Validates and renders real-time Store stock hints and quantity limits on a New Request row.
+ */
+export function validateRequestRowStock(row) {
+    if (!row) return;
+    const itemNameInput = row.querySelector('.item-name');
+    const qtyInput = row.querySelector('.item-quantity');
+    const stockHint = row.querySelector('.item-stock-hint');
+    const val = (itemNameInput?.value || '').trim();
+
+    const reqTypeInput = document.querySelector('input[name="req-type"]:checked');
+    const isRequisition = !reqTypeInput || reqTypeInput.value === 'Requisition';
+
+    const invItem = val ? findInventoryItem({ name: val }, { exactOnly: true }) : null;
+    if (!invItem) {
+        if (qtyInput) {
+            qtyInput.removeAttribute('max');
+            qtyInput.classList.remove('border-red-500', 'ring-1', 'ring-red-500');
+        }
+        if (stockHint) {
+            if (!val) {
+                stockHint.classList.add('hidden');
+                stockHint.innerHTML = '';
+            } else if (isRequisition) {
+                stockHint.classList.remove('hidden');
+                stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-red-600 dark:text-red-400';
+                stockHint.innerHTML = `<i class="fas fa-exclamation-triangle mr-1"></i> <span class="font-bold">Not in store inventory.</span> Requisitions require an exact item from Store. (Switch to Purchase Order if ordering new items)`;
+            } else {
+                stockHint.classList.remove('hidden');
+                stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-blue-600 dark:text-blue-400';
+                stockHint.innerHTML = `<i class="fas fa-info-circle mr-1"></i> New Item (will be cataloged into store upon delivery receipt)`;
+            }
+        }
+        return;
+    }
+
+    const stock = Number(invItem.stock || 0);
+    const unitLabel = escapeHtml(invItem.unit || 'units');
+    const reservedOpen = getOpenReservedRequisitionQty(invItem);
+    const otherRowsQty = getOtherRowsRequestedQty(row, invItem);
+    const factor = parseFloat(row.dataset.conversionFactor) || 1;
+    const enteredQty = Math.max(0, parseFloat(qtyInput?.value) || 0);
+    const enteredBase = roundQty(enteredQty * factor);
+    const remainingBase = Math.max(0, roundQty(stock - reservedOpen - otherRowsQty));
+    const maxInRowUnit = factor > 0 ? roundQty(remainingBase / factor) : remainingBase;
+
+    if (qtyInput) {
+        if (isRequisition && remainingBase > 0) {
+            qtyInput.setAttribute('max', String(maxInRowUnit));
+        } else if (isRequisition) {
+            qtyInput.setAttribute('max', '0');
+        } else {
+            qtyInput.removeAttribute('max');
+        }
+    }
+
+    if (!stockHint) return;
+    stockHint.classList.remove('hidden');
+
+    if (!isRequisition) {
+        if (qtyInput) qtyInput.classList.remove('border-red-500', 'ring-1', 'ring-red-500');
+        stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-blue-600 dark:text-blue-400';
+        stockHint.innerHTML = `<i class="fas fa-truck-loading mr-1"></i> In Store: <strong>${stock} ${unitLabel}</strong> (External Purchase Order)`;
+        return;
+    }
+
+    if (stock <= 0) {
+        if (qtyInput) qtyInput.classList.add('border-red-500', 'ring-1', 'ring-red-500');
+        stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-red-600 dark:text-red-400';
+        stockHint.innerHTML = `<i class="fas fa-times-circle mr-1"></i> <span class="font-bold">Out of Stock (0 ${unitLabel})</span> — Submit Purchase Order instead`;
+    } else if (enteredBase > roundQty(stock - otherRowsQty) + 0.0001) {
+        if (qtyInput) qtyInput.classList.add('border-red-500', 'ring-1', 'ring-red-500');
+        stockHint.className = 'item-stock-hint text-[11px] mt-1 font-bold text-red-600 dark:text-red-400';
+        stockHint.innerHTML = `<i class="fas fa-ban mr-1"></i> Cannot request ${enteredBase} ${unitLabel}: only ${stock} ${unitLabel} in store${otherRowsQty > 0 ? ` (${otherRowsQty} already in another row)` : ''}! Reduce qty or use Purchase Order.`;
+    } else if (enteredBase > remainingBase + 0.0001) {
+        if (qtyInput) qtyInput.classList.add('border-red-500', 'ring-1', 'ring-red-500');
+        stockHint.className = 'item-stock-hint text-[11px] mt-1 font-bold text-red-600 dark:text-red-400';
+        stockHint.innerHTML = `<i class="fas fa-ban mr-1"></i> Only ${remainingBase} ${unitLabel} unreserved (${stock} in store, ${reservedOpen} pending/approved issue).`;
+    } else {
+        if (qtyInput) qtyInput.classList.remove('border-red-500', 'ring-1', 'ring-red-500');
+        stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-emerald-600 dark:text-emerald-400';
+        stockHint.innerHTML = `<i class="fas fa-check-circle mr-1"></i> In Store: <strong>${stock} ${unitLabel}</strong>${reservedOpen > 0 ? ` (${remainingBase} ${unitLabel} unreserved)` : ' available'}`;
+    }
+}
+
+/**
  * Handles typing or selecting an item name from datalist.
- * Synchronizes store inventory data, stock hints, and pricing.
+ * Synchronizes store inventory data, locks unit of measure to Store unit, and checks available stock.
  */
 export function handleItemRowNameChange(row) {
     if (!row) return;
@@ -2805,75 +3044,62 @@ export function handleItemRowNameChange(row) {
     if (!itemNameInput) return;
 
     const val = itemNameInput.value.trim();
-    const stockHint = row.querySelector('.item-stock-hint');
     const unitSelect = row.querySelector('.item-unit');
     const customUnitInput = row.querySelector('.item-unit-custom');
     const priceInput = row.querySelector('.item-price');
     const unitNote = row.querySelector('.item-unit-note');
     const isPriceUnknown = row.dataset.priceUnknown === 'true';
 
-    const reqTypeInput = document.querySelector('input[name="req-type"]:checked');
-    const isRequisition = !reqTypeInput || reqTypeInput.value === 'Requisition';
-
-    const invItem = (state.inventoryItemsCache || []).find(
-        item => (item.name || '').trim().toLowerCase() === val.toLowerCase()
-    );
+    const invItem = val ? findInventoryItem({ name: val }, { exactOnly: true }) : null;
 
     if (invItem) {
+        const storeUnit = getLockedStoreUnit(invItem);
         row.dataset.inStore = "true";
+        row.dataset.matchedItemId = invItem.id || "";
         row.dataset.storeStock = invItem.stock || 0;
+        row.dataset.storeUnit = storeUnit;
         row.dataset.basePrice = invItem.price || 0;
-        row.dataset.baseUnit = invItem.unit || 'Each';
+        row.dataset.baseUnit = storeUnit || 'Pcs';
         row.dataset.packageSize = invItem.packageSize || 1;
+        row.dataset.conversionFactor = "1";
 
-        if (unitSelect && invItem.unit) {
-            if (UNITS.includes(invItem.unit)) {
-                unitSelect.value = invItem.unit;
+        if (unitSelect) {
+            if (storeUnit) {
+                unitSelect.innerHTML = `<option value="${escapeHtml(storeUnit)}" selected>${escapeHtml(formatUnitLabel(storeUnit))}</option>`;
+                unitSelect.value = storeUnit;
+                unitSelect.disabled = true;
+                unitSelect.classList.add('bg-gray-100', 'dark:bg-gray-800', 'cursor-not-allowed', 'font-semibold');
                 if (customUnitInput) {
+                    customUnitInput.value = '';
                     customUnitInput.classList.add('hidden');
                     customUnitInput.required = false;
                 }
-            } else {
-                unitSelect.value = '__other__';
-                if (customUnitInput) {
-                    customUnitInput.value = invItem.unit;
-                    customUnitInput.classList.remove('hidden');
-                    customUnitInput.required = true;
+                if (unitNote) {
+                    unitNote.innerHTML = `<i class="fas fa-lock mr-1"></i>Store unit: ${escapeHtml(storeUnit)} (locked)`;
+                    unitNote.classList.remove('hidden');
                 }
+            } else {
+                const prevSel = unitSelect.value && unitSelect.value !== '__other__' ? unitSelect.value : 'Pcs';
+                unitSelect.innerHTML = buildUnitOptionsHtml(prevSel);
+                unitSelect.disabled = false;
+                unitSelect.classList.remove('bg-gray-100', 'dark:bg-gray-800', 'cursor-not-allowed', 'font-semibold');
+                if (unitNote) unitNote.classList.add('hidden');
             }
         }
-
-        const effectiveUnit = (unitSelect?.value === '__other__' ? customUnitInput?.value.trim() : unitSelect?.value) || invItem.unit;
-        const factor = getUnitConversionFactor(effectiveUnit, invItem.unit, invItem.packageSize);
-        row.dataset.conversionFactor = factor;
 
         if (priceInput && !isPriceUnknown) {
-            priceInput.value = (Number(invItem.price || 0) * factor).toFixed(2);
-        }
-
-        if (unitNote) {
-            if (factor !== 1) {
-                unitNote.textContent = `1 ${effectiveUnit} = ${factor} ${invItem.unit}`;
-                unitNote.classList.remove('hidden');
-            } else {
-                unitNote.classList.add('hidden');
-            }
-        }
-
-        if (stockHint) {
-            stockHint.classList.remove('hidden');
-            const stock = Number(invItem.stock || 0);
-            if (stock > 0) {
-                stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-emerald-600 dark:text-emerald-400';
-                stockHint.innerHTML = `<i class="fas fa-check-circle mr-1"></i> In Store: <strong>${stock} ${escapeHtml(invItem.unit || 'units')}</strong> available`;
-            } else {
-                stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-red-600 dark:text-red-400';
-                stockHint.innerHTML = `<i class="fas fa-times-circle mr-1"></i> <span class="font-bold">Out of Stock (0 ${escapeHtml(invItem.unit || '')})</span> — Submit Purchase Order instead`;
-            }
+            priceInput.value = Number(invItem.price || 0).toFixed(2);
         }
     } else {
         row.dataset.inStore = "false";
+        row.dataset.matchedItemId = "";
         row.dataset.storeStock = "0";
+        row.dataset.storeUnit = "";
+        if (unitSelect && unitSelect.disabled) {
+            unitSelect.innerHTML = buildUnitOptionsHtml('Pcs');
+            unitSelect.disabled = false;
+            unitSelect.classList.remove('bg-gray-100', 'dark:bg-gray-800', 'cursor-not-allowed', 'font-semibold');
+        }
         const currentPrice = isPriceUnknown ? 0 : (parseFloat(priceInput ? priceInput.value : 0) || 0);
         const currentUnit = (unitSelect?.value === '__other__' ? customUnitInput?.value.trim() : unitSelect?.value) || 'Pcs';
         row.dataset.basePrice = currentPrice;
@@ -2882,29 +3108,14 @@ export function handleItemRowNameChange(row) {
         row.dataset.conversionFactor = 1;
 
         if (unitNote) unitNote.classList.add('hidden');
-
-        if (stockHint) {
-            if (!val) {
-                stockHint.classList.add('hidden');
-                stockHint.innerHTML = '';
-            } else if (isRequisition) {
-                stockHint.classList.remove('hidden');
-                stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-red-600 dark:text-red-400';
-                stockHint.innerHTML = `<i class="fas fa-exclamation-triangle mr-1"></i> <span class="font-bold">Not in store inventory.</span> Requisitions require existing stock. (Switch to Purchase Order if ordering new items)`;
-            } else {
-                stockHint.classList.remove('hidden');
-                stockHint.className = 'item-stock-hint text-[11px] mt-1 font-medium text-blue-600 dark:text-blue-400';
-                stockHint.innerHTML = `<i class="fas fa-info-circle mr-1"></i> New Item (will be cataloged into store upon delivery receipt)`;
-            }
-        }
     }
 
+    document.querySelectorAll('#items-container .item-row').forEach(r => validateRequestRowStock(r));
     updateItemSubtotal(row);
 }
 
 /**
- * Automatically recalculates unit price when user selects a different unit of measure.
- * e.g., Base unit is Kg (120 Birr), selecting Box or Bag scales price accordingly.
+ * Handles unit of measure changes on new/unlisted items; enforces locked Store unit when item is already in Store.
  */
 export function handleItemRowUnitChange(row) {
     if (!row) return;
@@ -2914,6 +3125,22 @@ export function handleItemRowUnitChange(row) {
     const unitNote = row.querySelector('.item-unit-note');
     if (!unitSelect || !priceInput) return;
 
+    const lockedUnit = row.dataset.storeUnit || '';
+    if (lockedUnit) {
+        unitSelect.innerHTML = `<option value="${escapeHtml(lockedUnit)}" selected>${escapeHtml(formatUnitLabel(lockedUnit))}</option>`;
+        unitSelect.value = lockedUnit;
+        unitSelect.disabled = true;
+        if (customUnitInput) {
+            customUnitInput.value = '';
+            customUnitInput.classList.add('hidden');
+            customUnitInput.required = false;
+        }
+        row.dataset.conversionFactor = "1";
+        validateRequestRowStock(row);
+        updateItemSubtotal(row);
+        return;
+    }
+
     const isCustom = unitSelect.value === '__other__';
     if (customUnitInput) {
         customUnitInput.classList.toggle('hidden', !isCustom);
@@ -2921,26 +3148,11 @@ export function handleItemRowUnitChange(row) {
     }
 
     const selectedUnit = isCustom ? (customUnitInput?.value.trim() || 'Unit') : unitSelect.value;
-    const baseUnit = row.dataset.baseUnit || selectedUnit;
-    const basePrice = parseFloat(row.dataset.basePrice) || 0;
-    const packageSize = parseFloat(row.dataset.packageSize) || 1;
+    row.dataset.baseUnit = selectedUnit;
+    row.dataset.conversionFactor = "1";
+    if (unitNote) unitNote.classList.add('hidden');
 
-    const factor = getUnitConversionFactor(selectedUnit, baseUnit, packageSize);
-    row.dataset.conversionFactor = factor;
-
-    if (basePrice > 0 && row.dataset.priceUnknown !== 'true') {
-        priceInput.value = (basePrice * factor).toFixed(2);
-    }
-
-    if (unitNote) {
-        if (factor !== 1) {
-            unitNote.textContent = `1 ${selectedUnit} = ${factor} ${baseUnit}`;
-            unitNote.classList.remove('hidden');
-        } else {
-            unitNote.classList.add('hidden');
-        }
-    }
-
+    validateRequestRowStock(row);
     updateItemSubtotal(row);
 }
 
@@ -2979,7 +3191,9 @@ export function syncReqTypeUI(selectedValue = null) {
     const financialsBox = document.getElementById('req-po-financials');
     const directWrap = document.getElementById('req-po-direct-issue-wrap');
     const directCb = document.getElementById('req-for-dept-use');
+    const addVatCb = document.getElementById('req-add-vat-checkbox');
     const taxInp = document.getElementById('req-tax-rate');
+    const taxWrap = document.getElementById('req-tax-rate-input-wrap');
     const discInp = document.getElementById('req-discount');
     const dept = (document.getElementById('req-department')?.value || state.userDepartment || '').trim();
 
@@ -3010,10 +3224,23 @@ export function syncReqTypeUI(selectedValue = null) {
         if (!isPo && row.dataset.priceUnknown === 'true') {
             handleItemPriceUnknownToggle(row, false);
         }
+        validateRequestRowStock(row);
     });
     if (!isPo) {
+        if (addVatCb) addVatCb.checked = false;
         if (taxInp) taxInp.value = 0;
+        if (taxWrap) {
+            taxWrap.classList.add('hidden');
+            taxWrap.classList.remove('flex');
+        }
         if (discInp) discInp.value = 0;
+    } else if (taxWrap && addVatCb) {
+        const defaultVat = Number(getHotelSettings().defaultTaxRate) > 0 ? Number(getHotelSettings().defaultTaxRate) : 15;
+        if (taxInp && (!taxInp.value || Number(taxInp.value) === 0)) {
+            taxInp.value = defaultVat;
+        }
+        taxWrap.classList.toggle('hidden', !addVatCb.checked);
+        taxWrap.classList.toggle('flex', addVatCb.checked);
     }
     updateTotalCost();
 }
@@ -3030,16 +3257,45 @@ export function updateTotalCost() {
     });
     const reqRadio = document.getElementById('req-type-requisition');
     const isPo = !(reqRadio && reqRadio.checked);
-    const taxRate = isPo ? (parseFloat(document.getElementById('req-tax-rate')?.value) || 0) : 0;
+    const cfg = getHotelSettings();
+    const defaultVatPct = Number(cfg.defaultTaxRate) > 0 ? Number(cfg.defaultTaxRate) : 15;
+    const addVatCb = document.getElementById('req-add-vat-checkbox');
+    const addVatMarked = Boolean(isPo && addVatCb && addVatCb.checked);
+    const taxRateInp = document.getElementById('req-tax-rate');
+    const vatRate = isPo ? (addVatMarked ? Math.max(0, Math.min(100, parseFloat(taxRateInp?.value) || defaultVatPct)) : defaultVatPct) : 0;
+    const taxIncluded = Boolean(isPo && !addVatMarked);
     const discountAmount = isPo ? (parseFloat(document.getElementById('req-discount')?.value) || 0) : 0;
-    const totals = computeRequestTotals({ items, taxRate, discountAmount });
+    const totals = computeRequestTotals({ items, taxRate: vatRate, discountAmount, taxIncluded });
+
+    const taxWrap = document.getElementById('req-tax-rate-input-wrap');
+    if (taxWrap) {
+        taxWrap.classList.toggle('hidden', !addVatMarked);
+        taxWrap.classList.toggle('flex', addVatMarked);
+    }
+    const vatStatusNote = document.getElementById('req-vat-status-note');
+    const vatPctLabel = document.getElementById('req-vat-pct-label');
+    if (vatPctLabel) vatPctLabel.textContent = String(defaultVatPct);
+    const taxLabel = escapeHtml(cfg.taxLabel || 'VAT');
 
     const subEl = document.getElementById('req-subtotal-display');
     const taxEl = document.getElementById('req-tax-display');
     const grandEl = document.getElementById('total-cost-display');
     const unknownSuffix = unknownCount > 0 ? ` + ${unknownCount} quote TBD` : '';
     if (subEl) subEl.textContent = (totals.subtotal <= 0 && unknownCount > 0) ? `${unknownCount} item(s) Quote TBD` : `${money(totals.subtotal)}${unknownSuffix}`;
-    if (taxEl) taxEl.textContent = money(totals.taxAmount);
+    if (taxEl) {
+        taxEl.textContent = taxIncluded
+            ? `Incl. ${totals.taxRate}% (${money(totals.taxAmount)})`
+            : `+${money(totals.taxAmount)}`;
+    }
+    if (vatStatusNote) {
+        if (addVatMarked) {
+            vatStatusNote.className = 'text-[11px] text-amber-700 dark:text-amber-300 font-medium';
+            vatStatusNote.textContent = `Marked: +${totals.taxRate}% ${cfg.taxLabel || 'VAT'} will be added on top of Subtotal.`;
+        } else {
+            vatStatusNote.className = 'text-[11px] text-emerald-700 dark:text-emerald-300 font-medium';
+            vatStatusNote.textContent = `Unmarked (default): Prices already include ${defaultVatPct}% ${cfg.taxLabel || 'VAT'} (no extra ${taxLabel} added).`;
+        }
+    }
     if (grandEl) grandEl.textContent = (totals.totalCost <= 0 && unknownCount > 0) ? 'Quote TBD' : `${money(totals.totalCost)}${unknownSuffix}`;
 
     const hintEl = document.getElementById('req-budget-impact-hint');
@@ -3075,17 +3331,58 @@ export function updateTotalCost() {
 // Dashboard Rendering
 // ============================================================================
 
+function syncDashboardPeriodBar() {
+    const canSwitchScope = canUserViewAllRequests(state.userRole);
+    if (!canSwitchScope) state.dashboardPeriod = 'month';
+    const isMonthly = state.dashboardPeriod !== 'all';
+    const monthName = new Date().toLocaleString('default', { month: 'long', year: 'numeric' });
+    const badge = document.getElementById('dashboard-period-badge');
+    const note = document.getElementById('dashboard-period-note');
+    const toggleWrap = document.getElementById('dashboard-period-toggle-wrap');
+    if (badge) {
+        badge.innerHTML = isMonthly
+            ? `<i class="fas fa-calendar-alt mr-1.5"></i> ${escapeHtml(monthName)}`
+            : `<i class="fas fa-layer-group mr-1.5"></i> All Time`;
+    }
+    if (note) {
+        note.textContent = isMonthly
+            ? 'Dashboard info resets on the 1st of every month (full history in Orders).'
+            : 'Showing all historical and active requests across all months.';
+    }
+    if (toggleWrap) {
+        toggleWrap.classList.toggle('hidden', !canSwitchScope);
+        toggleWrap.classList.toggle('inline-flex', canSwitchScope);
+        document.querySelectorAll('.dashboard-scope-btn').forEach(btn => {
+            const active = btn.dataset.scope === (isMonthly ? 'month' : 'all');
+            btn.className = active
+                ? 'dashboard-scope-btn px-2.5 py-1 rounded-md font-semibold bg-hotel-primary text-white transition-colors'
+                : 'dashboard-scope-btn px-2.5 py-1 rounded-md font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors';
+        });
+    }
+}
+
+export function getDashboardScopedRequests(requests = state.allRequestsCache || []) {
+    syncDashboardPeriodBar();
+    const list = Array.isArray(requests) ? requests : [];
+    const canSwitchScope = canUserViewAllRequests(state.userRole);
+    if (!canSwitchScope || state.dashboardPeriod !== 'all') {
+        return filterRequestsByMonth(list, new Date());
+    }
+    return list;
+}
+
 export function renderDashboard(requests, filterStatus = null) {
     const tableBody = document.getElementById('dashboard-requests-table');
     const emptyState = document.getElementById('dashboard-requests-empty');
     if (!tableBody || !emptyState) return;
 
-    let requestsToDisplay = requests;
+    const scopedRequests = getDashboardScopedRequests(requests);
+    let requestsToDisplay = scopedRequests;
     if (filterStatus) {
-        requestsToDisplay = requests.filter(req => req.status === filterStatus);
+        requestsToDisplay = scopedRequests.filter(req => req.status === filterStatus);
         document.getElementById('clear-dashboard-filter-btn').classList.remove('hidden');
     } else {
-        requestsToDisplay = requests.slice(0, 5);
+        requestsToDisplay = scopedRequests.slice(0, 5);
         document.getElementById('clear-dashboard-filter-btn').classList.add('hidden');
     }
 
@@ -3109,7 +3406,8 @@ export function renderDashboardCharts(requests) {
     const statusCanvas = document.getElementById('requestsStatusChart');
     if (!statusCanvas) return;
     const statusCtx = statusCanvas.getContext('2d');
-    const statusCounts = requests.reduce((acc, req) => {
+    const scopedRequests = getDashboardScopedRequests(requests);
+    const statusCounts = scopedRequests.reduce((acc, req) => {
         acc[req.status] = (acc[req.status] || 0) + 1;
         return acc;
     }, {});
@@ -3196,12 +3494,21 @@ export function renderDashboardCharts(requests) {
 
 export function updateStats(requests, inventory) {
     if (requests) {
-        document.getElementById('stats-pending').textContent = requests.filter(r => r.status === 'Pending').length;
-        document.getElementById('stats-approved').textContent = requests.filter(r => r.status === 'Approved').length;
-        document.getElementById('stats-rejected').textContent = requests.filter(r => r.status === 'Rejected').length;
+        const scopedRequests = getDashboardScopedRequests(requests);
+        document.getElementById('stats-pending').textContent = scopedRequests.filter(r => r.status === 'Pending').length;
+        document.getElementById('stats-approved').textContent = scopedRequests.filter(r => r.status === 'Approved').length;
+        document.getElementById('stats-rejected').textContent = scopedRequests.filter(r => r.status === 'Rejected').length;
     }
     if (inventory) {
-        document.getElementById('stats-low-stock').textContent = inventory.filter(i => i.stock < i.min).length;
+        const isHotelWide = hasHotelWideStockVisibility(state.userRole);
+        const scopedLow = getScopedLowStockItems(inventory);
+        document.getElementById('stats-low-stock').textContent = scopedLow.length;
+        const scopeEl = document.getElementById('stats-low-stock-scope');
+        if (scopeEl) {
+            scopeEl.textContent = isHotelWide
+                ? 'All Store SKUs'
+                : `${state.userDepartment || 'My'} Dept Only`;
+        }
     }
 }
 
@@ -3492,7 +3799,7 @@ export function renderApprovals(requests) {
                        </div>`
             );
             const taxBadge = Number(req.taxRate || 0) > 0
-                ? `<span class="ml-1.5 text-[11px] font-normal text-gray-500 dark:text-gray-400">(incl. ${Number(req.taxRate)}% ${escapeHtml(req.taxLabel || 'VAT')})</span>`
+                ? `<span class="ml-1.5 text-[11px] font-normal text-gray-500 dark:text-gray-400">(${req.taxIncluded ? 'prices incl. ' : 'incl. +'}${Number(req.taxRate)}% ${escapeHtml(req.taxLabel || 'VAT')})</span>`
                 : '';
             const deltaDiff = roundQty(effectiveCost - origCost, 2);
             const deltaPct = origCost > 0 ? roundQty((deltaDiff / origCost) * 100, 1) : 100;
@@ -3518,6 +3825,7 @@ export function renderApprovals(requests) {
                 <div class="approval-card border rounded-lg overflow-hidden bg-white dark:bg-gray-800 hover:shadow-md transition-shadow duration-200"
                      data-id="${escapeHtml(req.id)}"
                      data-tax-rate="${Number(req.taxRate || 0)}"
+                     data-tax-included="${req.taxIncluded ? 'true' : 'false'}"
                      data-discount="${Number(req.discountAmount || 0)}"
                      data-base-approve="${escapeHtml(baseApproveLabel)}">
                     <div class="bg-gray-50 dark:bg-gray-750 px-4 py-3 flex flex-wrap justify-between items-center gap-2 border-b border-gray-200 dark:border-gray-700">
@@ -3584,13 +3892,14 @@ export function renderApprovals(requests) {
                 const toggles = Array.from(card.querySelectorAll('.approval-item-toggle'));
                 const kept = toggles.filter(t => t.checked);
                 const taxRate = parseFloat(card.dataset.taxRate) || 0;
+                const taxIncluded = card.dataset.taxIncluded === 'true';
                 const discountAmount = parseFloat(card.dataset.discount) || 0;
                 const keptItems = kept.map(t => ({
                     quantity: parseFloat(t.dataset.qty) || 0,
                     price: parseFloat(t.dataset.price) || 0
                 }));
                 const unquotedKept = kept.filter(t => t.dataset.unknown === '1').length;
-                const totals = computeRequestTotals({ items: keptItems, taxRate, discountAmount });
+                const totals = computeRequestTotals({ items: keptItems, taxRate, discountAmount, taxIncluded });
 
                 const keptBadge = card.querySelector(`.approval-kept-badge[data-id="${reqId}"]`);
                 if (keptBadge) keptBadge.textContent = `${kept.length}/${toggles.length} selected`;
@@ -4875,16 +5184,13 @@ export function renderNotificationBell() {
     const list = document.getElementById('notifications-list');
     if (!list) return;
 
-    const myNotifications = (state.notificationsCache || []).filter(n => {
-        if (!state.userId) return false;
-        const normRole = normalizeRole(state.userRole);
-        if (n.recipientUserId && n.recipientUserId === state.userId) return true;
-        if (n.recipientRole === 'All') return true;
-        if (n.recipientRole && normalizeRole(n.recipientRole) === normRole) return true;
-        if (Array.isArray(n.recipientRoles) && n.recipientRoles.some(r => normalizeRole(r) === normRole)) return true;
-        if (normRole === 'System Administrator') return true;
-        return false;
-    });
+    const myNotifications = (state.notificationsCache || []).filter(n =>
+        isNotificationVisibleToUser(n, {
+            userId: state.userId,
+            userRole: state.userRole,
+            userDepartment: state.userDepartment
+        })
+    );
 
     const unreadCount = myNotifications.filter(n => !Array.isArray(n.readBy) || !n.readBy.includes(state.userId)).length;
 

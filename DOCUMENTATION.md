@@ -1,15 +1,15 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.9.1`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.10.0`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.9.1`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.10.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
 
 ---
 
 ## 1. System Architecture & Technology Stack
 
 ### Frontend & Mobile Shell
-* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.9.1`) and live RBAC listener re-scoping in `auth.js`.
+* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.10.0`) and live RBAC listener re-scoping in `auth.js`.
 * **Accessible Responsive UI:**
   * Desktop (`>= 1024px`): Persistent collapsible `#app-sidebar` rail (`256px` expanded / `76px` compact icon rail, saved in `localStorage`) with semantic `<aside>` / `<nav>`, grouped links (`Workspace`, `Operations`, `Administration`), `.nav-label` spans, `aria-current="page"`, and `:focus-visible` outlines.
   * Tablet/Phone (`< 1024px`): Accessible slide-over drawer with interactive `#sidebar-backdrop`, `Escape` key handler + focus restoration, body scroll lock, and `< 768px` quick bottom navigation bar.
@@ -29,7 +29,7 @@
 The system enforces separation of duties and financial audit controls across two distinct flows:
 
 ### Flow A: Store Requisition (Internal Warehouse Stock Out)
-1. **Creation (`Pending`):** Department staff selects items stocked in Store; system validates stock availability and computes value from base unit/package conversion pricing.
+1. **Creation (`Pending`):** Department staff selects exact items stocked in Store (locked to Store unit of measure to prevent unit mismatches); system validates live server stock + open unissued requisitions across all rows before submitting.
 2. **Finance / GM Approval (`approve_requisitions`):** Finance Manager or General Manager reviews items, can **pin out / reject individual line items** (recalculating remaining approved total), and approves or rejects. *(Never modifies physical store stock.)*
 3. **Store Issuance (`Partially Issued` / `Issued`):** Storekeeper dispenses quantities inside an atomic Firestore `runTransaction`: decrements `inventory.stock`, appends immutable `OUT` entries to `stock_movements`, and notifies the requester.
 
@@ -98,4 +98,4 @@ firebase deploy --only "hosting,firestore:rules"
 
 ---
 
-*Technical Documentation updated for v3.9.1 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.10.0 — Hotel PO System (`purchase-70a3f`).*

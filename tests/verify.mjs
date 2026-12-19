@@ -39,7 +39,12 @@ import {
     normalizePaymentTerm,
     PERMISSION_CATEGORIES,
     AVAILABLE_PERMISSIONS,
-    LEGACY_PERMISSION_FALLBACK
+    LEGACY_PERMISSION_FALLBACK,
+    doesInventoryMatchDepartment,
+    isNotificationVisibleToUser,
+    getLockedStoreUnit,
+    isUnitValidForStoreItem,
+    filterRequestsByMonth
 } from '../public/js/config.js';
 import {
     BACKUP_ENVELOPE_FORMAT,
@@ -134,8 +139,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.9.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.9.1';
+// 5. Verify cache-buster consistency (?v=3.10.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.10.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -454,3 +459,50 @@ try {
     else globalThis.window = prevWindow;
 }
 console.log('✓ Android File Bridge & browser download fallback checks passed');
+
+// 9. Store Unit Lock, Dept Low Stock, Notification Isolation, 15% Inclusive/Exclusive VAT & Monthly Reset Checks
+assert.equal(getLockedStoreUnit({ unit: 'Kg' }), 'Kg');
+assert.equal(isUnitValidForStoreItem('Kg', { unit: 'Kg' }), true);
+assert.equal(isUnitValidForStoreItem('mg', { unit: 'Kg' }), false);
+assert.equal(isUnitValidForStoreItem('Other', { unit: 'Kg' }), false);
+assert.equal(isUnitValidForStoreItem('Gram', { unit: 'Kg' }), false);
+assert.equal(isUnitValidForStoreItem('Each', { unit: '' }), true);
+
+assert.equal(doesInventoryMatchDepartment({ category: 'Food&Beverage' }, 'Food and Beverage'), true);
+assert.equal(doesInventoryMatchDepartment({ category: 'Front Desk' }, 'Front Office'), true);
+assert.equal(doesInventoryMatchDepartment({ category: 'Kitchen' }, 'Kitchen'), true);
+assert.equal(doesInventoryMatchDepartment({ category: 'Maintenance' }, 'Kitchen'), false);
+
+// Legacy personal notification with leaked recipientRole:'All' MUST be visible ONLY to recipientUserId
+const leakedPersonalNotif = { recipientRole: 'All', recipientUserId: 'u_spa', title: 'Your SPA Request Was Approved' };
+assert.equal(isNotificationVisibleToUser(leakedPersonalNotif, { userId: 'u_spa', userRole: 'User', userDepartment: 'SPA' }), true);
+assert.equal(isNotificationVisibleToUser(leakedPersonalNotif, { userId: 'u_chef', userRole: 'User', userDepartment: 'Kitchen' }), false);
+assert.equal(isNotificationVisibleToUser(leakedPersonalNotif, { userId: 'u_admin', userRole: 'System Administrator', userDepartment: 'IT' }), false);
+
+const gmNotif = { recipientRole: 'General Manager', recipientUserId: null, title: 'New Purchase Order Submitted' };
+assert.equal(isNotificationVisibleToUser(gmNotif, { userId: 'u_gm', userRole: 'General Manager', userDepartment: 'Management' }), true);
+assert.equal(isNotificationVisibleToUser(gmNotif, { userId: 'u_chef', userRole: 'User', userDepartment: 'Kitchen' }), false);
+
+// Inclusive VAT (unmarked default = 15% included) vs Exclusive VAT (marked = +15% added on top)
+const vatIncl = computeRequestTotals({ items: [{ price: 115, quantity: 1 }], taxRate: 15, discountAmount: 0, taxIncluded: true });
+assert.equal(vatIncl.taxIncluded, true);
+assert.equal(vatIncl.subtotal, 115);
+assert.equal(vatIncl.taxAmount, 15);
+assert.equal(vatIncl.totalCost, 115);
+
+const vatExcl = computeRequestTotals({ items: [{ price: 100, quantity: 1 }], taxRate: 15, discountAmount: 0, taxIncluded: false });
+assert.equal(vatExcl.taxIncluded, false);
+assert.equal(vatExcl.subtotal, 100);
+assert.equal(vatExcl.taxAmount, 15);
+assert.equal(vatExcl.totalCost, 115);
+
+// Monthly dashboard reset filtering
+const decRef = new Date(2026, 11, 19); // Dec 2026
+const monthFiltered = filterRequestsByMonth([
+    { id: 'r_dec', createdAt: { toDate: () => new Date(2026, 11, 2) } },
+    { id: 'r_nov', createdAt: { toDate: () => new Date(2026, 10, 29) } },
+    { id: 'r_prev_yr', createdAt: { toDate: () => new Date(2025, 11, 15) } },
+    { id: 'r_pending_ts', createdAt: null }
+], decRef);
+assert.deepEqual(monthFiltered.map(r => r.id), ['r_dec', 'r_pending_ts']);
+console.log('✓ Unit lock, Dept Low Stock scoping, Notification isolation, VAT Inclusive/Exclusive & Monthly Dashboard checks passed');

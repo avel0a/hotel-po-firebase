@@ -498,10 +498,103 @@ export function debounce(fn, delayMs = 150) {
     };
 }
 
+/** Canonical hotel department aliases so user departments match inventory categories consistently */
+const DEPT_CANONICAL_ALIASES = {
+    foodandbeverage: 'fnb',
+    foodbeverage: 'fnb',
+    fandb: 'fnb',
+    fb: 'fnb',
+    frontoffice: 'frontdesk',
+    frontdesk: 'frontdesk',
+    fom: 'frontdesk',
+    reception: 'frontdesk',
+    humanresource: 'hr',
+    humanresorce: 'hr',
+    hr: 'hr',
+    informationtechnology: 'it',
+    it: 'it',
+    maintenance: 'maintenance',
+    engineering: 'maintenance',
+    spa: 'spa',
+    wellness: 'spa',
+    housekeeping: 'housekeeping',
+    hk: 'housekeeping',
+    laundry: 'housekeeping',
+    kitchen: 'kitchen',
+    security: 'security',
+    finance: 'finance',
+    office: 'office',
+    store: 'store',
+    purchasing: 'purchasing',
+    management: 'management',
+    generalmanager: 'management',
+    other: 'other'
+};
+
+export function normalizeDepartmentKey(dept) {
+    const cleaned = String(dept || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!cleaned) return '';
+    return DEPT_CANONICAL_ALIASES[cleaned] || cleaned;
+}
+
 /**
- * Computes line-item subtotal, clamped discount, VAT/tax amount, and grand total cleanly.
+ * Returns true if an inventory item's category belongs to the user's department.
  */
-export function computeRequestTotals({ items = [], taxRate = 0, discountAmount = 0 } = {}) {
+export function doesInventoryMatchDepartment(item, userDepartment) {
+    const itemCatKey = normalizeDepartmentKey(item?.category || '');
+    const deptKey = normalizeDepartmentKey(userDepartment);
+    if (!itemCatKey || !deptKey) return false;
+    return itemCatKey === deptKey;
+}
+
+/**
+ * Returns true if a notification belongs to the signed-in user without leaking other departments' alerts.
+ * Personal notifications (with recipientUserId) are visible ONLY to that recipient.
+ */
+export function isNotificationVisibleToUser(notif, { userId, userRole, userDepartment } = {}) {
+    if (!notif || !userId) return false;
+    if (notif.recipientUserId) {
+        return notif.recipientUserId === userId;
+    }
+    const normRole = normalizeRole(userRole);
+    if (notif.recipientDepartment && normRole !== 'System Administrator') {
+        if (!doesInventoryMatchDepartment({ category: notif.recipientDepartment }, userDepartment)) {
+            return false;
+        }
+    }
+    if (normRole === 'System Administrator') return true;
+    if (notif.recipientRole && normalizeRole(notif.recipientRole) === normRole) return true;
+    if (Array.isArray(notif.recipientRoles) && notif.recipientRoles.some(r => normalizeRole(r) === normRole)) return true;
+    if (notif.recipientRole === 'All' && (!Array.isArray(notif.recipientRoles) || notif.recipientRoles.length === 0)) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Resolves the locked single Store unit for an existing inventory item when defined,
+ * preventing mismatched requests (e.g. requesting 'mg' or 'Other' when stored in 'Kg').
+ */
+export function getLockedStoreUnit(invItem) {
+    const raw = String(invItem?.unit || '').trim();
+    return raw || '';
+}
+
+/**
+ * Checks whether a requested unit is valid for a Store inventory item (strictly same unit when defined).
+ */
+export function isUnitValidForStoreItem(requestedUnit, invItem) {
+    const storeUnit = getLockedStoreUnit(invItem);
+    if (!storeUnit) return Boolean(String(requestedUnit || '').trim());
+    return String(requestedUnit || '').trim().toLowerCase() === storeUnit.toLowerCase();
+}
+
+/**
+ * Computes line-item subtotal, clamped discount, VAT/tax amount (inclusive or exclusive), and grand total cleanly.
+ * When taxIncluded is true (unmarked default on POs), entered item prices already include VAT so totalCost = taxableAmount
+ * and taxAmount reports the VAT portion contained inside that total.
+ */
+export function computeRequestTotals({ items = [], taxRate = 0, discountAmount = 0, taxIncluded = false } = {}) {
     const subtotal = roundQty(
         (items || []).reduce((acc, it) => acc + ((Number(it?.price) || 0) * (Number(it?.quantity) || 0)), 0),
         2
@@ -509,9 +602,46 @@ export function computeRequestTotals({ items = [], taxRate = 0, discountAmount =
     const clampedDiscount = roundQty(Math.min(subtotal, Math.max(0, Number(discountAmount) || 0)), 2);
     const taxableAmount = roundQty(Math.max(0, subtotal - clampedDiscount), 2);
     const safeTaxRate = roundQty(Math.max(0, Math.min(100, Number(taxRate) || 0)), 2);
+    if (taxIncluded) {
+        const netBeforeVat = safeTaxRate > 0
+            ? roundQty(taxableAmount / (1 + (safeTaxRate / 100)), 2)
+            : taxableAmount;
+        const includedTaxAmount = roundQty(Math.max(0, taxableAmount - netBeforeVat), 2);
+        return {
+            subtotal,
+            discountAmount: clampedDiscount,
+            taxRate: safeTaxRate,
+            taxIncluded: true,
+            taxAmount: includedTaxAmount,
+            totalCost: taxableAmount
+        };
+    }
     const taxAmount = roundQty(taxableAmount * (safeTaxRate / 100), 2);
     const totalCost = roundQty(taxableAmount + taxAmount, 2);
-    return { subtotal, discountAmount: clampedDiscount, taxRate: safeTaxRate, taxAmount, totalCost };
+    return { subtotal, discountAmount: clampedDiscount, taxRate: safeTaxRate, taxIncluded: false, taxAmount, totalCost };
+}
+
+/**
+ * Filters requests to those created within the reference calendar month (resets on the 1st of every month).
+ */
+export function filterRequestsByMonth(requests = [], refDate = new Date()) {
+    const targetYear = refDate.getFullYear();
+    const targetMonth = refDate.getMonth();
+    return (requests || []).filter(r => {
+        if (!r) return false;
+        const ts = r.createdAt;
+        if (!ts) return true; // optimistic locally queued request awaiting serverTimestamp
+        let d = null;
+        if (typeof ts.toDate === 'function') d = ts.toDate();
+        else if (typeof ts.seconds === 'number') d = new Date(ts.seconds * 1000);
+        else if (ts instanceof Date) d = ts;
+        else {
+            const ms = Date.parse(String(ts));
+            if (Number.isFinite(ms)) d = new Date(ms);
+        }
+        if (!d || Number.isNaN(d.getTime())) return false;
+        return d.getFullYear() === targetYear && d.getMonth() === targetMonth;
+    });
 }
 
 /**

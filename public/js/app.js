@@ -3,16 +3,17 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state from './state.js?v=3.9.1';
-import { doc, getDoc } from './firebase.js?v=3.9.1';
-import { DEPARTMENTS, debounce } from './config.js?v=3.9.1';
+import state from './state.js?v=3.10.0';
+import { doc, getDoc } from './firebase.js?v=3.10.0';
+import { DEPARTMENTS, debounce } from './config.js?v=3.10.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
     populateItemNameDatalist, showItemModal, hideItemModal, hideConfirmModal,
     hideRequestDetailsModal, showRequestDetailsModal,
+    showLowStockModal, hideLowStockModal,
     showUserModal, hideUserModal, renderUsersTable,
-    renderDashboard, renderInventory, renderMyRequests,
+    renderDashboard, renderDashboardCharts, updateStats, renderInventory, renderMyRequests,
     applyReportFilters, renderStockMovements, renderReconciliationContent,
     renderVendorsTable, showVendorModal, hideVendorModal, showStocktakeModal, hideStocktakeModal,
     showIssueModal, hideIssueModal,
@@ -24,10 +25,11 @@ import {
     showStockReconciliationModal, hideStockReconciliationModal,
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix, syncReqTypeUI,
     handleItemRowNameChange, handleItemRowUnitChange, handleItemPriceUnknownToggle,
+    validateRequestRowStock,
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.9.1';
+} from './ui.js?v=3.10.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -44,8 +46,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.9.1';
-import { initializeFirebase } from './auth.js?v=3.9.1';
+} from './actions.js?v=3.10.0';
+import { initializeFirebase } from './auth.js?v=3.10.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -238,6 +240,21 @@ document.addEventListener('DOMContentLoaded', () => {
         renderDashboard(state.allRequestsCache);
     });
 
+    // --- Dashboard Monthly / All-Time Period Toggle & Department Low Stock Modal ---
+    document.querySelectorAll('.dashboard-scope-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.dashboardPeriod = btn.dataset.scope === 'all' ? 'all' : 'month';
+            renderDashboard(state.allRequestsCache);
+            updateStats(state.allRequestsCache, state.inventoryItemsCache);
+            renderDashboardCharts(state.allRequestsCache);
+        });
+    });
+
+    const lowStockStatCard = document.getElementById('low-stock-stat-card');
+    if (lowStockStatCard) {
+        lowStockStatCard.addEventListener('click', () => showLowStockModal());
+    }
+
     // --- Department Override Controls (Admin / GM) ---
     const overrideCheck = document.getElementById('req-dept-override-check');
     const overrideSelect = document.getElementById('req-department-override');
@@ -269,14 +286,17 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // --- Order / Request Type Radio Selector & Tax/Discount Calculation ---
+    // --- Order / Request Type Radio Selector & VAT/Tax/Discount Calculation ---
     document.querySelectorAll('input[name="req-type"]').forEach(radio => {
         radio.addEventListener('change', () => {
+            const addVatCb = document.getElementById('req-add-vat-checkbox');
             const taxInp = document.getElementById('req-tax-rate');
+            const defaultVat = Number(state.hotelSettings?.defaultTaxRate) > 0 ? Number(state.hotelSettings.defaultTaxRate) : 15;
+            if (addVatCb) addVatCb.checked = false;
             if (radio.value === 'Requisition') {
                 if (taxInp) taxInp.value = 0;
             } else {
-                if (taxInp) taxInp.value = Number(state.hotelSettings?.defaultTaxRate || 0);
+                if (taxInp) taxInp.value = defaultVat;
             }
             syncReqTypeUI(radio.value);
             // Immediately re-validate stock hints across all existing item rows
@@ -286,17 +306,21 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    const reqAddVatCb = document.getElementById('req-add-vat-checkbox');
+    if (reqAddVatCb) {
+        reqAddVatCb.addEventListener('change', () => {
+            const taxInp = document.getElementById('req-tax-rate');
+            const defaultVat = Number(state.hotelSettings?.defaultTaxRate) > 0 ? Number(state.hotelSettings.defaultTaxRate) : 15;
+            if (reqAddVatCb.checked && taxInp && (!taxInp.value || Number(taxInp.value) === 0)) {
+                taxInp.value = defaultVat;
+            }
+            updateTotalCost();
+        });
+    }
     const reqTaxRateInput = document.getElementById('req-tax-rate');
     if (reqTaxRateInput) reqTaxRateInput.addEventListener('input', updateTotalCost);
     const reqDiscountInput = document.getElementById('req-discount');
     if (reqDiscountInput) reqDiscountInput.addEventListener('input', updateTotalCost);
-    const reqVat15Btn = document.getElementById('req-apply-15-vat-btn');
-    if (reqVat15Btn) {
-        reqVat15Btn.addEventListener('click', () => {
-            if (reqTaxRateInput) reqTaxRateInput.value = 15;
-            updateTotalCost();
-        });
-    }
 
     // --- Vendors Search & Add Modal ---
     const vendorsSearch = document.getElementById('vendors-search');
@@ -374,6 +398,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const itemQuantityInput = e.target.closest('.item-quantity');
             if (itemQuantityInput) {
                 const row = itemQuantityInput.closest('.item-row');
+                document.querySelectorAll('#items-container .item-row').forEach(r => validateRequestRowStock(r));
                 updateItemSubtotal(row);
                 return;
             }
@@ -462,6 +487,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (removeItemBtn) {
             if (document.querySelectorAll('#items-container .item-row').length > 1) {
                 removeItemBtn.closest('.item-row').remove();
+                document.querySelectorAll('#items-container .item-row').forEach(r => validateRequestRowStock(r));
                 updateTotalCost();
             } else {
                 showNotification("You must have at least one item.", true);
@@ -850,7 +876,8 @@ document.addEventListener('DOMContentLoaded', () => {
         'stocktake-modal': hideStocktakeModal,
         'vendor-modal': hideVendorModal,
         'user-modal': hideUserModal,
-        'request-details-modal': hideRequestDetailsModal
+        'request-details-modal': hideRequestDetailsModal,
+        'low-stock-modal': hideLowStockModal
     };
 
     window.handleAndroidBack = () => {

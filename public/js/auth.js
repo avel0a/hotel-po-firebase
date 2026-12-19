@@ -4,12 +4,12 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.9.1';
-import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.9.1';
+import state, { mergePaginatedCache } from './state.js?v=3.10.0';
+import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.10.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, setDoc, serverTimestamp, limit
-} from './firebase.js?v=3.9.1';
+} from './firebase.js?v=3.10.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -20,7 +20,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.9.1';
+} from './ui.js?v=3.10.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -370,10 +370,13 @@ function attachFirestoreListeners() {
         const reqSearch = document.getElementById('my-requests-search')?.value || '';
         const invSearch = document.getElementById('inventory-search')?.value || '';
         const usersSearch = document.getElementById('users-search')?.value || '';
+        renderDashboard(state.allRequestsCache);
         renderMyRequests(
             state.allRequestsCache.filter(r => canViewAllRequests || r.createdBy === state.userId),
             reqSearch
         );
+        updateStats(state.allRequestsCache, state.inventoryItemsCache);
+        renderDashboardCharts(state.allRequestsCache);
         renderApprovals(state.allRequestsCache);
         renderInventory(state.inventoryItemsCache, invSearch);
         renderStoreOperations();
@@ -381,6 +384,7 @@ function attachFirestoreListeners() {
         if (hasPermission(state.userRole, 'manage_users')) {
             renderUsersTable(state.allUsersCache, usersSearch);
         }
+        renderNotificationBell();
         updateSidebarBadges();
     }, error => console.error("Error listening to role permissions:", error));
     state.unsubscribers.push(permUnsub);
@@ -394,6 +398,8 @@ function attachFirestoreListeners() {
         renderInventory(state.inventoryItemsCache, document.getElementById('inventory-search')?.value || '');
         renderMyRequests(state.allRequestsCache, document.getElementById('my-requests-search')?.value || '');
         renderBudgets(state.budgetsCache, state.allRequestsCache);
+        const updateTotalsBtn = document.getElementById('req-add-vat-checkbox');
+        if (updateTotalsBtn) updateTotalsBtn.dispatchEvent(new Event('change'));
     }, error => console.error("Error listening to general settings:", error));
     state.unsubscribers.push(generalUnsub);
 

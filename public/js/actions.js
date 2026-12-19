@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.9.1';
+import state, { mergePaginatedCache } from './state.js?v=3.10.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -13,8 +13,9 @@ import {
     getEffectiveRequestCost, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics,
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
-    saveBlobFile, saveJsPdfDocument
-} from './config.js?v=3.9.1';
+    saveBlobFile, saveJsPdfDocument,
+    isNotificationVisibleToUser, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment
+} from './config.js?v=3.10.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -22,7 +23,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.9.1';
+} from './firebase.js?v=3.10.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -32,21 +33,22 @@ import {
     showReceiveGoodsModal, hideReceiveGoodsModal,
     showRequestDetailsModal, hideRequestDetailsModal, renderReconciliationContent, computeStockReconciliation,
     hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
-    findInventoryItem, getHotelSettings, applyHotelBranding, syncReqTypeUI,
+    findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI,
+    hasHotelWideStockVisibility, getScopedLowStockItems,
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
     renderApprovals, renderBudgets, applyReportFilters, renderStockMovements,
     updateSidebarBadges, renderStoreOperations, renderBackupSectionUI,
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.9.1';
+} from './ui.js?v=3.10.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.9.1';
+} from './backup.js?v=3.10.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -348,10 +350,11 @@ export function handleDeleteUser(userId, userEmail) {
 /**
  * Emits an in-app notification document into Firestore for staff members.
  */
-export async function createInAppNotification({ recipientRole = 'All', recipientRoles = null, recipientUserId = null, title, message, type = 'info', requestId = '', requestType = '', department = '' }) {
+export async function createInAppNotification({ recipientRole = null, recipientRoles = null, recipientUserId = null, recipientDepartment = null, title, message, type = 'info', requestId = '', requestType = '', department = '' }) {
     try {
+        const effectiveRole = recipientUserId ? null : recipientRole;
         const payload = {
-            recipientRole,
+            recipientRole: effectiveRole,
             recipientUserId,
             title,
             message,
@@ -362,7 +365,8 @@ export async function createInAppNotification({ recipientRole = 'All', recipient
             readBy: [],
             createdAt: serverTimestamp()
         };
-        if (Array.isArray(recipientRoles) && recipientRoles.length > 0) {
+        if (recipientDepartment) payload.recipientDepartment = recipientDepartment;
+        if (!recipientUserId && Array.isArray(recipientRoles) && recipientRoles.length > 0) {
             payload.recipientRoles = recipientRoles;
         }
         await addDoc(collection(state.db, 'notifications'), payload);
@@ -396,22 +400,25 @@ export async function handleRequestFormSubmit(e) {
     const items = Array.from(document.querySelectorAll('#items-container .item-row')).map(row => {
         const name = (row.querySelector('.item-name')?.value || '').trim();
         const quantity = Number(row.querySelector('.item-quantity')?.value) || 0;
-        const unitSel = row.querySelector('.item-unit')?.value || 'Each';
+        const unitSel = row.querySelector('.item-unit')?.value || 'Pcs';
         const customUnit = (row.querySelector('.item-unit-custom')?.value || '').trim();
-        const unit = unitSel === '__other__' ? (customUnit || 'Unit') : unitSel;
+        const matchedInv = findInventoryItem({ name }, { exactOnly: true });
+        const storeUnit = getLockedStoreUnit(matchedInv);
+        const unit = storeUnit || (unitSel === '__other__' ? (customUnit || 'Unit') : unitSel);
+        const submittedUnitRaw = unitSel === '__other__' ? (customUnit || 'Unit') : unitSel;
         const priceUnknown = !isRequisition && row.dataset.priceUnknown === 'true';
         const price = priceUnknown ? 0 : (Number(row.querySelector('.item-price')?.value) || 0);
-        const baseUnit = row.dataset.baseUnit || unit;
-        const packageSize = Number(row.dataset.packageSize) || 1;
-        const conversionFactor = Number(row.dataset.conversionFactor) || 1;
-        const baseQuantity = roundQty(quantity * conversionFactor);
-        const matchedInv = findInventoryItem({ name });
+        const baseUnit = storeUnit || unit;
+        const packageSize = Number(matchedInv?.packageSize || row.dataset.packageSize) || 1;
+        const conversionFactor = 1;
+        const baseQuantity = roundQty(quantity);
 
         return {
             itemId: matchedInv?.id || null,
             name: matchedInv ? matchedInv.name : name,
             quantity,
             unit,
+            _submittedUnitRaw: submittedUnitRaw,
             price,
             estimatedPrice: priceUnknown ? null : price,
             priceUnknown,
@@ -432,52 +439,83 @@ export async function handleRequestFormSubmit(e) {
     const priority = document.getElementById('req-priority').value;
     const requiredBy = document.getElementById('req-date').value;
     const notes = document.getElementById('req-notes').value.trim();
-    const taxRate = isRequisition ? 0 : (parseFloat(document.getElementById('req-tax-rate')?.value) || 0);
+    const cfg = getHotelSettings();
+    const defaultVatPct = Number(cfg.defaultTaxRate) > 0 ? Number(cfg.defaultTaxRate) : 15;
+    const addVatMarked = !isRequisition && Boolean(document.getElementById('req-add-vat-checkbox')?.checked);
+    const taxRate = isRequisition
+        ? 0
+        : (addVatMarked ? Math.max(0, Math.min(100, parseFloat(document.getElementById('req-tax-rate')?.value) || defaultVatPct)) : defaultVatPct);
+    const taxIncluded = Boolean(!isRequisition && !addVatMarked);
     const discountAmount = isRequisition ? 0 : (parseFloat(document.getElementById('req-discount')?.value) || 0);
-    const totals = computeRequestTotals({ items, taxRate, discountAmount });
+    const totals = computeRequestTotals({ items: items.map(({ _submittedUnitRaw, ...clean }) => clean), taxRate, discountAmount, taxIncluded });
     const unquotedItemCount = items.filter(i => i.priceUnknown).length;
     const hasUnquotedItems = !isRequisition && unquotedItemCount > 0;
-    const cfg = getHotelSettings();
 
     if (!department || !priority || !requiredBy) {
         showNotification("Please fill in all required request details.", true);
         return;
     }
 
-    // Flow A (Department Requisition) Validation: Items MUST exist in store inventory and have available stock
-    if (isRequisition) {
-        for (const item of items) {
-            const invItem = findInventoryItem(item);
+    // Validate exact Store units and live Store stock (aggregated across duplicate rows & open unissued requisitions)
+    const liveInvById = new Map();
+    for (const item of items) {
+        const cachedMatch = findInventoryItem(item, { exactOnly: true });
+        if (cachedMatch?.id && !liveInvById.has(cachedMatch.id)) {
+            try {
+                const liveSnap = await getDoc(doc(state.db, 'inventory', cachedMatch.id));
+                liveInvById.set(cachedMatch.id, liveSnap.exists() ? { id: liveSnap.id, ...liveSnap.data() } : cachedMatch);
+            } catch (_) {
+                liveInvById.set(cachedMatch.id, cachedMatch);
+            }
+        }
+    }
 
+    const totalByInvId = new Map();
+    for (const item of items) {
+        const invItem = (item.itemId && liveInvById.get(item.itemId)) || findInventoryItem(item, { exactOnly: true });
+        if (invItem && getLockedStoreUnit(invItem) && !isUnitValidForStoreItem(item._submittedUnitRaw, invItem)) {
+            showNotification(`"${invItem.name}" is stored in Store using unit "${invItem.unit}". You cannot request it in "${item._submittedUnitRaw}".`, true);
+            return;
+        }
+        if (isRequisition) {
             if (!invItem) {
-                showNotification(`Cannot submit Requisition: "${item.name}" is not in hotel store inventory. Requisitions are for existing supplies only. Please submit a Purchase Order instead.`, true);
+                showNotification(`Cannot submit Requisition: "${item.name}" is not in hotel store inventory. Please select an exact Store item or submit a Purchase Order instead.`, true);
                 return;
             }
-
             const currentStock = Number(invItem.stock || 0);
             if (currentStock <= 0) {
-                showNotification(`Cannot submit Requisition: "${item.name}" is currently Out of Stock in the store (0 ${invItem.unit || 'units'} available). Please submit a Purchase Order to restock.`, true);
+                showNotification(`Cannot submit Requisition: "${invItem.name}" is currently Out of Stock in store (0 ${invItem.unit || 'units'} available). Please submit a Purchase Order instead.`, true);
                 return;
             }
-
-            const requiredBaseQty = item.baseQuantity || (item.quantity * (item.conversionFactor || 1));
-            if (requiredBaseQty > currentStock) {
-                showNotification(`Requested quantity for "${item.name}" (${item.quantity} ${item.unit} = ${requiredBaseQty} ${invItem.unit || ''}) exceeds available store stock (${currentStock} ${invItem.unit || ''}). Please reduce quantity or submit a Purchase Order.`, true);
+            const reqQty = roundQty(item.baseQuantity || item.quantity || 0);
+            const nextCumulative = roundQty((totalByInvId.get(invItem.id) || 0) + reqQty);
+            totalByInvId.set(invItem.id, nextCumulative);
+            const openReserved = getOpenReservedRequisitionQty(invItem);
+            if (nextCumulative > currentStock + 0.0001) {
+                showNotification(`Cannot request ${nextCumulative} ${invItem.unit || 'units'} of "${invItem.name}": only ${currentStock} ${invItem.unit || 'units'} available in store. Reduce quantity or submit a Purchase Order.`, true);
+                return;
+            }
+            if (openReserved > 0 && (nextCumulative + openReserved) > currentStock + 0.0001) {
+                const unreserved = Math.max(0, roundQty(currentStock - openReserved));
+                showNotification(`Cannot request ${nextCumulative} ${invItem.unit || 'units'} of "${invItem.name}": ${openReserved} ${invItem.unit || 'units'} already pending/approved for issue, leaving only ${unreserved} of ${currentStock} available.`, true);
                 return;
             }
         }
     }
 
+    const sanitizedItems = items.map(({ _submittedUnitRaw, ...clean }) => clean);
+
     const newRequest = {
         requestType,
         forDepartmentUse,
         isRestockOrder: !isRequisition && !forDepartmentUse,
-        department, priority, requiredBy, notes, items,
+        department, priority, requiredBy, notes, items: sanitizedItems,
         hasUnquotedItems,
         unquotedItemCount,
         subtotalCost: totals.subtotal,
         discountAmount: totals.discountAmount,
         taxRate: totals.taxRate,
+        taxIncluded: totals.taxIncluded,
         taxLabel: cfg.taxLabel || 'VAT',
         taxAmount: totals.taxAmount,
         totalCost: totals.totalCost,
@@ -557,8 +595,9 @@ function buildItemApprovalPayload(reqData, itemDecisions, approverRole) {
         return { hasPartialRejection: false };
     }
     const taxRate = isPurchaseRequest(reqData) ? Number(reqData.taxRate || 0) : 0;
+    const taxIncluded = isPurchaseRequest(reqData) ? Boolean(reqData.taxIncluded) : false;
     const discountAmount = isPurchaseRequest(reqData) ? Number(reqData.discountAmount || 0) : 0;
-    const totals = computeRequestTotals({ items: keptItems, taxRate, discountAmount });
+    const totals = computeRequestTotals({ items: keptItems, taxRate, discountAmount, taxIncluded });
     const existingRejected = Array.isArray(reqData.rejectedItems) ? reqData.rejectedItems : [];
     const unquotedCount = keptItems.filter(it => Boolean(it.priceUnknown) && !(Number(it.price) > 0)).length;
     return {
@@ -640,6 +679,29 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             return;
         }
 
+        if (newStatus === 'Approved' && !isPurchaseRequest(reqData)) {
+            const approvedItemsList = split.hasPartialRejection ? split.keptItems : (reqData.items || []);
+            const reqByInv = new Map();
+            for (const it of approvedItemsList) {
+                const invMatch = findInventoryItem(it, { exactOnly: false });
+                if (!invMatch?.id) continue;
+                const liveSnap = await getDoc(doc(state.db, 'inventory', invMatch.id));
+                const liveData = liveSnap.exists() ? { id: liveSnap.id, ...liveSnap.data() } : invMatch;
+                const factor = Number(it.conversionFactor) || getUnitConversionFactor(it.unit, liveData.unit, liveData.packageSize);
+                const reqBase = roundQty(Number(it.quantity || 0) * factor);
+                const prevEntry = reqByInv.get(liveData.id) || { inv: liveData, qty: 0 };
+                prevEntry.qty = roundQty(prevEntry.qty + reqBase);
+                reqByInv.set(liveData.id, prevEntry);
+            }
+            for (const { inv, qty } of reqByInv.values()) {
+                const liveStock = Number(inv.stock || 0);
+                if (qty > liveStock + 0.0001) {
+                    showNotification(`Cannot approve Requisition: "${inv.name}" needs ${qty} ${inv.unit || 'units'} but only ${liveStock} in Store right now. Pin out/reject unavailable items first.`, true);
+                    return;
+                }
+            }
+        }
+
         const updateData = {
             status: newStatus,
             items: split.hasPartialRejection ? split.keptItems : (reqData.items || []),
@@ -704,9 +766,10 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
                 });
             }
 
-            // Notify original requester
+            // Notify original requester (personal only — recipientRole: null so other staff never see it)
             if (reqData.createdBy) {
                 await createInAppNotification({
+                    recipientRole: null,
                     recipientUserId: reqData.createdBy,
                     title: `Your ${reqData.department || ''} ${wasAmendment ? 'PO Amendment' : 'Request'} Was Approved`,
                     message: `Your request #${id.substring(0, 8)} was approved by ${approverRole}${rejectedSuffix}.${approvalNotes ? ' Notes: ' + approvalNotes : ''}`,
@@ -719,6 +782,7 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
         } else if (newStatus === 'Rejected') {
             if (reqData.createdBy) {
                 await createInAppNotification({
+                    recipientRole: null,
                     recipientUserId: reqData.createdBy,
                     title: `Your ${reqData.department || ''} Request Was Rejected`,
                     message: `Your request #${id.substring(0, 8)} was rejected by ${approverRole}.${approvalNotes ? ' Reason: ' + approvalNotes : ''}`,
@@ -938,6 +1002,7 @@ export async function handleMarkAsOrdered(e) {
     const amendReason = (document.getElementById('order-po-amend-reason')?.value || '').trim();
     const shortageReason = (document.getElementById('order-po-shortage-reason')?.value || '').trim();
     const taxRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('order-po-tax-rate')?.value) || 0));
+    const taxIncluded = Boolean(document.getElementById('order-po-tax-included')?.checked);
     const discountAmount = Math.max(0, parseFloat(document.getElementById('order-po-discount')?.value) || 0);
 
     if (!reqId || !deliveryDate) {
@@ -1042,7 +1107,7 @@ export async function handleMarkAsOrdered(e) {
             return;
         }
 
-        const totals = computeRequestTotals({ items: updatedItems, taxRate, discountAmount });
+        const totals = computeRequestTotals({ items: updatedItems, taxRate, discountAmount, taxIncluded });
         const cfg = getHotelSettings();
         const origEstimateTotal = Number(liveReq.estimatedTotalCost ?? liveReq.totalCost ?? 0);
         const approvedCeiling = Number(liveReq.totalCost || 0);
@@ -1054,7 +1119,8 @@ export async function handleMarkAsOrdered(e) {
                     price: Number(origItem.price || 0)
                 })),
                 taxRate,
-                discountAmount
+                discountAmount,
+                taxIncluded
             }).totalCost
             : approvedCeiling;
 
@@ -1109,6 +1175,7 @@ export async function handleMarkAsOrdered(e) {
             subtotalCost: totals.subtotal,
             discountAmount: totals.discountAmount,
             taxRate: totals.taxRate,
+            taxIncluded: totals.taxIncluded,
             taxAmount: totals.taxAmount,
             totalCost: totals.totalCost,
             estimatedSubtotalCost: liveReq.estimatedSubtotalCost ?? liveReq.subtotalCost ?? 0,
@@ -1303,7 +1370,8 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
                 const restoredTotals = computeRequestTotals({
                     items: restoredItems,
                     taxRate: Number(live.taxRate || 0),
-                    discountAmount: Number(live.originalDiscountAmount ?? live.discountAmount ?? 0)
+                    discountAmount: Number(live.originalDiscountAmount ?? live.discountAmount ?? 0),
+                    taxIncluded: Boolean(live.taxIncluded)
                 });
                 const restoredTotalCost = Number(live.originalApprovedTotalCost ?? restoredTotals.totalCost);
 
@@ -1572,9 +1640,10 @@ export async function handleIssueRequisitionSubmit(e) {
             : `${txResult.isPO ? 'PO' : 'Requisition'} #${reqId.substring(0, 8)} partially issued (${totalIssuedThisTime} units). Store stock decreased.`
         );
 
-        // Notify original requester that items were issued
+        // Notify original requester only that items were issued
         if (txResult.reqData.createdBy) {
             await createInAppNotification({
+                recipientRole: null,
                 recipientUserId: txResult.reqData.createdBy,
                 title: txResult.allFulfilled ? 'Items Issued to Your Department' : 'Items Partially Issued',
                 message: `${totalIssuedThisTime} unit(s) issued for #${reqId.substring(0, 8)} to ${recipient}. Available for pickup / delivered.`,
@@ -1868,7 +1937,8 @@ export async function handleReceiveGoodsSubmit(e) {
                     price: Number((it.actualPrice > 0 ? it.actualPrice : it.price) || 0)
                 })),
                 taxRate: Number(reqData.taxRate || 0),
-                discountAmount: Number(reqData.discountAmount || 0)
+                discountAmount: Number(reqData.discountAmount || 0),
+                taxIncluded: Boolean(reqData.taxIncluded)
             });
             const origBaseline = Number(reqData.estimatedTotalCost ?? reqData.totalCost ?? 0);
             const priceVarianceAmount = roundQty(actualTotals.totalCost - origBaseline, 2);
@@ -2796,7 +2866,10 @@ export function downloadRequestVoucherPdf(requestId) {
                 cursorY += 5;
             }
             if (Number(req.taxRate || 0) > 0) {
-                pdf.text(`${req.taxLabel || 'VAT'} (${Number(req.taxRate)}%): ${formatMoney(req.actualTaxAmount ?? req.taxAmount ?? 0, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
+                const taxDesc = req.taxIncluded
+                    ? `${req.taxLabel || 'VAT'} (${Number(req.taxRate)}% Incl.): ${formatMoney(req.actualTaxAmount ?? req.taxAmount ?? 0, cfg.currency)} (incl.)`
+                    : `${req.taxLabel || 'VAT'} (${Number(req.taxRate)}%): ${formatMoney(req.actualTaxAmount ?? req.taxAmount ?? 0, cfg.currency)}`;
+                pdf.text(taxDesc, pageWidth - margin, cursorY, { align: 'right' });
                 cursorY += 5;
             }
         }
@@ -3074,20 +3147,22 @@ export function downloadReportCsv() {
  * a new Purchase Order (Restock) with those items and unit metadata.
  */
 export function handleQuickOrderLowStock() {
-    const lowStockItems = (state.inventoryItemsCache || []).filter(item => item.stock < item.min);
+    const lowStockItems = getScopedLowStockItems(state.inventoryItemsCache || []);
 
     if (lowStockItems.length === 0) {
-        showNotification("No low-stock items to reorder. All inventory levels are healthy!", false);
+        showNotification("No low-stock items to reorder. All stock levels are healthy!", false);
         return;
     }
 
     // Navigate to the new-request section
     showSection('new-request');
 
-    const reqDeptHidden = document.getElementById('req-department');
-    if (reqDeptHidden) reqDeptHidden.value = 'Store';
-    const reqDeptDisplay = document.getElementById('req-dept-display');
-    if (reqDeptDisplay) reqDeptDisplay.textContent = 'Store (Warehouse)';
+    if (hasHotelWideStockVisibility(state.userRole)) {
+        const reqDeptHidden = document.getElementById('req-department');
+        if (reqDeptHidden) reqDeptHidden.value = 'Store';
+        const reqDeptDisplay = document.getElementById('req-dept-display');
+        if (reqDeptDisplay) reqDeptDisplay.textContent = 'Store (Warehouse)';
+    }
 
     // Select Purchase Order (Supplier Restock) type after Store dept is set
     const reqTypePo = document.getElementById('req-type-po');
@@ -3343,13 +3418,12 @@ export function handleResetRolePermissions() {
 export async function handleMarkAllNotificationsRead() {
     if (!state.userId) return;
     try {
-        const normUserRole = normalizeRole(state.userRole);
         const unreadNotifs = (state.notificationsCache || []).filter(n => {
-            const isTarget = n.recipientRole === 'All' ||
-                normalizeRole(n.recipientRole) === normUserRole ||
-                (Array.isArray(n.recipientRoles) && n.recipientRoles.some(r => normalizeRole(r) === normUserRole)) ||
-                n.recipientUserId === state.userId ||
-                normUserRole === 'System Administrator';
+            const isTarget = isNotificationVisibleToUser(n, {
+                userId: state.userId,
+                userRole: state.userRole,
+                userDepartment: state.userDepartment
+            });
             const isRead = Array.isArray(n.readBy) && n.readBy.includes(state.userId);
             return isTarget && !isRead;
         });
