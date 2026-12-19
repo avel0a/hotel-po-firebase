@@ -1,4 +1,4 @@
-# Hotel PO & Store Inventory System (`v3.9.0`)
+# Hotel PO & Store Inventory System (`v3.9.1`)
 
 A role-based enterprise **Purchase Order, Store Requisition, Inventory Control & Executive Reporting** platform built with **Firebase Authentication**, **Cloud Firestore**, **Tailwind CSS**, **jsPDF**, and **Capacitor Android**, designed for hotel operations across departments, purchasing, warehouse/storekeeping, finance, and general management.
 
@@ -15,7 +15,7 @@ A role-based enterprise **Purchase Order, Store Requisition, Inventory Control &
 * **PO Price Amendments & Unquoted Items:** Unknown-price requests (`"I don't know price"`) and supplier quote hikes exceeding configurable tolerance (`priceAmendmentTolerancePct`, default 5%) or causing a department monthly budget overrun automatically escalate through `Amendment Pending` for GM sign-off.
 * **Expanded Units & Package Conversions:** Supports `Pcs` (labeled `Pcs (Pis)`), `Each`, `Kg`, `Gram`, `Liter`, `ml`, `Box`, `Pack`, `Carton`, `Bag`, `Bottle`, `Can`, `Roll`, `Set`, `Pair`, `Dozen`, `Sack`, `Tray`, plus custom unit entry and automatic package/metric price & stock scaling (`Gram <-> Kg`, `ml <-> Liter`, `Dozen = 12`).
 * **Executive Detailed Reports & Exports:** Multi-filter analytics (`From/To Date`, `Status`, `Requester`, `Flow Type`, `Department`, `Vendor`, text search), live KPI summary cards, monthly Period breakdown, Department & pro-rated Vendor Spend tables, actionable ledger rows (`View`, `PO PDF`, `GRN PDF`), Landscape **A4 PDF** export, and **UTF-8 Formula-Safe CSV** export.
-* **Accessible Responsive GUI & Native Android APK:** Collapsible sticky desktop navigation sidebar (`>= 1024px`), accessible slide-over drawer (`< 1024px`) with backdrop, `Escape` closing, keyboard focus indicators, `44px+` tap targets, light/dark modes, mobile quick-action dock, branded Hotel PO icon set, and Capacitor Android APK (`Hotel-PO-System-v3.9.0.apk`) with native `AndroidFileBridge` downloads.
+* **Accessible Responsive GUI & Native Android APK:** Collapsible sticky desktop navigation sidebar (`>= 1024px`), accessible slide-over drawer (`< 1024px`) with backdrop, `Escape` closing, keyboard focus indicators, `44px+` tap targets, light/dark modes, mobile quick-action dock, branded Hotel PO icon set, and Capacitor Android APK (`Hotel-PO-System-v3.9.1.apk`) with native `AndroidFileBridge` downloads.
 * **Plain-English Payment Terms & Multi-Level RBAC Settings:** Plain-language supplier payment options (`Cash on Delivery`, `Advance Payment`, `50% Advance / 50% on Delivery`, `Pay Within 7/15/30 Days`, `Monthly Credit (End of Month)`, `Bank Transfer on Invoice`, `Petty Cash Reimbursement` — with automatic legacy conversion) and a **6-category, 22-permission, 5-level** Settings Permissions Control matrix enforced in both UI and `firestore.rules`.
 * **Backup & Disaster Recovery:** Client-side **Web Crypto AES-256-GCM + PBKDF2** encrypted full-database `.json` backup/restore across 8 collections (`users`, `requests`, `inventory`, `stock_movements`, `budgets`, `departments`, `vendors`, `settings`), with optional encrypted Cloudinary upload.
 
@@ -94,4 +94,4 @@ cd android
 
 ---
 
-*Built for **Hotel Procurement & Store Operations** — v3.9.0 (Dec 2026)*
+*Built for **Hotel Procurement & Store Operations** — v3.9.1 (Dec 2026)*

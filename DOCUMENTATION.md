@@ -1,15 +1,15 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.9.0`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.9.1`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.9.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.9.1`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
 
 ---
 
 ## 1. System Architecture & Technology Stack
 
 ### Frontend & Mobile Shell
-* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.8.0`).
+* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.9.1`) and live RBAC listener re-scoping in `auth.js`.
 * **Accessible Responsive UI:**
   * Desktop (`>= 1024px`): Persistent collapsible `#app-sidebar` rail (`256px` expanded / `76px` compact icon rail, saved in `localStorage`) with semantic `<aside>` / `<nav>`, grouped links (`Workspace`, `Operations`, `Administration`), `.nav-label` spans, `aria-current="page"`, and `:focus-visible` outlines.
   * Tablet/Phone (`< 1024px`): Accessible slide-over drawer with interactive `#sidebar-backdrop`, `Escape` key handler + focus restoration, body scroll lock, and `< 768px` quick bottom navigation bar.
@@ -56,7 +56,7 @@ The system enforces separation of duties and financial audit controls across two
 | Approve POs & Amendments (`approve_requests`) | — | — | — | — | Yes | Yes |
 | Place POs, Multi-Vendor & Partial Qty Proposals | — | Yes | — | — | — | Yes |
 | Manage Vendors Directory (`manage_vendors`) | — | Yes | — | — | Yes | Yes |
-| Issue Store Stock & Receive POs (`manage_inventory`) | — | — | Yes | — | — | Yes |
+| Issue Store Stock & Receive POs (`issue_store_stock`, `receive_po_goods`, `manage_inventory`) | Granular | Granular | Yes | — | Granular | Yes |
 | Manage Budgets & View Executive Reports | — | Reports | Reports | Reports | Yes | Yes |
 | Manage Users, Branding & Encrypted Backups | — | — | — | — | Settings | Yes |
 
@@ -98,4 +98,4 @@ firebase deploy --only "hosting,firestore:rules"
 
 ---
 
-*Technical Documentation updated for v3.9.0 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.9.1 — Hotel PO System (`purchase-70a3f`).*

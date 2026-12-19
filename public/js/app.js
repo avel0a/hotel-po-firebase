@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state from './state.js?v=3.9.0';
-import { doc, getDoc } from './firebase.js?v=3.9.0';
-import { DEPARTMENTS, debounce } from './config.js?v=3.9.0';
+import state from './state.js?v=3.9.1';
+import { doc, getDoc } from './firebase.js?v=3.9.1';
+import { DEPARTMENTS, debounce } from './config.js?v=3.9.1';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -27,7 +27,7 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.9.0';
+} from './ui.js?v=3.9.1';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -44,8 +44,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.9.0';
-import { initializeFirebase } from './auth.js?v=3.9.0';
+} from './actions.js?v=3.9.1';
+import { initializeFirebase } from './auth.js?v=3.9.1';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up

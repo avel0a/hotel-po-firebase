@@ -269,17 +269,35 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ]
 };
 
+/** Inventory & Store workspace permissions (controls Store navigation, mobile dock tab, and Inventory view) */
+export const INVENTORY_ACCESS_PERMISSIONS = [
+    'manage_inventory',
+    'issue_store_stock',
+    'receive_po_goods',
+    'adjust_inventory_stock',
+    'delete_inventory_items',
+    'view_audit_logs'
+];
+
 /**
  * Determines whether a given request is a Purchase Order (Flow B) or Requisition (Flow A).
+ * Explicit 'Requisition' requestType takes precedence even when requested by Store or Purchasing staff.
  * @param {Object} req Request document data
  * @returns {boolean} True if purchase request / PO
  */
 export function isPurchaseRequest(req) {
     if (!req) return false;
-    return req.requestType === REQUEST_TYPES.PURCHASE ||
-           req.requestType === 'purchase' ||
-           req.requestType === 'Purchase Order' ||
-           req.isRestockOrder === true ||
+    if (req.requestType === REQUEST_TYPES.PURCHASE ||
+        req.requestType === 'purchase' ||
+        req.requestType === 'Purchase Order') {
+        return true;
+    }
+    if (req.requestType === REQUEST_TYPES.REQUISITION ||
+        req.requestType === 'requisition' ||
+        req.requestType === 'Requisition') {
+        return false;
+    }
+    return req.isRestockOrder === true ||
            req.department === 'Store' ||
            req.department === 'Purchasing';
 }
@@ -405,11 +423,17 @@ export function isDepartmentDirectPurchase(req = {}) {
 }
 
 /**
- * Normalizes legacy role aliases (e.g., 'Store Keeper' -> 'Storekeeper').
+ * Normalizes legacy role aliases and whitespace/casing variants (e.g., 'Store Keeper' / 'Store' -> 'Storekeeper').
  */
 export function normalizeRole(role) {
-    if (!role) return 'User';
-    return role === 'Store Keeper' ? 'Storekeeper' : role;
+    const clean = String(role || '').trim();
+    if (!clean) return 'User';
+    const lower = clean.toLowerCase();
+    if (lower === 'store keeper' || lower === 'storekeeper' || lower === 'store_keeper' || lower === 'store') {
+        return 'Storekeeper';
+    }
+    const exactRole = ROLES.find(r => r.toLowerCase() === lower);
+    return exactRole || clean;
 }
 
 /**

@@ -4,12 +4,12 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.9.0';
-import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.9.0';
+import state, { mergePaginatedCache } from './state.js?v=3.9.1';
+import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.9.1';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, setDoc, serverTimestamp, limit
-} from './firebase.js?v=3.9.0';
+} from './firebase.js?v=3.9.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -20,7 +20,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.9.0';
+} from './ui.js?v=3.9.1';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -182,6 +182,18 @@ async function loadUserProfile(user) {
     }
 }
 
+function getListenerScopeSignature(role) {
+    const canViewAllRequests = canUserViewAllRequests(role);
+    const canApproveAny = hasAnyApprovalPermission(role);
+    const canBudgets = hasPermission(role, 'view_budgets') || hasPermission(role, 'manage_budgets');
+    const canAuditMovements = hasPermission(role, 'view_audit_logs') || hasPermission(role, 'manage_inventory') || (canViewAllRequests && hasPermission(role, 'view_reports'));
+    const canUsersDir = canViewAllRequests || hasPermission(role, 'manage_users');
+    const canBackups = hasPermission(role, 'manage_backups');
+    return [normalizeRole(role), canViewAllRequests, canApproveAny, canBudgets, canAuditMovements, canUsersDir, canBackups].join('|');
+}
+
+let activeListenerScopeKey = '';
+
 /**
  * Attaches real-time Firestore listeners scoped by the signed-in user's permissions.
  * Uses bounded live queries (limit 500) plus cursor-based Load Older pagination so
@@ -189,6 +201,8 @@ async function loadUserProfile(user) {
  */
 function attachFirestoreListeners() {
     if (!state.userId) return;
+
+    activeListenerScopeKey = getListenerScopeSignature(state.userRole);
 
     state.unsubscribers.forEach(unsub => unsub());
     state.unsubscribers = [];
@@ -341,13 +355,32 @@ function attachFirestoreListeners() {
     }, error => console.error("Error listening to departments:", error));
     state.unsubscribers.push(deptsUnsub);
 
-    // Role Permissions Settings
+    // Role Permissions Settings — updates UI buttons live AND re-scopes listeners if role capabilities expanded/restricted
     const permUnsub = onSnapshot(doc(state.db, 'settings', 'permissions'), (snapshot) => {
         state.rolePermissions = snapshot.exists() ? snapshot.data() : {};
         updateUIVisibility();
         renderPermissionsMatrix();
-        renderInventory(state.inventoryItemsCache, document.getElementById('inventory-search')?.value || '');
+
+        const nextScopeKey = getListenerScopeSignature(state.userRole);
+        if (nextScopeKey !== activeListenerScopeKey) {
+            attachFirestoreListeners();
+            return;
+        }
+
+        const reqSearch = document.getElementById('my-requests-search')?.value || '';
+        const invSearch = document.getElementById('inventory-search')?.value || '';
+        const usersSearch = document.getElementById('users-search')?.value || '';
+        renderMyRequests(
+            state.allRequestsCache.filter(r => canViewAllRequests || r.createdBy === state.userId),
+            reqSearch
+        );
+        renderApprovals(state.allRequestsCache);
+        renderInventory(state.inventoryItemsCache, invSearch);
         renderStoreOperations();
+        applyReportFilters();
+        if (hasPermission(state.userRole, 'manage_users')) {
+            renderUsersTable(state.allUsersCache, usersSearch);
+        }
         updateSidebarBadges();
     }, error => console.error("Error listening to role permissions:", error));
     state.unsubscribers.push(permUnsub);

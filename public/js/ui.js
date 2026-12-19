@@ -3,10 +3,10 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.9.0';
-import { doc, getDoc } from './firebase.js?v=3.9.0';
+import state from './state.js?v=3.9.1';
+import { doc, getDoc } from './firebase.js?v=3.9.1';
 import {
-    DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK,
+    DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
@@ -14,7 +14,7 @@ import {
     getEffectiveRequestCost, isBudgetCountableRequest, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
     computeReportAnalytics, ALL_REQUEST_STATUSES
-} from './config.js?v=3.9.0';
+} from './config.js?v=3.9.1';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -303,7 +303,7 @@ export function updateUIVisibility() {
         'new-request': 'create_request',
         'approvals': ['approve_requests', 'approve_requisitions'],
         'budgeting': ['view_budgets', 'manage_budgets'],
-        'inventory': ['manage_inventory', 'issue_store_stock', 'receive_po_goods', 'adjust_inventory_stock', 'delete_inventory_items', 'view_audit_logs'],
+        'inventory': INVENTORY_ACCESS_PERMISSIONS,
         'vendors': ['view_vendors', 'manage_vendors'],
         'reports': 'view_reports',
         'user-management': 'manage_users',
@@ -363,7 +363,7 @@ export function updateUIVisibility() {
     const mobileApprovalsBtn = document.getElementById('mobile-nav-approvals');
     const mobileReportsBtn = document.getElementById('mobile-nav-reports');
     if (mobileStoreBtn && mobileApprovalsBtn && mobileReportsBtn) {
-        const canStore = hasPermission(state.userRole, 'manage_inventory');
+        const canStore = INVENTORY_ACCESS_PERMISSIONS.some(p => hasPermission(state.userRole, p));
         const canApprove = hasAnyApprovalPermission(state.userRole);
         const canReports = hasPermission(state.userRole, 'view_reports');
 
@@ -923,7 +923,13 @@ export function showItemModal(item = null) {
 
     const modalTitle = modal.querySelector('#modal-title');
     if (item) {
-        if (modalTitle) modalTitle.innerHTML = '<i class="fas fa-edit mr-2 text-hotel-accent"></i> Edit Inventory Item';
+        const canManageSku = hasPermission(state.userRole, 'manage_inventory');
+        const canAdjustStock = hasPermission(state.userRole, 'adjust_inventory_stock');
+        if (modalTitle) {
+            modalTitle.innerHTML = canManageSku
+                ? '<i class="fas fa-edit mr-2 text-hotel-accent"></i> Edit Inventory Item'
+                : '<i class="fas fa-balance-scale mr-2 text-hotel-accent"></i> Adjust Store Stock Count';
+        }
         modal.querySelector('#item-id').value = item.id;
         modal.querySelector('#item-prev-stock').value = item.stock ?? 0;
         modal.querySelector('#item-prev-price').value = item.price ?? 0;
@@ -931,7 +937,14 @@ export function showItemModal(item = null) {
         modal.querySelector('#item-category').value = item.category;
         modal.querySelector('#item-unit').value = item.unit || 'Each';
         modal.querySelector('#item-package-size').value = item.packageSize || 1;
-        const canAdjustStock = hasPermission(state.userRole, 'adjust_inventory_stock');
+        if (!canManageSku) {
+            ['#item-name', '#item-category', '#item-unit', '#item-unit-custom', '#item-package-size', '#item-min', '#item-price'].forEach(sel => {
+                const field = modal.querySelector(sel);
+                if (!field) return;
+                field.disabled = true;
+                field.classList.add('opacity-70', 'cursor-not-allowed');
+            });
+        }
         const stockEl = modal.querySelector('#item-stock');
         stockEl.value = item.stock;
         stockEl.readOnly = !canAdjustStock;
@@ -1970,8 +1983,10 @@ export function showReceiveGoodsModal(req) {
 
     const curr = escapeHtml(getHotelSettings().currency);
     const assignedVendors = extractRequestVendors(req);
-    const isDirectEligible = isPurchaseRequest(req) && Boolean(req.department && req.department !== 'Store' && req.department !== 'Purchasing');
-    const defaultDirectChecked = isDepartmentDirectPurchase(req);
+    const isDirectEligible = isPurchaseRequest(req) &&
+        Boolean(req.department && req.department !== 'Store' && req.department !== 'Purchasing') &&
+        hasPermission(state.userRole, 'issue_store_stock');
+    const defaultDirectChecked = isDirectEligible && isDepartmentDirectPurchase(req);
 
     const itemsRowsHtml = (req.items || []).map((item, idx) => {
         const orderedQty = Number(item.quantity || 0);
@@ -3617,8 +3632,9 @@ export function renderInventory(items, searchTerm = '') {
     const canIssueInv = hasPermission(state.userRole, 'issue_store_stock');
     const canAuditInv = hasPermission(state.userRole, 'view_audit_logs') || hasPermission(state.userRole, 'manage_inventory');
     const canEditSku = hasPermission(state.userRole, 'manage_inventory');
+    const canAdjustInv = hasPermission(state.userRole, 'adjust_inventory_stock');
     const canDeleteSku = hasPermission(state.userRole, 'delete_inventory_items');
-    const canEdit = canReceiveInv || canIssueInv || canAuditInv || canEditSku || canDeleteSku;
+    const canEdit = canReceiveInv || canIssueInv || canAuditInv || canEditSku || canAdjustInv || canDeleteSku;
     let itemsToDisplay = [...items];
 
     if (searchTerm) {
@@ -3670,7 +3686,7 @@ export function renderInventory(items, searchTerm = '') {
                     ${canReceiveInv ? `<button data-id="${safeId}" class="receive-item-btn p-1.5 text-emerald-600 hover:text-emerald-800 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded transition-colors" title="Receive / Fill Store (Stock In)"><i class="fas fa-arrow-circle-down"></i></button>` : ''}
                     ${canIssueInv ? `<button data-id="${safeId}" class="issue-item-btn p-1.5 text-blue-600 hover:text-blue-800 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 rounded transition-colors" title="Issue / Check Out stock to department" ${item.stock <= 0 ? 'disabled style="opacity: 0.35; cursor: not-allowed;"' : ''}><i class="fas fa-dolly"></i></button>` : ''}
                     ${canAuditInv ? `<button data-id="${safeId}" class="view-item-history-btn p-1.5 text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded transition-colors" aria-label="View history" title="View Audit Trail & Movement History"><i class="fas fa-history"></i></button>` : ''}
-                    ${canEditSku ? `<button data-id="${safeId}" class="edit-item-btn p-1.5 text-hotel-accent hover:text-hotel-secondary hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded transition-colors" aria-label="Edit item" title="Edit Item Details & Adjust Stock"><i class="fas fa-edit"></i></button>` : ''}
+                    ${(canEditSku || canAdjustInv) ? `<button data-id="${safeId}" class="edit-item-btn p-1.5 text-hotel-accent hover:text-hotel-secondary hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded transition-colors" aria-label="Edit item" title="${canEditSku ? 'Edit Item Details & Adjust Stock' : 'Adjust Store Stock Count'}"><i class="fas fa-edit"></i></button>` : ''}
                     ${canDeleteSku ? `<button data-id="${safeId}" class="delete-item-btn p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50 rounded transition-colors" aria-label="Delete item" title="Delete Item"><i class="fas fa-trash"></i></button>` : ''}
                 </div>
             </td>` : '';

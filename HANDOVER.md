@@ -1,9 +1,9 @@
-# Hotel Purchase Order & Inventory System — Handover Document (`v3.9.0`)
+# Hotel Purchase Order & Inventory System — Handover Document (`v3.9.1`)
 
 **Project Name:** Hotel PO System  
 **Firebase Project ID:** `purchase-70a3f`  
 **Live Production URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Latest Release Version:** `v3.9.0` (Web + Android APK `Hotel-PO-System-v3.9.0.apk`)
+**Latest Release Version:** `v3.9.1` (Web + Android APK `Hotel-PO-System-v3.9.1.apk`)
 
 ---
 
@@ -52,7 +52,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * Administrators open **Settings & Roles -> System Backup & Recovery** to download password-protected **AES-256-GCM encrypted `.json`** full database snapshots or optionally push encrypted backups to Cloudinary (unencrypted cloud uploads are blocked by policy in `backup.js`).
 
 ### Android APK Mobile Bridge
-* Official signed APK: `releases/Hotel-PO-System-v3.9.0.apk` (`versionCode 30900`).
+* Official signed APK: `releases/Hotel-PO-System-v3.9.1.apk` (`versionCode 30901`).
 * Uses `window.AndroidFileBridge` in `config.js` (`saveBlobFile`, `saveJsPdfDocument`) so PDFs (POs, GRNs, Reports), CSVs, and encrypted JSON backups save directly via Android Downloads/Files.
 
 ### Plain-English Payment Terms & Multi-Level RBAC Settings (`v3.9.0`)
@@ -63,7 +63,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ## 4. Security, Testing & Deployment Checklist
 
-* **Firestore Security Rules (`firestore.rules`):** Enforces active account verification, creator ownership on `Pending` cancellation and `Qty Consent Pending` responses, Finance Manager / GM segregation on requisitions vs POs, Purchasing isolation on `Ordered` / `Amendment Pending` / `Qty Consent Pending`, Storekeeper exclusivity on `inventory` and append-only `stock_movements`, and Admin restriction on `settings/backup`.
+* **Firestore Security Rules (`firestore.rules`):** Enforces active account verification, creator ownership on `Pending` cancellation and `Qty Consent Pending` responses, Finance Manager / GM segregation on requisitions vs POs, Purchasing isolation on `Ordered` / `Amendment Pending` / `Qty Consent Pending`, granular Store permissions (`issue_store_stock`, `receive_po_goods`, `adjust_inventory_stock`, `delete_inventory_items`) across `inventory`, append-only `stock_movements`, and `requests`, plus Admin restriction on `settings/backup`.
 * **Automated Pre-Deploy Checks:**
   ```powershell
   node --experimental-vm-modules tests/verify.mjs
@@ -81,4 +81,4 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
-*Handover document updated to v3.9.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
+*Handover document updated to v3.9.1 for Abel Amare — Hotel PO System (`purchase-70a3f`).*

@@ -25,8 +25,10 @@ service cloud.firestore {
     }
 
     function normalizedRole() {
-      let r = userData().get('role', 'User');
-      return r == 'Store Keeper' ? 'Storekeeper' : r;
+      let r = userData().get('role', 'User').trim();
+      return (r in ['Store Keeper', 'Storekeeper', 'storekeeper', 'store keeper', 'Store', 'store'])
+        ? 'Storekeeper'
+        : r;
     }
 
     function isAdminRole() {
@@ -58,9 +60,10 @@ service cloud.firestore {
     }
 
     function isPurchaseDoc(data) {
-      return data.get('requestType', '') in ['purchase', 'Purchase Order']
-          || data.get('isRestockOrder', false) == true
-          || data.get('department', '') in ['Store', 'Purchasing'];
+      let rt = data.get('requestType', '');
+      return rt in ['purchase', 'Purchase Order']
+          || (!(rt in ['requisition', 'Requisition']) &&
+              (data.get('isRestockOrder', false) == true || data.get('department', '') in ['Store', 'Purchasing']));
     }
 
     function permsPath() {
@@ -204,9 +207,19 @@ service cloud.firestore {
          invImmutableOk) ||
         (isPO &&
          resource.data.status in ['Ordered', 'Partially Received', 'Received', 'Partially Issued'] &&
-         request.resource.data.status in ['Received', 'Partially Received', 'Issued', 'Partially Issued'] &&
-         (checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) ||
-          checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper'])) &&
+         request.resource.data.status in ['Received', 'Partially Received'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) &&
+         invImmutableOk) ||
+        (isPO &&
+         resource.data.status in ['Received', 'Partially Issued'] &&
+         request.resource.data.status in ['Issued', 'Partially Issued'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
+         invImmutableOk) ||
+        (isPO &&
+         resource.data.status in ['Ordered', 'Partially Received'] &&
+         request.resource.data.status in ['Issued', 'Partially Issued'] &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
          invImmutableOk);
     }
 
@@ -219,7 +232,7 @@ service cloud.firestore {
         userId == request.auth.uid ||
         (isActiveUser() && (
           isAdminRole() ||
-          hasAnySimplePerm(['manage_users', 'view_all_requests'], ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper'])
+          hasAnySimplePerm(['manage_users', 'view_all_requests', 'manage_inventory', 'issue_store_stock', 'receive_po_goods', 'approve_requisitions', 'approve_requests'], ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper'])
         ))
       );
       allow create: if isAuthenticated() && (
@@ -283,7 +296,7 @@ service cloud.firestore {
     match /stock_movements/{movementId} {
       allow read: if isActiveUser() && (
         isAdminRole() ||
-        hasAnySimplePerm(['view_audit_logs', 'manage_inventory', 'view_all_requests'], ['Storekeeper', 'General Manager', 'Finance Manager', 'Purchasing'])
+        hasAnySimplePerm(['view_audit_logs', 'manage_inventory', 'issue_store_stock', 'receive_po_goods', 'adjust_inventory_stock', 'delete_inventory_items', 'view_all_requests'], ['Storekeeper', 'General Manager', 'Finance Manager', 'Purchasing'])
       );
       allow create: if isActiveUser() && (
         isAdminRole() ||

@@ -3,9 +3,9 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.9.0';
+import state, { mergePaginatedCache } from './state.js?v=3.9.1';
 import {
-    firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS,
+    firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
@@ -14,7 +14,7 @@ import {
     extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics,
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
     saveBlobFile, saveJsPdfDocument
-} from './config.js?v=3.9.0';
+} from './config.js?v=3.9.1';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -22,7 +22,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.9.0';
+} from './firebase.js?v=3.9.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -39,14 +39,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.9.0';
+} from './ui.js?v=3.9.1';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.9.0';
+} from './backup.js?v=3.9.1';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -1530,7 +1530,7 @@ export async function handleIssueRequisitionSubmit(e) {
                     newStock,
                     department: reqData.department || 'Store',
                     recipient,
-                    reason: `Issued ${toIssue} ${item.unit}${conversionFactor !== 1 ? ` (${deductBaseQty} ${invData.unit || 'units'})` : ''} for ${isPO ? 'PO' : 'Requisition'} #${reqId.substring(0, 8)}${issueNotes ? ' - ' + issueNotes : ''}`
+                    reason: `Issued ${toIssue} ${item.unit || invData.unit || 'units'}${conversionFactor !== 1 ? ` (${deductBaseQty} ${invData.unit || 'units'})` : ''} for ${isPO ? 'PO' : 'Requisition'} #${reqId.substring(0, 8)}${issueNotes ? ' - ' + issueNotes : ''}`
                 }));
 
                 updatedItems[i] = {
@@ -1612,7 +1612,12 @@ export async function handleReceiveGoodsSubmit(e) {
     const invoice = document.getElementById('receive-goods-invoice').value.trim();
     const receiveNotes = document.getElementById('receive-goods-notes').value.trim();
     const directIssueCb = document.getElementById('receive-goods-direct-issue');
-    const directIssue = Boolean(directIssueCb && directIssueCb.checked);
+    const requestedDirectIssue = Boolean(directIssueCb && directIssueCb.checked);
+    if (requestedDirectIssue && !hasPermission(state.userRole, 'issue_store_stock')) {
+        showNotification("You have permission to receive goods into Store, but issuing directly to departments requires the Issue Store Stock permission.", true);
+        return;
+    }
+    const directIssue = requestedDirectIssue;
     const directRecipient = (document.getElementById('receive-goods-recipient')?.value || '').trim();
 
     if (!reqId) {
@@ -2039,11 +2044,13 @@ export async function runOneTimeRequestAudit() {
  */
 export async function handleItemFormSubmit(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_inventory')) {
+    const itemId = document.getElementById('item-id').value;
+    const canManageSku = hasPermission(state.userRole, 'manage_inventory');
+    const canAdjustStockPerm = hasPermission(state.userRole, 'adjust_inventory_stock');
+    if (!canManageSku && !(itemId && canAdjustStockPerm)) {
         showNotification("You don't have permission to manage inventory items.", true);
         return;
     }
-    const itemId = document.getElementById('item-id').value;
     const itemName = document.querySelector('#item-modal #item-name').value.trim();
     const itemCategory = document.getElementById('item-category').value;
     const itemUnitSelect = document.getElementById('item-unit')?.value || 'Each';
@@ -2054,8 +2061,12 @@ export async function handleItemFormSubmit(e) {
     const itemMin = roundQty(document.getElementById('item-min').value);
     const itemPrice = Number(document.getElementById('item-price').value);
 
-    if (!itemName || isNaN(itemStock) || itemStock < 0 || isNaN(itemMin) || itemMin < 0 || isNaN(itemPrice) || itemPrice < 0) {
+    if (canManageSku && (!itemName || isNaN(itemStock) || itemStock < 0 || isNaN(itemMin) || itemMin < 0 || isNaN(itemPrice) || itemPrice < 0)) {
         showNotification("Please ensure all fields are valid (name not empty, stock/min/price non-negative).", true);
+        return;
+    }
+    if (!canManageSku && (isNaN(itemStock) || itemStock < 0)) {
+        showNotification("Please enter a valid non-negative physical stock count.", true);
         return;
     }
 
@@ -2079,76 +2090,87 @@ export async function handleItemFormSubmit(e) {
             const itemDocRef = doc(collectionRef, itemId);
 
             // Read live DB stock & price inside transaction to avoid stale DOM drift
-            const { stockDiff, livePrevStock, isIncrease, qtyChanged } = await runTransaction(state.db, async (transaction) => {
+            const { stockDiff, livePrevStock, isIncrease, qtyChanged, resolvedName, resolvedUnit } = await runTransaction(state.db, async (transaction) => {
                 const liveSnap = await transaction.get(itemDocRef);
                 if (!liveSnap.exists()) throw new ValidationError("Inventory item no longer exists.");
                 const liveData = liveSnap.data();
                 const prevStock = Number(liveData.stock || 0);
                 const prevPrice = Number(liveData.price || 0);
+                const effName = canManageSku ? itemName : (liveData.name || itemName);
+                const effCategory = canManageSku ? itemCategory : (liveData.category || 'Store');
+                const effUnit = canManageSku ? itemUnit : (liveData.unit || 'Each');
+                const effPrice = canManageSku ? itemPrice : prevPrice;
                 const diff = roundQty(itemStock - prevStock);
                 const inc = diff > 0;
                 const changed = Math.abs(diff);
 
-                if (changed >= 0.001 && !hasPermission(state.userRole, 'adjust_inventory_stock')) {
+                if (changed >= 0.001 && !canAdjustStockPerm) {
                     throw new ValidationError("You don't have permission to adjust physical stock quantities.");
                 }
+                if (!canManageSku && changed < 0.001) {
+                    throw new ValidationError("No change in stock quantity was entered.");
+                }
 
-                transaction.set(itemDocRef, itemData, { merge: true });
+                transaction.set(
+                    itemDocRef,
+                    canManageSku ? itemData : { stock: itemStock, updatedAt: serverTimestamp() },
+                    { merge: true }
+                );
 
                 if (changed >= 0.001) {
                     const defaultReason = inc
-                        ? `Physical recount / Stock increase (+${changed} ${itemUnit})`
-                        : `Physical recount / Stock decrease (-${changed} ${itemUnit})`;
+                        ? `Physical recount / Stock increase (+${changed} ${effUnit})`
+                        : `Physical recount / Stock decrease (-${changed} ${effUnit})`;
                     const fullReason = reasonInput
-                        ? `Manual Stock Adjustment (${inc ? '+' : '-'}${changed} ${itemUnit}): ${reasonInput}`
+                        ? `Manual Stock Adjustment (${inc ? '+' : '-'}${changed} ${effUnit}): ${reasonInput}`
                         : `Manual Stock Adjustment: ${defaultReason}`;
 
                     transaction.set(doc(collection(state.db, 'stock_movements')), buildMovementEntry({
                         itemId,
-                        itemName,
-                        category: itemCategory,
+                        itemName: effName,
+                        category: effCategory,
                         type: inc ? 'IN' : 'OUT',
                         quantity: changed,
                         previousStock: prevStock,
                         newStock: itemStock,
-                        unitPrice: itemPrice,
+                        unitPrice: effPrice,
                         department: 'Store',
                         recipient: inc ? 'Store Restock / Stock Recount' : 'Store Write-off / Stock Recount',
                         reason: fullReason
                     }));
-                } else if (prevPrice !== itemPrice) {
+                } else if (canManageSku && prevPrice !== effPrice) {
                     transaction.set(doc(collection(state.db, 'stock_movements')), buildMovementEntry({
                         itemId,
-                        itemName,
-                        category: itemCategory,
+                        itemName: effName,
+                        category: effCategory,
                         type: 'IN',
                         quantity: 0,
                         previousStock: prevStock,
                         newStock: itemStock,
-                        unitPrice: itemPrice,
+                        unitPrice: effPrice,
                         department: 'Store',
                         recipient: 'Store Price Revaluation',
-                        reason: `Unit valuation updated: ${formatMoney(prevPrice, curr)} ➔ ${formatMoney(itemPrice, curr)}${reasonInput ? ' (' + reasonInput + ')' : ''}`
+                        reason: `Unit valuation updated: ${formatMoney(prevPrice, curr)} ➔ ${formatMoney(effPrice, curr)}${reasonInput ? ' (' + reasonInput + ')' : ''}`
                     }));
                 }
 
-                return { stockDiff: diff, livePrevStock: prevStock, isIncrease: inc, qtyChanged: changed };
+                return { stockDiff: diff, livePrevStock: prevStock, isIncrease: inc, qtyChanged: changed, resolvedName: effName, resolvedUnit: effUnit };
             });
 
             if (qtyChanged >= 0.001) {
                 const defaultReason = isIncrease
-                    ? `Physical recount / Stock increase (+${qtyChanged} ${itemUnit})`
-                    : `Physical recount / Stock decrease (-${qtyChanged} ${itemUnit})`;
+                    ? `Physical recount / Stock increase (+${qtyChanged} ${resolvedUnit})`
+                    : `Physical recount / Stock decrease (-${qtyChanged} ${resolvedUnit})`;
                 await createInAppNotification({
                     recipientRole: 'General Manager',
-                    title: `Stock Adjustment: ${itemName}`,
-                    message: `${state.auth?.currentUser?.email || 'Storekeeper'} adjusted stock for "${itemName}": ${livePrevStock} ➔ ${itemStock} ${itemUnit} (${isIncrease ? '+' : '-'}${qtyChanged}). Reason: ${reasonInput || defaultReason}`,
+                    title: `Stock Adjustment: ${resolvedName}`,
+                    message: `${state.auth?.currentUser?.email || 'Storekeeper'} adjusted stock for "${resolvedName}": ${livePrevStock} ➔ ${itemStock} ${resolvedUnit} (${isIncrease ? '+' : '-'}${qtyChanged}). Reason: ${reasonInput || defaultReason}`,
                     type: 'info',
                     requestId: '',
                     requestType: '',
                     department: 'Store'
                 });
-                showNotification(`Item "${itemName}" updated. Stock adjustment (${isIncrease ? '+' : '-'}${qtyChanged} ${itemUnit}) logged to audit trail!`);
+                showNotification(`Item "${resolvedName}" updated. Stock adjustment (${isIncrease ? '+' : '-'}${qtyChanged} ${resolvedUnit}) logged to audit trail!`);
             } else {
                 showNotification("Item updated successfully!");
             }
@@ -3397,7 +3419,7 @@ export async function handleNotificationClick(notifId, requestId) {
         // Fallback navigation if request not found in recent memory cache
         if (hasAnyApprovalPermission(state.userRole)) {
             showSection('approvals');
-        } else if (normalizeRole(state.userRole) === 'Storekeeper') {
+        } else if (INVENTORY_ACCESS_PERMISSIONS.some(p => hasPermission(state.userRole, p))) {
             showSection('inventory');
         } else {
             showSection('my-requests');

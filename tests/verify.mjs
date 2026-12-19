@@ -18,6 +18,7 @@ import {
     normalizeRole,
     ROLES,
     DEFAULT_ROLE_PERMISSIONS,
+    INVENTORY_ACCESS_PERMISSIONS,
     isPurchaseRequest,
     COMMITTED_STATUSES,
     debounce,
@@ -119,16 +120,22 @@ console.log('✓ Package conversion, float precision, currency & debounce passed
 // 4. Role normalization & workflow classification
 assert.equal(normalizeRole('Store Keeper'), 'Storekeeper');
 assert.equal(normalizeRole('Storekeeper'), 'Storekeeper');
+assert.equal(normalizeRole('  storekeeper  '), 'Storekeeper');
+assert.equal(normalizeRole('Store'), 'Storekeeper');
 assert.equal(normalizeRole(null), 'User');
 assert.equal(isPurchaseRequest({ requestType: 'Purchase Order', department: 'Kitchen' }), true);
 assert.equal(isPurchaseRequest({ requestType: 'Requisition', department: 'Kitchen' }), false);
+assert.equal(isPurchaseRequest({ requestType: 'Requisition', department: 'Store' }), false);
+assert.equal(isPurchaseRequest({ requestType: 'Requisition', department: 'Purchasing' }), false);
+assert.equal(isPurchaseRequest({ department: 'Store' }), true);
+assert.ok(INVENTORY_ACCESS_PERMISSIONS.includes('issue_store_stock') && INVENTORY_ACCESS_PERMISSIONS.includes('receive_po_goods'));
 assert.ok(COMMITTED_STATUSES.includes('Ordered'));
 assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.9.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.9.0';
+// 5. Verify cache-buster consistency (?v=3.9.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.9.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);

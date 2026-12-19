@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.9.0">
+    <link rel="stylesheet" href="/css/styles.css?v=3.9.1">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -179,7 +179,7 @@
                                     </span>
                                 </button>
                             </li>
-                            <li class="requires-role" data-role="System Administrator, Storekeeper, Store Keeper, Purchasing">
+                            <li class="requires-role" data-permission="manage_inventory,issue_store_stock,receive_po_goods,adjust_inventory_stock,delete_inventory_items,view_audit_logs">
                                 <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors relative" data-section="inventory" title="Inventory & Store">
                                     <span class="nav-link-content flex items-center gap-3 min-w-0">
                                         <i class="fas fa-boxes w-5 text-center flex-shrink-0" aria-hidden="true"></i>
@@ -196,7 +196,7 @@
                                     </span>
                                 </button>
                             </li>
-                            <li class="requires-role" data-role="General Manager, System Administrator, Purchasing, Storekeeper, Store Keeper">
+                            <li class="requires-role" data-permission="view_reports">
                                 <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="reports" title="Reports">
                                     <span class="nav-link-content flex items-center gap-3 min-w-0">
                                         <i class="fas fa-chart-pie w-5 text-center flex-shrink-0" aria-hidden="true"></i>
@@ -619,7 +619,7 @@
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors" data-sort="stock">Stock <i class="fas fa-sort text-gray-400 ml-1"></i></th>
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Min. Level</th>
                                     <th class="px-3 md:px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Status</th>
-                                    <th class="px-3 md:px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider requires-role" data-permission="manage_inventory,issue_store_stock,receive_po_goods,delete_inventory_items,view_audit_logs">Actions</th>
+                                    <th class="px-3 md:px-4 py-3 text-right text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider requires-role" data-permission="manage_inventory,issue_store_stock,receive_po_goods,adjust_inventory_stock,delete_inventory_items,view_audit_logs">Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody id="inventory-table" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700"></tbody>
@@ -1212,6 +1212,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.9.0"></script>
+    <script type="module" src="/js/app.js?v=3.9.1"></script>
 </body>
 </html>
