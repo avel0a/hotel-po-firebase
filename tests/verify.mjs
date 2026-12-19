@@ -44,7 +44,8 @@ import {
     isNotificationVisibleToUser,
     getLockedStoreUnit,
     isUnitValidForStoreItem,
-    filterRequestsByMonth
+    filterRequestsByMonth,
+    resolveRequestItemUnitPrice
 } from '../public/js/config.js';
 import {
     BACKUP_ENVELOPE_FORMAT,
@@ -139,8 +140,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.10.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.10.0';
+// 5. Verify cache-buster consistency (?v=3.10.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.10.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -505,4 +506,30 @@ const monthFiltered = filterRequestsByMonth([
     { id: 'r_pending_ts', createdAt: null }
 ], decRef);
 assert.deepEqual(monthFiltered.map(r => r.id), ['r_dec', 'r_pending_ts']);
-console.log('✓ Unit lock, Dept Low Stock scoping, Notification isolation, VAT Inclusive/Exclusive & Monthly Dashboard checks passed');
+
+// Department Requisition locked Store catalog price checks (cannot edit Store price on Requisition)
+assert.equal(
+    resolveRequestItemUnitPrice({ submittedPrice: 999, invItem: { id: 'oil', price: 185 }, isRequisition: true }),
+    185
+);
+assert.equal(
+    resolveRequestItemUnitPrice({ submittedPrice: 50, invItem: null, isRequisition: true }),
+    0
+);
+assert.equal(
+    resolveRequestItemUnitPrice({ submittedPrice: 999, invItem: { id: 'oil', price: 185 }, isRequisition: true, priceUnknown: true }),
+    185
+);
+assert.equal(
+    resolveRequestItemUnitPrice({ submittedPrice: 240, invItem: { id: 'oil', price: 185 }, isRequisition: false }),
+    240
+);
+assert.equal(
+    resolveRequestItemUnitPrice({ submittedPrice: 240, invItem: { id: 'oil', price: 185 }, isRequisition: false, priceUnknown: true }),
+    0
+);
+const uiSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'ui.js'), 'utf8');
+const actionsSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'actions.js'), 'utf8');
+assert.ok(uiSrc.includes('export function syncRowPriceLock'), 'ui.js must expose syncRowPriceLock');
+assert.ok(actionsSrc.includes('resolveRequestItemUnitPrice('), 'actions.js must enforce authoritative Store catalog price on submission');
+console.log('✓ Unit lock, Dept price lock, Dept Low Stock scoping, Notification isolation, VAT Inclusive/Exclusive & Monthly Dashboard checks passed');

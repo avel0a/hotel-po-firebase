@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.10.0';
-import { doc, getDoc } from './firebase.js?v=3.10.0';
+import state from './state.js?v=3.10.1';
+import { doc, getDoc } from './firebase.js?v=3.10.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -15,8 +15,8 @@ import {
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
     computeReportAnalytics, ALL_REQUEST_STATUSES,
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
-    getLockedStoreUnit, filterRequestsByMonth
-} from './config.js?v=3.10.0';
+    getLockedStoreUnit, filterRequestsByMonth, resolveRequestItemUnitPrice
+} from './config.js?v=3.10.1';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -2886,6 +2886,7 @@ export function addRequestItemRow() {
         <div class="col-span-6 md:col-span-2">
             <label class="block md:hidden text-xs font-semibold text-gray-500 mb-1">Unit Price (${curr})</label>
             <input type="number" step="0.01" min="0" value="0.00" class="item-price w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md transition-colors duration-300 text-sm text-right" required>
+            <div class="item-price-lock-note ${isPoActive ? 'hidden' : ''} text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 font-medium"><i class="fas fa-lock mr-1"></i>Set by Store item</div>
             <label class="item-price-unknown-wrap ${isPoActive ? 'flex' : 'hidden'} items-center gap-1 mt-1 text-[11px] text-amber-700 dark:text-amber-300 font-medium cursor-pointer select-none" title="Select if you do not know the vendor price yet — Purchasing will get a quote">
                 <input type="checkbox" class="item-price-unknown rounded text-amber-600 focus:ring-amber-500">
                 <span>I don't know price</span>
@@ -2900,21 +2901,80 @@ export function addRequestItemRow() {
         </div>
     `;
     container.appendChild(itemRow);
+    syncRowPriceLock(itemRow);
     populateItemNameDatalist();
+}
+
+function isRequisitionTypeSelected() {
+    const reqRadio = document.getElementById('req-type-requisition');
+    if (reqRadio) return Boolean(reqRadio.checked);
+    const poRadio = document.getElementById('req-type-po');
+    if (poRadio) return !poRadio.checked;
+    return false;
+}
+
+export function syncRowPriceLock(row, matchedInvItem = null) {
+    if (!row) return;
+    const priceInput = row.querySelector('.item-price');
+    if (!priceInput) return;
+    const lockNote = row.querySelector('.item-price-lock-note');
+    const isReq = isRequisitionTypeSelected();
+    const invItem = matchedInvItem || (row.dataset.matchedItemId
+        ? (state.inventoryItemsCache || []).find(i => i.id === row.dataset.matchedItemId)
+        : null);
+
+    if (isReq) {
+        if (row.dataset.priceUnknown === 'true') {
+            row.dataset.priceUnknown = 'false';
+            const cb = row.querySelector('.item-price-unknown');
+            if (cb) cb.checked = false;
+        }
+        const storePrice = resolveRequestItemUnitPrice({
+            submittedPrice: 0,
+            invItem,
+            isRequisition: true
+        });
+        row.dataset.basePrice = storePrice;
+        priceInput.disabled = false;
+        priceInput.readOnly = true;
+        priceInput.required = true;
+        priceInput.tabIndex = -1;
+        priceInput.placeholder = '0.00';
+        priceInput.title = 'Store item price is set by Store catalog and cannot be edited on Department Requisitions.';
+        priceInput.value = Number(storePrice).toFixed(2);
+        priceInput.classList.remove('opacity-50');
+        priceInput.classList.add('bg-gray-100', 'dark:bg-gray-800', 'cursor-not-allowed', 'text-gray-600', 'dark:text-gray-300', 'font-semibold');
+        if (lockNote) {
+            lockNote.innerHTML = invItem
+                ? '<i class="fas fa-lock mr-1"></i>Store price locked'
+                : '<i class="fas fa-lock mr-1"></i>Set by Store item';
+            lockNote.classList.remove('hidden');
+        }
+        return;
+    }
+
+    const isUnknown = row.dataset.priceUnknown === 'true';
+    priceInput.readOnly = false;
+    priceInput.disabled = isUnknown;
+    priceInput.required = !isUnknown;
+    priceInput.tabIndex = isUnknown ? -1 : 0;
+    priceInput.title = isUnknown ? 'Quote TBD' : 'Enter estimated vendor unit price';
+    priceInput.classList.remove('cursor-not-allowed', 'text-gray-600', 'dark:text-gray-300', 'font-semibold');
+    priceInput.classList.toggle('opacity-50', isUnknown);
+    priceInput.classList.toggle('bg-gray-100', isUnknown);
+    priceInput.classList.toggle('dark:bg-gray-800', isUnknown);
+    if (lockNote) lockNote.classList.add('hidden');
 }
 
 export function handleItemPriceUnknownToggle(row, isUnknown) {
     if (!row) return;
+    const effectiveUnknown = !isRequisitionTypeSelected() && Boolean(isUnknown);
     const priceInput = row.querySelector('.item-price');
     const cb = row.querySelector('.item-price-unknown');
-    if (cb) cb.checked = Boolean(isUnknown);
-    row.dataset.priceUnknown = isUnknown ? 'true' : 'false';
+    if (cb) cb.checked = effectiveUnknown;
+    row.dataset.priceUnknown = effectiveUnknown ? 'true' : 'false';
     if (priceInput) {
-        priceInput.disabled = Boolean(isUnknown);
-        priceInput.required = !isUnknown;
-        priceInput.classList.toggle('opacity-50', Boolean(isUnknown));
-        priceInput.classList.toggle('bg-gray-100', Boolean(isUnknown));
-        if (isUnknown) {
+        if (effectiveUnknown) {
             priceInput.value = '';
             priceInput.placeholder = 'Quote TBD';
         } else {
@@ -2924,6 +2984,7 @@ export function handleItemPriceUnknownToggle(row, isUnknown) {
             priceInput.value = basePrice > 0 ? (basePrice * factor).toFixed(2) : '0.00';
         }
     }
+    syncRowPriceLock(row);
     updateItemSubtotal(row);
 }
 
@@ -3110,6 +3171,7 @@ export function handleItemRowNameChange(row) {
         if (unitNote) unitNote.classList.add('hidden');
     }
 
+    syncRowPriceLock(row, invItem);
     document.querySelectorAll('#items-container .item-row').forEach(r => validateRequestRowStock(r));
     updateItemSubtotal(row);
 }
@@ -3136,6 +3198,7 @@ export function handleItemRowUnitChange(row) {
             customUnitInput.required = false;
         }
         row.dataset.conversionFactor = "1";
+        syncRowPriceLock(row);
         validateRequestRowStock(row);
         updateItemSubtotal(row);
         return;
@@ -3152,6 +3215,7 @@ export function handleItemRowUnitChange(row) {
     row.dataset.conversionFactor = "1";
     if (unitNote) unitNote.classList.add('hidden');
 
+    syncRowPriceLock(row);
     validateRequestRowStock(row);
     updateItemSubtotal(row);
 }
@@ -3224,6 +3288,7 @@ export function syncReqTypeUI(selectedValue = null) {
         if (!isPo && row.dataset.priceUnknown === 'true') {
             handleItemPriceUnknownToggle(row, false);
         }
+        syncRowPriceLock(row);
         validateRequestRowStock(row);
     });
     if (!isPo) {

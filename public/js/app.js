@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state from './state.js?v=3.10.0';
-import { doc, getDoc } from './firebase.js?v=3.10.0';
-import { DEPARTMENTS, debounce } from './config.js?v=3.10.0';
+import state from './state.js?v=3.10.1';
+import { doc, getDoc } from './firebase.js?v=3.10.1';
+import { DEPARTMENTS, debounce } from './config.js?v=3.10.1';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -24,12 +24,12 @@ import {
     showStockLogModal, hideStockLogModal,
     showStockReconciliationModal, hideStockReconciliationModal,
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix, syncReqTypeUI,
-    handleItemRowNameChange, handleItemRowUnitChange, handleItemPriceUnknownToggle,
+    syncRowPriceLock, handleItemRowNameChange, handleItemRowUnitChange, handleItemPriceUnknownToggle,
     validateRequestRowStock,
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.10.0';
+} from './ui.js?v=3.10.1';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -46,8 +46,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.10.0';
-import { initializeFirebase } from './auth.js?v=3.10.0';
+} from './actions.js?v=3.10.1';
+import { initializeFirebase } from './auth.js?v=3.10.1';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -387,6 +387,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const itemPriceInput = e.target.closest('.item-price');
             if (itemPriceInput) {
                 const row = itemPriceInput.closest('.item-row');
+                const reqRadio = document.getElementById('req-type-requisition');
+                if (itemPriceInput.readOnly || (reqRadio && reqRadio.checked)) {
+                    syncRowPriceLock(row);
+                    updateItemSubtotal(row);
+                    return;
+                }
                 const customPrice = parseFloat(itemPriceInput.value) || 0;
                 const factor = parseFloat(row.dataset.conversionFactor) || 1;
                 // Keep basePrice synchronized with manual custom pricing

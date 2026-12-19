@@ -590,6 +590,21 @@ export function isUnitValidForStoreItem(requestedUnit, invItem) {
 }
 
 /**
+ * Resolves the authoritative unit price for a requested item.
+ * Department Requisitions are strictly locked to the Store catalog price (cannot be overridden).
+ */
+export function resolveRequestItemUnitPrice({ submittedPrice = 0, invItem = null, isRequisition = false, priceUnknown = false } = {}) {
+    if (isRequisition) {
+        if (!invItem) return 0;
+        const catalogPrice = Number(invItem.price);
+        return Number.isFinite(catalogPrice) && catalogPrice >= 0 ? catalogPrice : 0;
+    }
+    if (priceUnknown) return 0;
+    const raw = Number(submittedPrice);
+    return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+}
+
+/**
  * Computes line-item subtotal, clamped discount, VAT/tax amount (inclusive or exclusive), and grand total cleanly.
  * When taxIncluded is true (unmarked default on POs), entered item prices already include VAT so totalCost = taxableAmount
  * and taxAmount reports the VAT portion contained inside that total.

@@ -1,15 +1,15 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.10.0`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.10.1`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.10.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.10.1`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
 
 ---
 
 ## 1. System Architecture & Technology Stack
 
 ### Frontend & Mobile Shell
-* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.10.0`) and live RBAC listener re-scoping in `auth.js`.
+* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.10.1`) and live RBAC listener re-scoping in `auth.js`.
 * **Accessible Responsive UI:**
   * Desktop (`>= 1024px`): Persistent collapsible `#app-sidebar` rail (`256px` expanded / `76px` compact icon rail, saved in `localStorage`) with semantic `<aside>` / `<nav>`, grouped links (`Workspace`, `Operations`, `Administration`), `.nav-label` spans, `aria-current="page"`, and `:focus-visible` outlines.
   * Tablet/Phone (`< 1024px`): Accessible slide-over drawer with interactive `#sidebar-backdrop`, `Escape` key handler + focus restoration, body scroll lock, and `< 768px` quick bottom navigation bar.
@@ -89,6 +89,7 @@ Centralized constants and shared pure business logic reside in `public/js/config
 * `UNITS`, `UNIT_LABELS` (`Pcs` -> `'Pcs (Pis)'`), `DEFAULT_UNIT_MULTIPLIERS`, `getUnitConversionFactor`
 * `computeRequestTotals`, `computeBudgetImpact`, `evaluatePriceAmendment`, `extractRequestVendors`, `isDepartmentDirectPurchase`, `computeReportAnalytics`
 * `saveBlobFile`, `saveJsPdfDocument`
+* **Strict Unit & Catalog Price Enforcement:** `getLockedStoreUnit`, `isUnitValidForStoreItem`, `resolveRequestItemUnitPrice` (locks Department Requisition unit prices strictly to Store catalog pricing in both UI and submission)
 
 ### Verification Commands
 ```powershell
@@ -98,4 +99,4 @@ firebase deploy --only "hosting,firestore:rules"
 
 ---
 
-*Technical Documentation updated for v3.10.0 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.10.1 — Hotel PO System (`purchase-70a3f`).*

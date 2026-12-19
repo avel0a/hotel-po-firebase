@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.10.0';
+import state, { mergePaginatedCache } from './state.js?v=3.10.1';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -14,8 +14,9 @@ import {
     extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics,
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
     saveBlobFile, saveJsPdfDocument,
-    isNotificationVisibleToUser, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment
-} from './config.js?v=3.10.0';
+    isNotificationVisibleToUser, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
+    resolveRequestItemUnitPrice
+} from './config.js?v=3.10.1';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -23,7 +24,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.10.0';
+} from './firebase.js?v=3.10.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -41,14 +42,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.10.0';
+} from './ui.js?v=3.10.1';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.10.0';
+} from './backup.js?v=3.10.1';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -447,9 +448,6 @@ export async function handleRequestFormSubmit(e) {
         : (addVatMarked ? Math.max(0, Math.min(100, parseFloat(document.getElementById('req-tax-rate')?.value) || defaultVatPct)) : defaultVatPct);
     const taxIncluded = Boolean(!isRequisition && !addVatMarked);
     const discountAmount = isRequisition ? 0 : (parseFloat(document.getElementById('req-discount')?.value) || 0);
-    const totals = computeRequestTotals({ items: items.map(({ _submittedUnitRaw, ...clean }) => clean), taxRate, discountAmount, taxIncluded });
-    const unquotedItemCount = items.filter(i => i.priceUnknown).length;
-    const hasUnquotedItems = !isRequisition && unquotedItemCount > 0;
 
     if (!department || !priority || !requiredBy) {
         showNotification("Please fill in all required request details.", true);
@@ -503,7 +501,28 @@ export async function handleRequestFormSubmit(e) {
         }
     }
 
-    const sanitizedItems = items.map(({ _submittedUnitRaw, ...clean }) => clean);
+    const sanitizedItems = items.map(({ _submittedUnitRaw, ...clean }) => {
+        const invItem = (clean.itemId && liveInvById.get(clean.itemId)) || findInventoryItem(clean, { exactOnly: true });
+        const itemPriceUnknown = isRequisition ? false : Boolean(clean.priceUnknown);
+        const authoritativePrice = resolveRequestItemUnitPrice({
+            submittedPrice: clean.price,
+            invItem,
+            isRequisition,
+            priceUnknown: itemPriceUnknown
+        });
+        return {
+            ...clean,
+            itemId: invItem?.id || clean.itemId || null,
+            name: invItem?.name || clean.name,
+            price: authoritativePrice,
+            estimatedPrice: itemPriceUnknown ? null : authoritativePrice,
+            priceUnknown: itemPriceUnknown
+        };
+    });
+
+    const totals = computeRequestTotals({ items: sanitizedItems, taxRate, discountAmount, taxIncluded });
+    const unquotedItemCount = sanitizedItems.filter(i => i.priceUnknown).length;
+    const hasUnquotedItems = !isRequisition && unquotedItemCount > 0;
 
     const newRequest = {
         requestType,
