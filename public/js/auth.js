@@ -4,12 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.10.2';
-import { normalizeRole, DEFAULT_HOTEL_SETTINGS } from './config.js?v=3.10.2';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.11.0';
+import {
+    normalizeRole, DEFAULT_HOTEL_SETTINGS,
+    ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
+    getPresetDateRangeIso, validateDateRangeBounds
+} from './config.js?v=3.11.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
-    doc, collection, onSnapshot, query, where, orderBy, getDoc, setDoc, serverTimestamp, limit
-} from './firebase.js?v=3.10.2';
+    doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
+} from './firebase.js?v=3.11.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -20,7 +24,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.10.2';
+} from './ui.js?v=3.11.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -39,6 +43,27 @@ export async function initializeFirebase() {
 
 function resetDataCaches() {
     state.allRequestsCache = [];
+    state.activeRequestsCache = [];
+    state.monthRequestsCache = [];
+    state.myRequestsRangeCache = [];
+    state.myRequestsRangeLoaded = false;
+    state.myRequestsRangeFrom = '';
+    state.myRequestsRangeTo = '';
+    state.myRequestsRangeCapped = false;
+
+    state.reportsRangeCache = [];
+    state.reportsRangeLoaded = false;
+    state.reportsRangeFrom = '';
+    state.reportsRangeTo = '';
+    state.reportsRangeCapped = false;
+
+    state.dashboardPeriod = 'month';
+    state.dashboardRangeCache = [];
+    state.dashboardRangeLoaded = false;
+    state.dashboardRangeFrom = '';
+    state.dashboardRangeTo = '';
+    state.dashboardRangeCapped = false;
+
     state.requestsLiveCache = [];
     state.requestsOlderCache = [];
     state.requestsHasMore = false;
@@ -51,6 +76,10 @@ function resetDataCaches() {
     state.vendorsCache = [];
 
     state.stockMovementsCache = [];
+    state.stockMovementsRangeLoaded = false;
+    state.stockMovementsRangeFrom = '';
+    state.stockMovementsRangeTo = '';
+    state.stockMovementsRangeCapped = false;
     state.stockMovementsLiveCache = [];
     state.stockMovementsOlderCache = [];
     state.stockMovementsHasMore = false;
@@ -207,12 +236,35 @@ function attachFirestoreListeners() {
     state.unsubscribers.forEach(unsub => unsub());
     state.unsubscribers = [];
 
+    state.activeRequestsCache = [];
+    state.monthRequestsCache = [];
+    state.myRequestsRangeCache = [];
+    state.myRequestsRangeLoaded = false;
+    state.myRequestsRangeFrom = '';
+    state.myRequestsRangeTo = '';
+    state.myRequestsRangeCapped = false;
+    state.reportsRangeCache = [];
+    state.reportsRangeLoaded = false;
+    state.reportsRangeFrom = '';
+    state.reportsRangeTo = '';
+    state.reportsRangeCapped = false;
+    state.dashboardRangeCache = [];
+    state.dashboardRangeLoaded = false;
+    state.dashboardRangeFrom = '';
+    state.dashboardRangeTo = '';
+    state.dashboardRangeCapped = false;
+
     state.requestsLiveCache = [];
     state.requestsOlderCache = [];
     state.requestsHasMore = false;
     state.requestsLastDoc = null;
     state.requestsDidPaginateOlder = false;
 
+    state.stockMovementsCache = [];
+    state.stockMovementsRangeLoaded = false;
+    state.stockMovementsRangeFrom = '';
+    state.stockMovementsRangeTo = '';
+    state.stockMovementsRangeCapped = false;
     state.stockMovementsLiveCache = [];
     state.stockMovementsOlderCache = [];
     state.stockMovementsHasMore = false;
@@ -233,38 +285,11 @@ function attachFirestoreListeners() {
         return Number.isFinite(parsed) ? parsed : 0;
     };
 
-    // Normal users query only by createdBy (single-field index) so requests load immediately
-    // without composite-index delays and include legacy docs lacking createdAt.
-    const requestsQuery = canViewAllRequests
-        ? query(
-            collection(state.db, 'requests'),
-            orderBy("createdAt", "desc"),
-            limit(state.requestsPageSize)
-        )
-        : query(
-            collection(state.db, 'requests'),
-            where("createdBy", "==", state.userId)
-        );
-
-    const reqUnsub = onSnapshot(requestsQuery, (snapshot) => {
-        const liveRows = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        if (!canViewAllRequests) {
-            liveRows.sort((a, b) => getCreatedAtMs(b) - getCreatedAtMs(a));
-            state.requestsHasMore = false;
-            state.requestsLastDoc = null;
-        } else if (!state.requestsDidPaginateOlder) {
-            state.requestsHasMore = snapshot.docs.length >= state.requestsPageSize;
-            state.requestsLastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
-        }
-        state.requestsLiveCache = liveRows;
-        state.allRequestsCache = mergePaginatedCache(state.requestsLiveCache, state.requestsOlderCache);
-
+    const renderAfterRequestsChange = () => {
+        state.allRequestsCache = rebuildMergedRequestsCache(state);
         const searchVal = document.getElementById('my-requests-search')?.value || '';
         renderDashboard(state.allRequestsCache);
-        renderMyRequests(
-            state.allRequestsCache.filter(r => canViewAllRequests || r.createdBy === state.userId),
-            searchVal
-        );
+        renderMyRequests(null, searchVal);
         renderBudgets(state.budgetsCache, state.allRequestsCache);
         if (canApproveAny || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
             renderApprovals(state.allRequestsCache);
@@ -274,11 +299,58 @@ function attachFirestoreListeners() {
         applyReportFilters();
         updateSidebarBadges();
         renderStoreOperations();
+    };
+
+    // Spark-safe bounded listener:
+    // - Managers/Store/Purchasing listen ONLY to active/in-flight requests (not 500 completed docs)
+    // - Normal users listen ONLY to their own newest 40 requests using the (createdBy, createdAt) index
+    const requestsQuery = canViewAllRequests
+        ? query(
+            collection(state.db, 'requests'),
+            where('status', 'in', ACTIVE_WORKFLOW_STATUSES),
+            limit(SPARK_QUERY_LIMITS.STARTUP_ACTIVE)
+        )
+        : query(
+            collection(state.db, 'requests'),
+            where('createdBy', '==', state.userId),
+            orderBy('createdAt', 'desc'),
+            limit(SPARK_QUERY_LIMITS.STARTUP_USER_RECENT)
+        );
+
+    const reqUnsub = onSnapshot(requestsQuery, (snapshot) => {
+        const liveRows = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        liveRows.sort((a, b) => getCreatedAtMs(b) - getCreatedAtMs(a));
+        state.requestsHasMore = false;
+        state.requestsLastDoc = null;
+        state.activeRequestsCache = liveRows;
+        state.requestsLiveCache = liveRows;
+        renderAfterRequestsChange();
     }, error => {
         console.error("Error listening to requests:", error);
         showNotification("Error fetching requests. Check permissions or database indexes.", true);
     });
     state.unsubscribers.push(reqUnsub);
+
+    // One-time bounded This Month read for Manager/Store Dashboard & Current Month Budgets (avoids re-reading completed docs on every snapshot)
+    if (canViewAllRequests) {
+        const monthPreset = getPresetDateRangeIso('month');
+        const monthBounds = validateDateRangeBounds(monthPreset.fromDate, monthPreset.toDate);
+        if (monthBounds.valid) {
+            const monthQ = query(
+                collection(state.db, 'requests'),
+                where('createdAt', '>=', Timestamp.fromDate(monthBounds.startDate)),
+                where('createdAt', '<=', Timestamp.fromDate(monthBounds.endDate)),
+                orderBy('createdAt', 'desc'),
+                limit(SPARK_QUERY_LIMITS.DASHBOARD_MONTH)
+            );
+            getDocs(monthQ).then((snap) => {
+                state.monthRequestsCache = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                renderAfterRequestsChange();
+            }).catch((err) => {
+                console.warn("Could not load current month dashboard summary:", err);
+            });
+        }
+    }
 
     // Inventory (active staff need catalog read for item lookup & requisition validation)
     const invUnsub = onSnapshot(query(collection(state.db, 'inventory'), orderBy("name")), (snapshot) => {
@@ -312,27 +384,9 @@ function attachFirestoreListeners() {
     }, error => console.error("Error listening to vendors:", error));
     state.unsubscribers.push(vendorsUnsub);
 
-    // Stock Movements Audit Trail (restricted to Storekeeper, full-request Reports, GM, Finance Manager, Admin)
-    // Bounded to latest 500 movements live tail + cursor Load More pagination
-    if (hasPermission(state.userRole, 'view_audit_logs') || hasPermission(state.userRole, 'manage_inventory') || (canViewAllRequests && hasPermission(state.userRole, 'view_reports')) || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
-        const movementsQuery = query(
-            collection(state.db, 'stock_movements'),
-            orderBy("timestamp", "desc"),
-            limit(state.stockMovementsPageSize)
-        );
-        const movementsUnsub = onSnapshot(movementsQuery, (snapshot) => {
-            state.stockMovementsLiveCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-            if (!state.stockMovementsDidPaginateOlder) {
-                state.stockMovementsHasMore = snapshot.docs.length >= state.stockMovementsPageSize;
-                state.stockMovementsLastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
-            }
-            state.stockMovementsCache = mergePaginatedCache(state.stockMovementsLiveCache, state.stockMovementsOlderCache);
-            renderStockMovements(state.stockMovementsCache);
-        }, error => console.error("Error listening to stock movements:", error));
-        state.unsubscribers.push(movementsUnsub);
-    } else {
-        state.stockMovementsCache = [];
-    }
+    // Stock Movements Audit Trail is queried on-demand by Date Range inside Stock Log & Reconciliation
+    // (avoids 500 startup reads per login to stay safely under Spark plan daily read limits).
+    state.stockMovementsCache = [];
 
     // Users directory (for privileged roles and report filters)
     if (canViewAllRequests || hasPermission(state.userRole, 'manage_users') || normRole === 'System Administrator') {
@@ -432,11 +486,11 @@ function attachFirestoreListeners() {
         updateAdminBackupReminder();
     }
 
-    // In-App Notifications (latest 40 notifications)
+    // In-App Notifications (latest 20 notifications — bounded to preserve Spark read quota)
     const notifsQuery = query(
         collection(state.db, 'notifications'),
         orderBy('createdAt', 'desc'),
-        limit(40)
+        limit(SPARK_QUERY_LIMITS.NOTIFICATIONS)
     );
     const notifsUnsub = onSnapshot(notifsQuery, (snapshot) => {
         state.notificationsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));

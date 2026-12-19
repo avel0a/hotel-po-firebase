@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state from './state.js?v=3.10.2';
-import { doc, getDoc } from './firebase.js?v=3.10.2';
-import { DEPARTMENTS, debounce, isRequiredByDateValid } from './config.js?v=3.10.2';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.11.0';
+import { doc, getDoc } from './firebase.js?v=3.11.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.11.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -29,7 +29,7 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.10.2';
+} from './ui.js?v=3.11.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -41,13 +41,14 @@ import {
     handleSaveHotelSettings, handleMarkAllNotificationsRead, handleNotificationClick,
     handleBaselineOpeningStock,
     loadMoreRequests, loadMoreStockMovements,
+    loadMyRequestsByDateRange, loadReportsByDateRange, loadDashboardByDateRange, loadStockMovementsByDateRange,
     handleSaveBackupConfig, handleDownloadBackup, handleUploadCloudinaryBackup,
     handleInspectLocalBackupFile, handleLoadCloudinaryBackup,
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.10.2';
-import { initializeFirebase } from './auth.js?v=3.10.2';
+} from './actions.js?v=3.11.0';
+import { initializeFirebase } from './auth.js?v=3.11.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -169,10 +170,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // --- Report Controls ---
+    // --- Report Controls (Date-Range Gated for Spark Plan Quota) ---
     document.getElementById('apply-report-filters-btn').addEventListener('click', () => {
-        state.reportsUiPage = 1;
-        applyReportFilters();
+        const fromDate = document.getElementById('from-date-filter')?.value || '';
+        const toDate = document.getElementById('to-date-filter')?.value || '';
+        if (!state.reportsRangeLoaded || state.reportsRangeFrom !== fromDate || state.reportsRangeTo !== toDate) {
+            loadReportsByDateRange(fromDate, toDate);
+        } else {
+            state.reportsUiPage = 1;
+            applyReportFilters();
+        }
     });
     const resetReportBtn = document.getElementById('reset-report-filters-btn');
     if (resetReportBtn) {
@@ -181,13 +188,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 const el = document.getElementById(id);
                 if (el) el.value = '';
             });
+            state.reportsRangeCache = [];
+            state.reportsRangeLoaded = false;
+            state.reportsRangeFrom = '';
+            state.reportsRangeTo = '';
+            state.reportsRangeCapped = false;
             state.reportsUiPage = 1;
+            state.allRequestsCache = rebuildMergedRequestsCache(state);
             applyReportFilters();
         });
     }
     ['status-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('change', () => {
+            if (!state.reportsRangeLoaded) return;
             state.reportsUiPage = 1;
             applyReportFilters();
         });
@@ -197,12 +211,42 @@ document.addEventListener('DOMContentLoaded', () => {
         reportSearchEl.addEventListener('input', () => {
             clearTimeout(reportSearchEl._debounceTimer);
             reportSearchEl._debounceTimer = setTimeout(() => {
+                if (!state.reportsRangeLoaded) return;
                 state.reportsUiPage = 1;
                 applyReportFilters();
             }, 180);
         });
     }
     document.getElementById('download-pdf-btn').addEventListener('click', downloadReportPdf);
+
+    // --- My Requests / Purchases Date Range Controls (Spark Plan Quota) ---
+    const loadMyReqRangeBtn = document.getElementById('load-my-requests-range-btn');
+    if (loadMyReqRangeBtn) {
+        loadMyReqRangeBtn.addEventListener('click', () => {
+            const fromDate = document.getElementById('my-requests-from-date')?.value || '';
+            const toDate = document.getElementById('my-requests-to-date')?.value || '';
+            loadMyRequestsByDateRange(fromDate, toDate);
+        });
+    }
+    const resetMyReqRangeBtn = document.getElementById('reset-my-requests-range-btn');
+    if (resetMyReqRangeBtn) {
+        resetMyReqRangeBtn.addEventListener('click', () => {
+            const fEl = document.getElementById('my-requests-from-date');
+            const tEl = document.getElementById('my-requests-to-date');
+            const sEl = document.getElementById('my-requests-search');
+            if (fEl) fEl.value = '';
+            if (tEl) tEl.value = '';
+            if (sEl) sEl.value = '';
+            state.myRequestsRangeCache = [];
+            state.myRequestsRangeLoaded = false;
+            state.myRequestsRangeFrom = '';
+            state.myRequestsRangeTo = '';
+            state.myRequestsRangeCapped = false;
+            state.myRequestsUiPage = 1;
+            state.allRequestsCache = rebuildMergedRequestsCache(state);
+            renderMyRequests(null, '');
+        });
+    }
 
     // --- Admin Backup & Cloudinary Controls ---
     const saveBackupCfgBtn = document.getElementById('save-backup-config-btn');
@@ -241,15 +285,30 @@ document.addEventListener('DOMContentLoaded', () => {
         renderDashboard(state.allRequestsCache);
     });
 
-    // --- Dashboard Monthly / All-Time Period Toggle & Department Low Stock Modal ---
+    // --- Dashboard Monthly / Bounded Date Range Toggle & Department Low Stock Modal ---
     document.querySelectorAll('.dashboard-scope-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            state.dashboardPeriod = btn.dataset.scope === 'all' ? 'all' : 'month';
+            state.dashboardPeriod = btn.dataset.scope === 'range' ? 'range' : 'month';
+            if (state.dashboardPeriod === 'range' && !state.dashboardRangeLoaded) {
+                const preset = getPresetDateRangeIso('month');
+                const fEl = document.getElementById('dashboard-from-date');
+                const tEl = document.getElementById('dashboard-to-date');
+                if (fEl && !fEl.value) fEl.value = preset.fromDate;
+                if (tEl && !tEl.value) tEl.value = preset.toDate;
+            }
             renderDashboard(state.allRequestsCache);
             updateStats(state.allRequestsCache, state.inventoryItemsCache);
             renderDashboardCharts(state.allRequestsCache);
         });
     });
+    const dashLoadRangeBtn = document.getElementById('dashboard-load-range-btn');
+    if (dashLoadRangeBtn) {
+        dashLoadRangeBtn.addEventListener('click', () => {
+            const fromDate = document.getElementById('dashboard-from-date')?.value || '';
+            const toDate = document.getElementById('dashboard-to-date')?.value || '';
+            loadDashboardByDateRange(fromDate, toDate);
+        });
+    }
 
     const lowStockStatCard = document.getElementById('low-stock-stat-card');
     if (lowStockStatCard) {
@@ -594,6 +653,52 @@ document.addEventListener('DOMContentLoaded', () => {
         // View Stock Reconciliation (header & report buttons via delegation)
         if (e.target.closest('#view-stock-reconciliation-btn') || e.target.closest('#report-stock-reconciliation-btn')) {
             showStockReconciliationModal();
+            return;
+        }
+
+        // Shared Date-Range quick preset & modal range query triggers (Spark Plan guard)
+        const presetBtn = e.target.closest('.date-range-preset-btn');
+        if (presetBtn) {
+            const target = presetBtn.dataset.target;
+            const preset = presetBtn.dataset.preset;
+            const { fromDate, toDate } = getPresetDateRangeIso(preset);
+            if (target === 'my-requests') {
+                const fEl = document.getElementById('my-requests-from-date');
+                const tEl = document.getElementById('my-requests-to-date');
+                if (fEl) fEl.value = fromDate;
+                if (tEl) tEl.value = toDate;
+                loadMyRequestsByDateRange(fromDate, toDate);
+            } else if (target === 'reports') {
+                const fEl = document.getElementById('from-date-filter');
+                const tEl = document.getElementById('to-date-filter');
+                if (fEl) fEl.value = fromDate;
+                if (tEl) tEl.value = toDate;
+                loadReportsByDateRange(fromDate, toDate);
+            } else if (target === 'stock-log') {
+                const fEl = document.getElementById('stock-log-from-date');
+                const tEl = document.getElementById('stock-log-to-date');
+                if (fEl) fEl.value = fromDate;
+                if (tEl) tEl.value = toDate;
+                loadStockMovementsByDateRange(fromDate, toDate, { targetView: 'log' });
+            } else if (target === 'recon') {
+                const fEl = document.getElementById('recon-from-date');
+                const tEl = document.getElementById('recon-to-date');
+                if (fEl) fEl.value = fromDate;
+                if (tEl) tEl.value = toDate;
+                loadStockMovementsByDateRange(fromDate, toDate, { targetView: 'recon' });
+            }
+            return;
+        }
+        if (e.target.closest('#load-stock-log-range-btn')) {
+            const fromDate = document.getElementById('stock-log-from-date')?.value || '';
+            const toDate = document.getElementById('stock-log-to-date')?.value || '';
+            loadStockMovementsByDateRange(fromDate, toDate, { targetView: 'log' });
+            return;
+        }
+        if (e.target.closest('#load-recon-range-btn')) {
+            const fromDate = document.getElementById('recon-from-date')?.value || '';
+            const toDate = document.getElementById('recon-to-date')?.value || '';
+            loadStockMovementsByDateRange(fromDate, toDate, { targetView: 'recon' });
             return;
         }
 

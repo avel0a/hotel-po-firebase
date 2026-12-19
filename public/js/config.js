@@ -34,6 +34,24 @@ export const REQUEST_TYPES = {
     PURCHASE: 'purchase'
 };
 
+/** Active (non-terminal) request statuses kept live via bounded startup listeners */
+export const ACTIVE_WORKFLOW_STATUSES = [
+    'Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending',
+    'Ordered', 'Partially Received', 'Partially Issued'
+];
+
+/** Conservative Firestore read caps to protect the Firebase Spark daily read quota (50,000/day) */
+export const SPARK_QUERY_LIMITS = {
+    STARTUP_ACTIVE: 150,
+    STARTUP_USER_RECENT: 40,
+    DASHBOARD_MONTH: 150,
+    DASHBOARD_RANGE: 250,
+    MY_REQUESTS_RANGE: 250,
+    REPORTS_RANGE: 500,
+    MOVEMENTS_RANGE: 300,
+    NOTIFICATIONS: 20
+};
+
 /** Flow A: Department Requisition lifecycle statuses */
 export const REQUISITION_STATUSES = ['Pending', 'Approved', 'Partially Issued', 'Issued', 'Rejected', 'Cancelled'];
 
@@ -632,6 +650,101 @@ export function isRequiredByDateValid(dateStr, refDate = new Date()) {
     }
     const todayIso = getLocalDateIsoString(refDate);
     return Boolean(todayIso && raw >= todayIso);
+}
+
+/**
+ * Builds YYYY-MM-DD preset range strings in local calendar time ('today', '7d', 'month', 'prev_month').
+ */
+export function getPresetDateRangeIso(preset = 'month', refDate = new Date()) {
+    const base = refDate instanceof Date ? new Date(refDate.getTime()) : new Date(refDate);
+    if (Number.isNaN(base.getTime())) return { fromDate: '', toDate: '' };
+    const toDate = getLocalDateIsoString(base);
+
+    if (preset === 'today') {
+        return { fromDate: toDate, toDate };
+    }
+    if (preset === '7d') {
+        const start = new Date(base.getFullYear(), base.getMonth(), base.getDate() - 6);
+        return { fromDate: getLocalDateIsoString(start), toDate };
+    }
+    if (preset === '30d') {
+        const start = new Date(base.getFullYear(), base.getMonth(), base.getDate() - 29);
+        return { fromDate: getLocalDateIsoString(start), toDate };
+    }
+    if (preset === 'prev_month') {
+        const firstPrev = new Date(base.getFullYear(), base.getMonth() - 1, 1);
+        const lastPrev = new Date(base.getFullYear(), base.getMonth(), 0);
+        return { fromDate: getLocalDateIsoString(firstPrev), toDate: getLocalDateIsoString(lastPrev) };
+    }
+    const firstCur = new Date(base.getFullYear(), base.getMonth(), 1);
+    return { fromDate: getLocalDateIsoString(firstCur), toDate };
+}
+
+/**
+ * Validates user-supplied From / To YYYY-MM-DD strings and returns exact local day boundaries
+ * plus span guard so queries never run unbounded across years on the Spark plan.
+ */
+export function validateDateRangeBounds(fromDate, toDate, { maxDays = 366 } = {}) {
+    const parseParts = (str) => {
+        const raw = String(str || '').trim();
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+        if (!m) return null;
+        const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+        const dt = new Date(y, mo - 1, d);
+        if (dt.getFullYear() !== y || (dt.getMonth() + 1) !== mo || dt.getDate() !== d) return null;
+        return { raw, start: new Date(y, mo - 1, d, 0, 0, 0, 0), end: new Date(y, mo - 1, d, 23, 59, 59, 999) };
+    };
+
+    const pFrom = parseParts(fromDate);
+    const pTo = parseParts(toDate);
+    if (!pFrom || !pTo) {
+        return { valid: false, error: 'Please select both From Date and To Date.' };
+    }
+    if (pFrom.start.getTime() > pTo.start.getTime()) {
+        return { valid: false, error: 'From Date cannot be later than To Date.' };
+    }
+    const spanDays = Math.round((pTo.start.getTime() - pFrom.start.getTime()) / 86400000) + 1;
+    if (maxDays > 0 && spanDays > maxDays) {
+        return { valid: false, error: `Date range cannot exceed ${maxDays} days to stay within Firestore Spark read limits.` };
+    }
+    return {
+        valid: true,
+        error: '',
+        fromDate: pFrom.raw,
+        toDate: pTo.raw,
+        startDate: pFrom.start,
+        endDate: pTo.end,
+        spanDays
+    };
+}
+
+/**
+ * Resolves a JS timestamp in ms from Firestore Timestamp, Date, ISO string, or null.
+ */
+function resolveCreatedMs(record) {
+    const ts = record?.createdAt ?? record?.timestamp;
+    if (!ts) return null;
+    if (typeof ts.toDate === 'function') return ts.toDate().getTime();
+    if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+    if (ts instanceof Date) return ts.getTime();
+    const ms = Date.parse(String(ts));
+    return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Filters requests or movement records inclusively within [fromDate, toDate] local calendar days.
+ */
+export function filterRequestsByDateRange(records = [], fromDate, toDate) {
+    const bounds = validateDateRangeBounds(fromDate, toDate, { maxDays: 3660 });
+    if (!bounds.valid) return [];
+    const startMs = bounds.startDate.getTime();
+    const endMs = bounds.endDate.getTime();
+    return (records || []).filter(r => {
+        if (!r) return false;
+        const ms = resolveCreatedMs(r);
+        if (ms === null) return false;
+        return ms >= startMs && ms <= endMs;
+    });
 }
 
 /**

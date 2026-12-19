@@ -34,15 +34,39 @@ const state = {
     backupLogsCache: [],
     pendingRestoreData: null,
 
-    // Firestore bounded live tails + cursor pagination (prevents UI freezing at scale)
-    requestsPageSize: 500,
+    // Firestore bounded live queues + user-selected Date Range caches (Spark Plan read guard)
+    requestsPageSize: 150,
+    activeRequestsCache: [],
+    monthRequestsCache: [],
+    myRequestsRangeCache: [],
+    myRequestsRangeLoaded: false,
+    myRequestsRangeFrom: '',
+    myRequestsRangeTo: '',
+    myRequestsRangeCapped: false,
+
+    reportsRangeCache: [],
+    reportsRangeLoaded: false,
+    reportsRangeFrom: '',
+    reportsRangeTo: '',
+    reportsRangeCapped: false,
+
+    dashboardRangeCache: [],
+    dashboardRangeLoaded: false,
+    dashboardRangeFrom: '',
+    dashboardRangeTo: '',
+    dashboardRangeCapped: false,
+
     requestsLiveCache: [],
     requestsOlderCache: [],
     requestsHasMore: false,
     requestsLastDoc: null,
     requestsDidPaginateOlder: false,
 
-    stockMovementsPageSize: 500,
+    stockMovementsPageSize: 300,
+    stockMovementsRangeLoaded: false,
+    stockMovementsRangeFrom: '',
+    stockMovementsRangeTo: '',
+    stockMovementsRangeCapped: false,
     stockMovementsLiveCache: [],
     stockMovementsOlderCache: [],
     stockMovementsHasMore: false,
@@ -79,7 +103,7 @@ const state = {
 
     // Request filter state
     requestFlowFilter: 'all', // 'all', 'requisition', 'purchase'
-    dashboardPeriod: 'month', // 'month' (resets 1st of month) or 'all' (managers only)
+    dashboardPeriod: 'month', // 'month' (resets 1st of month) or 'range' (bounded custom range)
 
     // UI state
     confirmCallback: null,
@@ -107,6 +131,53 @@ export function mergePaginatedCache(liveRows = [], olderRows = []) {
         }
     }
     return merged;
+}
+
+/**
+ * Combines active live queue, current month dashboard slice, and user-queried Date Range slices
+ * into a deduplicated lookup array (keeping the freshest active version on ID collisions).
+ */
+export function rebuildMergedRequestsCache(s = state) {
+    const sets = [
+        s.activeRequestsCache || [],
+        s.monthRequestsCache || [],
+        s.myRequestsRangeCache || [],
+        s.reportsRangeCache || [],
+        s.dashboardRangeCache || []
+    ];
+    const seen = new Set();
+    const merged = [];
+    for (const list of sets) {
+        for (const row of list) {
+            if (row && row.id && !seen.has(row.id)) {
+                seen.add(row.id);
+                merged.push(row);
+            }
+        }
+    }
+    return merged;
+}
+
+/**
+ * Updates a request record across all loaded in-memory caches immediately after a write
+ * (useful when status moves out of ACTIVE_WORKFLOW_STATUSES so Dashboard/Orders/Reports update without re-reading).
+ */
+export function patchRequestInCaches(reqId, patch = {}, s = state) {
+    if (!reqId || !patch) return;
+    const applyPatch = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (let i = 0; i < arr.length; i++) {
+            if (arr[i] && arr[i].id === reqId) {
+                arr[i] = { ...arr[i], ...patch };
+            }
+        }
+    };
+    applyPatch(s.activeRequestsCache);
+    applyPatch(s.monthRequestsCache);
+    applyPatch(s.myRequestsRangeCache);
+    applyPatch(s.reportsRangeCache);
+    applyPatch(s.dashboardRangeCache);
+    s.allRequestsCache = rebuildMergedRequestsCache(s);
 }
 
 export default state;

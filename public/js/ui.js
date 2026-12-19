@@ -3,11 +3,12 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.10.2';
-import { doc, getDoc } from './firebase.js?v=3.10.2';
+import state from './state.js?v=3.11.0';
+import { doc, getDoc } from './firebase.js?v=3.11.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
+    SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
@@ -15,9 +16,9 @@ import {
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
     computeReportAnalytics, ALL_REQUEST_STATUSES,
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
-    getLockedStoreUnit, filterRequestsByMonth, resolveRequestItemUnitPrice,
+    getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid
-} from './config.js?v=3.10.2';
+} from './config.js?v=3.11.0';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -891,7 +892,10 @@ export function showSection(sectionId) {
     state.myRequestsUiPage = 1;
 
     renderInventory(state.inventoryItemsCache);
-    renderMyRequests(state.allRequestsCache);
+    renderMyRequests(null, '');
+    if (sectionId === 'reports' || !state.reportsRangeLoaded) {
+        applyReportFilters();
+    }
     if (state.userRole === 'System Administrator') {
         renderUsersTable(state.allUsersCache);
     }
@@ -2423,7 +2427,25 @@ export function showStockLogModal(filterItem = null) {
                     <i class="fas fa-times"></i>
                 </button>
             </div>
-            <div class="p-4 overflow-y-auto flex-1">
+            <div class="p-4 overflow-y-auto flex-1 space-y-3">
+                <div class="p-3 rounded-lg bg-gray-50 dark:bg-gray-750/70 border border-gray-200 dark:border-gray-700 flex flex-wrap items-end justify-between gap-2 text-xs">
+                    <div class="flex flex-wrap items-end gap-2">
+                        <div>
+                            <label for="stock-log-from-date" class="block text-[11px] font-semibold text-gray-600 dark:text-gray-300 mb-1">From Date *</label>
+                            <input type="date" id="stock-log-from-date" value="${escapeHtml(state.stockMovementsRangeFrom || '')}" class="p-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                        </div>
+                        <div>
+                            <label for="stock-log-to-date" class="block text-[11px] font-semibold text-gray-600 dark:text-gray-300 mb-1">To Date *</label>
+                            <input type="date" id="stock-log-to-date" value="${escapeHtml(state.stockMovementsRangeTo || '')}" class="p-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                        </div>
+                        <button type="button" id="load-stock-log-range-btn" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-semibold transition-colors">Load Range</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" class="date-range-preset-btn px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-500 text-gray-700 dark:text-gray-200 font-medium" data-target="stock-log" data-preset="today">Today</button>
+                        <button type="button" class="date-range-preset-btn px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-500 text-gray-700 dark:text-gray-200 font-medium" data-target="stock-log" data-preset="7d">Last 7 Days</button>
+                        <button type="button" class="date-range-preset-btn px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-500 text-gray-700 dark:text-gray-200 font-medium" data-target="stock-log" data-preset="month">This Month</button>
+                    </div>
+                </div>
                 <div id="stock-movements-table-container"></div>
                 <div id="stock-movements-pagination" class="mt-3"></div>
             </div>
@@ -2468,6 +2490,23 @@ export function renderStockMovements(movements) {
     const container = document.getElementById('stock-movements-table-container');
     if (!container) return;
 
+    if (!state.stockMovementsRangeLoaded) {
+        container.innerHTML = `
+            <div class="text-center py-10 px-4 rounded-xl border-2 border-dashed border-gray-300 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/40 text-gray-500 dark:text-gray-400">
+                <i class="fas fa-calendar-alt text-3xl mb-2.5 text-indigo-500"></i>
+                <p class="text-sm font-bold text-gray-800 dark:text-gray-100">Select a Date Range to View Stock Movements</p>
+                <p class="text-xs max-w-md mx-auto mt-1">Movement history is loaded only for your selected dates to avoid extra Firestore Spark plan reads.</p>
+                <div class="flex flex-wrap justify-center gap-2 mt-4">
+                    <button type="button" class="date-range-preset-btn px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm" data-target="stock-log" data-preset="7d">Last 7 Days</button>
+                    <button type="button" class="date-range-preset-btn px-3 py-1.5 rounded bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-100 text-xs font-semibold" data-target="stock-log" data-preset="month">This Month</button>
+                </div>
+            </div>
+        `;
+        const pagEl = document.getElementById('stock-movements-pagination');
+        if (pagEl) pagEl.innerHTML = '';
+        return;
+    }
+
     let displayMovements = movements || state.stockMovementsCache || [];
     if (state.stockLogFilterItem) {
         const filterId = state.stockLogFilterItem.id;
@@ -2483,8 +2522,8 @@ export function renderStockMovements(movements) {
         container.innerHTML = `
             <div class="text-center py-12 text-gray-500 dark:text-gray-400">
                 <i class="fas fa-dolly-flatbed text-4xl mb-3 text-gray-300 dark:text-gray-600"></i>
-                <p class="text-sm font-medium">No stock movements recorded yet.</p>
-                <p class="text-xs text-gray-400 mt-1">When items are received via PO or issued to departments, full records will appear here.</p>
+                <p class="text-sm font-medium">No stock movements found between ${escapeHtml(state.stockMovementsRangeFrom)} and ${escapeHtml(state.stockMovementsRangeTo)}.</p>
+                <p class="text-xs text-gray-400 mt-1">Try selecting a wider From / To Date range above.</p>
             </div>
         `;
         renderTablePaginationBar('stock-movements-pagination', {
@@ -2492,9 +2531,7 @@ export function renderStockMovements(movements) {
             pageSize: state.stockMovementsUiPageSize,
             totalItems: 0,
             tableKey: 'movements',
-            hasMoreCloud: state.stockMovementsHasMore,
-            loadMoreBtnId: 'load-older-movements-btn',
-            loadMoreLabel: 'Load Older Movements (+500)'
+            hasMoreCloud: false
         });
         return;
     }
@@ -2560,9 +2597,7 @@ export function renderStockMovements(movements) {
         pageSize,
         totalItems: displayMovements.length,
         tableKey: 'movements',
-        hasMoreCloud: state.stockMovementsHasMore,
-        loadMoreBtnId: 'load-older-movements-btn',
-        loadMoreLabel: 'Load Older Movements (+500)'
+        hasMoreCloud: false
     });
 }
 
@@ -3412,26 +3447,37 @@ export function updateTotalCost() {
 function syncDashboardPeriodBar() {
     const canSwitchScope = canUserViewAllRequests(state.userRole);
     if (!canSwitchScope) state.dashboardPeriod = 'month';
-    const isMonthly = state.dashboardPeriod !== 'all';
+    const isMonthly = state.dashboardPeriod !== 'range';
     const monthName = new Date().toLocaleString('default', { month: 'long', year: 'numeric' });
     const badge = document.getElementById('dashboard-period-badge');
     const note = document.getElementById('dashboard-period-note');
     const toggleWrap = document.getElementById('dashboard-period-toggle-wrap');
+    const rangeControls = document.getElementById('dashboard-range-controls');
     if (badge) {
-        badge.innerHTML = isMonthly
-            ? `<i class="fas fa-calendar-alt mr-1.5"></i> ${escapeHtml(monthName)}`
-            : `<i class="fas fa-layer-group mr-1.5"></i> All Time`;
+        if (isMonthly) {
+            badge.innerHTML = `<i class="fas fa-calendar-alt mr-1.5"></i> ${escapeHtml(monthName)}`;
+        } else if (state.dashboardRangeLoaded && state.dashboardRangeFrom && state.dashboardRangeTo) {
+            badge.innerHTML = `<i class="fas fa-calendar-week mr-1.5"></i> ${escapeHtml(state.dashboardRangeFrom)} → ${escapeHtml(state.dashboardRangeTo)}`;
+        } else {
+            badge.innerHTML = `<i class="fas fa-calendar-week mr-1.5"></i> Select Date Range`;
+        }
     }
     if (note) {
         note.textContent = isMonthly
-            ? 'Dashboard info resets on the 1st of every month (full history in Orders).'
-            : 'Showing all historical and active requests across all months.';
+            ? 'Dashboard counts reset on the 1st of every month (pick Date Range for history).'
+            : (state.dashboardRangeLoaded
+                ? `Showing bounded records (${state.dashboardRangeFrom} to ${state.dashboardRangeTo}${state.dashboardRangeCapped ? ', capped at ' + SPARK_QUERY_LIMITS.DASHBOARD_RANGE : ''}).`
+                : 'Select From & To dates and click Load to query Firestore for that range.');
+    }
+    if (rangeControls) {
+        rangeControls.classList.toggle('hidden', isMonthly || !canSwitchScope);
+        rangeControls.classList.toggle('flex', !isMonthly && canSwitchScope);
     }
     if (toggleWrap) {
         toggleWrap.classList.toggle('hidden', !canSwitchScope);
         toggleWrap.classList.toggle('inline-flex', canSwitchScope);
         document.querySelectorAll('.dashboard-scope-btn').forEach(btn => {
-            const active = btn.dataset.scope === (isMonthly ? 'month' : 'all');
+            const active = btn.dataset.scope === (isMonthly ? 'month' : 'range');
             btn.className = active
                 ? 'dashboard-scope-btn px-2.5 py-1 rounded-md font-semibold bg-hotel-primary text-white transition-colors'
                 : 'dashboard-scope-btn px-2.5 py-1 rounded-md font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors';
@@ -3443,10 +3489,17 @@ export function getDashboardScopedRequests(requests = state.allRequestsCache || 
     syncDashboardPeriodBar();
     const list = Array.isArray(requests) ? requests : [];
     const canSwitchScope = canUserViewAllRequests(state.userRole);
-    if (!canSwitchScope || state.dashboardPeriod !== 'all') {
-        return filterRequestsByMonth(list, new Date());
+    if (canSwitchScope && state.dashboardPeriod === 'range') {
+        if (!state.dashboardRangeLoaded || !state.dashboardRangeFrom || !state.dashboardRangeTo) {
+            return [];
+        }
+        return filterRequestsByDateRange(
+            state.dashboardRangeCache && state.dashboardRangeCache.length > 0 ? state.dashboardRangeCache : list,
+            state.dashboardRangeFrom,
+            state.dashboardRangeTo
+        );
     }
-    return list;
+    return filterRequestsByMonth(list, new Date());
 }
 
 export function renderDashboard(requests, filterStatus = null) {
@@ -3596,13 +3649,44 @@ export function updateStats(requests, inventory) {
 
 export function renderMyRequests(requests, searchTerm = '') {
     const tableBody = document.getElementById('my-requests-table');
+    const tableWrap = document.getElementById('my-requests-table-wrap');
     const emptyState = document.getElementById('my-requests-empty');
+    const datePrompt = document.getElementById('my-requests-date-prompt');
+    const rangeStatus = document.getElementById('my-requests-range-status');
+    const paginationEl = document.getElementById('my-requests-pagination');
     if (!tableBody || !emptyState) return;
 
-    let baseRequests = requests || state.allRequestsCache || [];
+    const allCountEl = document.getElementById('count-all-requests');
+    const reqCountEl = document.getElementById('count-req-requests');
+    const poCountEl = document.getElementById('count-po-requests');
+
+    if (!state.myRequestsRangeLoaded) {
+        tableBody.innerHTML = '';
+        if (datePrompt) datePrompt.classList.remove('hidden');
+        if (tableWrap) tableWrap.classList.add('hidden');
+        emptyState.classList.add('hidden');
+        if (paginationEl) paginationEl.innerHTML = '';
+        if (rangeStatus) rangeStatus.textContent = 'Select a date range to load records';
+        if (allCountEl) allCountEl.textContent = '0';
+        if (reqCountEl) reqCountEl.textContent = '0';
+        if (poCountEl) poCountEl.textContent = '0';
+        return;
+    }
+
+    if (datePrompt) datePrompt.classList.add('hidden');
+    if (tableWrap) tableWrap.classList.remove('hidden');
+
+    let baseRequests = (state.myRequestsRangeCache && state.myRequestsRangeCache.length > 0)
+        ? state.myRequestsRangeCache
+        : (Array.isArray(requests) && requests !== state.allRequestsCache ? requests : []);
     const canViewAll = canUserViewAllRequests(state.userRole);
     if (!canViewAll) {
         baseRequests = baseRequests.filter(r => r.createdBy === state.userId);
+    }
+
+    if (rangeStatus) {
+        const capNote = state.myRequestsRangeCapped ? ` (max ${SPARK_QUERY_LIMITS.MY_REQUESTS_RANGE} limit reached — narrow dates for full list)` : '';
+        rangeStatus.textContent = `${baseRequests.length} record(s) loaded for ${state.myRequestsRangeFrom} → ${state.myRequestsRangeTo}${capNote}`;
     }
 
     const isPO = (req) => {
@@ -3616,9 +3700,6 @@ export function renderMyRequests(requests, searchTerm = '') {
     const reqCount = baseRequests.filter(r => !isPO(r)).length;
     const poCount = baseRequests.filter(r => isPO(r)).length;
 
-    const allCountEl = document.getElementById('count-all-requests');
-    const reqCountEl = document.getElementById('count-req-requests');
-    const poCountEl = document.getElementById('count-po-requests');
     if (allCountEl) allCountEl.textContent = allCount;
     if (reqCountEl) reqCountEl.textContent = reqCount;
     if (poCountEl) poCountEl.textContent = poCount;
@@ -3653,9 +3734,7 @@ export function renderMyRequests(requests, searchTerm = '') {
             pageSize: state.myRequestsUiPageSize,
             totalItems: 0,
             tableKey: 'my-requests',
-            hasMoreCloud: state.requestsHasMore,
-            loadMoreBtnId: 'load-older-requests-btn',
-            loadMoreLabel: 'Load Older Requests (+500)'
+            hasMoreCloud: false
         });
     } else {
         emptyState.classList.add('hidden');
@@ -3786,9 +3865,7 @@ export function renderMyRequests(requests, searchTerm = '') {
             pageSize,
             totalItems: displayRequests.length,
             tableKey: 'my-requests',
-            hasMoreCloud: state.requestsHasMore,
-            loadMoreBtnId: 'load-older-requests-btn',
-            loadMoreLabel: 'Load Older Requests (+500)'
+            hasMoreCloud: false
         });
     }
 }
@@ -4275,9 +4352,7 @@ export function renderReports(requestsToRender) {
             pageSize: state.reportsUiPageSize,
             totalItems: 0,
             tableKey: 'reports',
-            hasMoreCloud: state.requestsHasMore,
-            loadMoreBtnId: 'load-older-requests-btn',
-            loadMoreLabel: 'Load Older Requests (+500)'
+            hasMoreCloud: false
         });
     } else {
         reportsEmptyState.classList.add('hidden');
@@ -4367,14 +4442,13 @@ export function renderReports(requestsToRender) {
             pageSize,
             totalItems: sorted.length,
             tableKey: 'reports',
-            hasMoreCloud: state.requestsHasMore,
-            loadMoreBtnId: 'load-older-requests-btn',
-            loadMoreLabel: 'Load Older Requests (+500)'
+            hasMoreCloud: false
         });
     }
 }
 
 export function getFilteredReportRequests() {
+    if (!state.reportsRangeLoaded) return [];
     const fromDate = document.getElementById('from-date-filter')?.value || '';
     const toDate = document.getElementById('to-date-filter')?.value || '';
     const status = document.getElementById('status-filter')?.value || '';
@@ -4384,15 +4458,11 @@ export function getFilteredReportRequests() {
     const vendorFilter = document.getElementById('report-vendor-filter')?.value || '';
     const searchQuery = (document.getElementById('report-search-filter')?.value || '').trim().toLowerCase();
 
-    let filtered = [...(state.allRequestsCache || [])];
-    if (fromDate) {
-        const startTimestamp = new Date(fromDate).getTime();
-        filtered = filtered.filter(req => (req.createdAt?.toDate ? req.createdAt.toDate().getTime() : 0) >= startTimestamp);
-    }
-    if (toDate) {
-        const endTimestamp = new Date(toDate);
-        endTimestamp.setHours(23, 59, 59, 999);
-        filtered = filtered.filter(req => (req.createdAt?.toDate ? req.createdAt.toDate().getTime() : 0) <= endTimestamp.getTime());
+    let filtered = [...(state.reportsRangeCache || [])];
+    if (fromDate && toDate) {
+        filtered = filterRequestsByDateRange(filtered, fromDate, toDate);
+    } else if (fromDate) {
+        filtered = filterRequestsByDateRange(filtered, fromDate, fromDate);
     }
     if (status) {
         filtered = filtered.filter(req => req.status === status);
@@ -4412,7 +4482,7 @@ export function getFilteredReportRequests() {
         filtered = filtered.filter(req => {
             if (!isPurchaseRequest(req)) return false;
             const vendors = extractRequestVendors(req);
-            return vendors.includes(vendorFilter);
+            return vendors.some(v => (typeof v === 'string' ? v : v?.name) === vendorFilter);
         });
     }
     if (searchQuery) {
@@ -4420,7 +4490,7 @@ export function getFilteredReportRequests() {
             const itemsText = Array.isArray(req.items)
                 ? req.items.map(it => `${it.name || ''} ${it.vendor || ''}`).join(' ')
                 : '';
-            const vendorsText = extractRequestVendors(req).join(' ');
+            const vendorsText = extractRequestVendors(req).map(v => v.name).join(' ');
             const haystack = [
                 req.id,
                 req.id?.slice(0, 8),
@@ -4443,11 +4513,30 @@ export function getFilteredReportRequests() {
 }
 
 export function applyReportFilters() {
+    const promptEl = document.getElementById('reports-date-prompt');
+    const printableEl = document.getElementById('report-printable-content');
+    const statusEl = document.getElementById('reports-range-status');
+    if (!state.reportsRangeLoaded) {
+        if (promptEl) promptEl.classList.remove('hidden');
+        if (printableEl) printableEl.classList.add('hidden');
+        if (statusEl) statusEl.textContent = 'Select From & To dates and click Load / Apply Filters';
+        state.currentFilteredRequests = [];
+        return;
+    }
+    if (promptEl) promptEl.classList.add('hidden');
+    if (printableEl) printableEl.classList.remove('hidden');
     state.currentFilteredRequests = getFilteredReportRequests();
+    if (statusEl) {
+        const capNote = state.reportsRangeCapped ? ` (capped at ${SPARK_QUERY_LIMITS.REPORTS_RANGE} — narrow dates for complete set)` : '';
+        statusEl.textContent = `${state.currentFilteredRequests.length} matching record(s) from ${state.reportsRangeFrom} → ${state.reportsRangeTo}${capNote}`;
+    }
     renderReports(state.currentFilteredRequests);
 }
 
-export function populateReportFilters(users = []) {
+export function populateReportFilters(users = [], sourceRequests = null) {
+    const reqSource = Array.isArray(sourceRequests)
+        ? sourceRequests
+        : (state.reportsRangeLoaded ? (state.reportsRangeCache || []) : (state.allRequestsCache || []));
     const userFilter = document.getElementById('user-filter');
     if (userFilter) {
         const currentVal = userFilter.value;
@@ -4455,7 +4544,7 @@ export function populateReportFilters(users = []) {
         (users || []).forEach(u => {
             if (u?.id) userMap.set(u.id, u.displayName ? `${u.displayName} (${u.email || u.id})` : (u.email || u.id));
         });
-        (state.allRequestsCache || []).forEach(req => {
+        reqSource.forEach(req => {
             if (req?.createdBy && !userMap.has(req.createdBy)) {
                 userMap.set(req.createdBy, req.createdByEmail || req.createdBy);
             }
@@ -4476,7 +4565,7 @@ export function populateReportFilters(users = []) {
     if (deptFilter) {
         const currentDept = deptFilter.value;
         const deptSet = new Set(getActiveDepartments());
-        (state.allRequestsCache || []).forEach(req => {
+        reqSource.forEach(req => {
             if (req?.department) deptSet.add(req.department.trim());
         });
         deptFilter.innerHTML = '<option value="">All Departments</option>';
@@ -4493,8 +4582,8 @@ export function populateReportFilters(users = []) {
     if (vendorFilter) {
         const currentVendor = vendorFilter.value;
         const vendorSet = new Set((state.vendorsCache || []).map(v => (v?.name || '').trim()).filter(Boolean));
-        (state.allRequestsCache || []).forEach(req => {
-            extractRequestVendors(req).forEach(v => vendorSet.add(v));
+        reqSource.forEach(req => {
+            extractRequestVendors(req).forEach(v => vendorSet.add(typeof v === 'string' ? v : v?.name));
         });
         vendorFilter.innerHTML = '<option value="">All Vendors</option>';
         Array.from(vendorSet).filter(Boolean).sort().forEach(vendor => {
@@ -4919,7 +5008,25 @@ export function showStockReconciliationModal() {
                     </div>
                 </div>
 
-                <!-- Partial Ledger Notice (shown only when >500 older movements remain in Firestore) -->
+                <!-- Movement Date Range Query Bar (Spark Plan quota guard) -->
+                <div class="p-3 rounded-lg bg-gray-50 dark:bg-gray-750/70 border border-gray-200 dark:border-gray-700 flex flex-wrap items-end justify-between gap-2 text-xs">
+                    <div class="flex flex-wrap items-end gap-2">
+                        <div>
+                            <label for="recon-from-date" class="block text-[11px] font-semibold text-gray-600 dark:text-gray-300 mb-1">From Date *</label>
+                            <input type="date" id="recon-from-date" value="${escapeHtml(state.stockMovementsRangeFrom || '')}" class="p-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                        </div>
+                        <div>
+                            <label for="recon-to-date" class="block text-[11px] font-semibold text-gray-600 dark:text-gray-300 mb-1">To Date *</label>
+                            <input type="date" id="recon-to-date" value="${escapeHtml(state.stockMovementsRangeTo || '')}" class="p-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                        </div>
+                        <button type="button" id="load-recon-range-btn" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-semibold transition-colors">Load Movements</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" class="date-range-preset-btn px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-500 text-gray-700 dark:text-gray-200 font-medium" data-target="recon" data-preset="7d">Last 7 Days</button>
+                        <button type="button" class="date-range-preset-btn px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-500 text-gray-700 dark:text-gray-200 font-medium" data-target="recon" data-preset="month">This Month</button>
+                        <button type="button" class="date-range-preset-btn px-2.5 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 hover:border-indigo-500 text-gray-700 dark:text-gray-200 font-medium" data-target="recon" data-preset="prev_month">Last Month</button>
+                    </div>
+                </div>
                 <div id="recon-ledger-warning"></div>
 
                 <!-- Summary Metrics Cards -->
@@ -5008,21 +5115,27 @@ export function hideStockReconciliationModal() {
 export function renderReconciliationContent() {
     const ledgerWarn = document.getElementById('recon-ledger-warning');
     if (ledgerWarn) {
-        if (state.stockMovementsHasMore) {
-            const loadedCount = (state.stockMovementsCache || []).length;
+        if (!state.stockMovementsRangeLoaded) {
             ledgerWarn.innerHTML = `
-                <div class="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-lg p-3 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div class="flex items-start space-x-2">
-                        <i class="fas fa-database text-amber-600 dark:text-amber-400 mt-0.5"></i>
-                        <span>Currently reconciling against the latest <strong>${loadedCount}</strong> loaded movements. Load the complete movement history before judging historical variances.</span>
-                    </div>
-                    <button type="button" id="recon-load-full-ledger-btn" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-md font-semibold text-xs whitespace-nowrap shadow-sm">
-                        <i class="fas fa-cloud-download-alt mr-1"></i> Load Full Ledger
-                    </button>
+                <div class="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-lg p-3 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                    <i class="fas fa-calendar-alt text-amber-600 dark:text-amber-400"></i>
+                    <span>Select a <strong>From Date</strong> and <strong>To Date</strong> (or quick preset) above and click <strong>Load Movements</strong> to inspect movement totals without draining Firestore Spark reads.</span>
+                </div>
+            `;
+        } else if (state.stockMovementsRangeCapped) {
+            ledgerWarn.innerHTML = `
+                <div class="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-lg p-3 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                    <i class="fas fa-exclamation-circle text-amber-600 dark:text-amber-400"></i>
+                    <span>Loaded maximum ${SPARK_QUERY_LIMITS.MOVEMENTS_RANGE} movement records (${escapeHtml(state.stockMovementsRangeFrom)} → ${escapeHtml(state.stockMovementsRangeTo)}). Narrow dates for complete per-day accuracy.</span>
                 </div>
             `;
         } else {
-            ledgerWarn.innerHTML = '';
+            ledgerWarn.innerHTML = `
+                <div class="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg p-2.5 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                    <i class="fas fa-check-circle text-emerald-600 dark:text-emerald-400"></i>
+                    <span>Comparing System Stock against <strong>${(state.stockMovementsCache || []).length}</strong> movement record(s) from <strong>${escapeHtml(state.stockMovementsRangeFrom)}</strong> to <strong>${escapeHtml(state.stockMovementsRangeTo)}</strong>.</span>
+                </div>
+            `;
         }
     }
 

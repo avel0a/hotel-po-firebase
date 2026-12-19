@@ -48,8 +48,17 @@ import {
     resolveRequestItemUnitPrice,
     getLocalDateIsoString,
     isRequiredByDateValid,
-    buildCancelRequestPayload
+    buildCancelRequestPayload,
+    ACTIVE_WORKFLOW_STATUSES,
+    SPARK_QUERY_LIMITS,
+    getPresetDateRangeIso,
+    validateDateRangeBounds,
+    filterRequestsByDateRange
 } from '../public/js/config.js';
+import state, {
+    rebuildMergedRequestsCache,
+    patchRequestInCaches
+} from '../public/js/state.js';
 import {
     BACKUP_ENVELOPE_FORMAT,
     BACKUP_PLAIN_FORMAT,
@@ -143,8 +152,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.10.2) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.10.2';
+// 5. Verify cache-buster consistency (?v=3.11.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.11.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -564,4 +573,55 @@ assert.ok(indexHtml.includes('id="confirm-modal" class="modal fixed inset-0 bg-b
 assert.ok(rulesSrc.includes("'shortagePending'"), 'firestore.rules Pending cancel allowlist should permit shortagePending compatibility');
 assert.ok(uiSrc.includes('export function syncReqDateMin'), 'ui.js must expose syncReqDateMin');
 assert.ok(actionsSrc.includes('isRequiredByDateValid(') && actionsSrc.includes('buildCancelRequestPayload('), 'actions.js must enforce date & clean cancel payload');
-console.log('✓ Unit/Price lock, Date min lock, Cancel payload/rules, Low Stock, Notification, VAT & Monthly Dashboard checks passed');
+
+// Spark Plan Quota Guard: Date-Range Bounded Queries & Cache Consolidation Checks
+assert.ok(Array.isArray(ACTIVE_WORKFLOW_STATUSES) && ACTIVE_WORKFLOW_STATUSES.includes('Pending') && ACTIVE_WORKFLOW_STATUSES.includes('Ordered'));
+assert.ok(!ACTIVE_WORKFLOW_STATUSES.includes('Issued') && !ACTIVE_WORKFLOW_STATUSES.includes('Cancelled'));
+assert.ok(SPARK_QUERY_LIMITS.STARTUP_ACTIVE <= 200 && SPARK_QUERY_LIMITS.STARTUP_USER_RECENT <= 50);
+
+const presetToday = getPresetDateRangeIso('today', new Date(2026, 11, 19));
+assert.deepEqual(presetToday, { fromDate: '2026-12-19', toDate: '2026-12-19' });
+const preset7d = getPresetDateRangeIso('7d', new Date(2026, 11, 19));
+assert.deepEqual(preset7d, { fromDate: '2026-12-13', toDate: '2026-12-19' });
+const presetMonth = getPresetDateRangeIso('month', new Date(2026, 11, 19));
+assert.deepEqual(presetMonth, { fromDate: '2026-12-01', toDate: '2026-12-19' });
+const presetPrevMonth = getPresetDateRangeIso('prev_month', new Date(2026, 11, 19));
+assert.deepEqual(presetPrevMonth, { fromDate: '2026-11-01', toDate: '2026-11-30' });
+
+assert.equal(validateDateRangeBounds('', '2026-12-19').valid, false);
+assert.equal(validateDateRangeBounds('2026-12-20', '2026-12-19').valid, false);
+assert.equal(validateDateRangeBounds('2025-01-01', '2026-12-19', { maxDays: 366 }).valid, false);
+const validBounds = validateDateRangeBounds('2026-12-01', '2026-12-19', { maxDays: 366 });
+assert.equal(validBounds.valid, true);
+assert.equal(validBounds.spanDays, 19);
+
+const rangeRows = filterRequestsByDateRange([
+    { id: 'in_start', createdAt: { toDate: () => new Date(2026, 11, 1, 0, 5) } },
+    { id: 'in_end', createdAt: { toDate: () => new Date(2026, 11, 19, 23, 50) } },
+    { id: 'out_before', createdAt: { toDate: () => new Date(2026, 10, 30, 23, 59) } },
+    { id: 'out_after', createdAt: { toDate: () => new Date(2026, 11, 20, 0, 0) } }
+], '2026-12-01', '2026-12-19');
+assert.deepEqual(rangeRows.map(r => r.id), ['in_start', 'in_end']);
+
+state.activeRequestsCache = [{ id: 'reqA', status: 'Pending' }];
+state.monthRequestsCache = [{ id: 'reqA', status: 'Approved' }, { id: 'reqB', status: 'Issued' }];
+state.myRequestsRangeCache = [{ id: 'reqB', status: 'Issued' }, { id: 'reqC', status: 'Rejected' }];
+state.reportsRangeCache = [];
+state.dashboardRangeCache = [];
+const mergedSet = rebuildMergedRequestsCache(state);
+assert.equal(mergedSet.length, 3);
+assert.equal(mergedSet.find(r => r.id === 'reqA').status, 'Pending');
+patchRequestInCaches('reqB', { status: 'Cancelled' }, state);
+assert.equal(state.monthRequestsCache.find(r => r.id === 'reqB').status, 'Cancelled');
+assert.equal(state.myRequestsRangeCache.find(r => r.id === 'reqB').status, 'Cancelled');
+state.activeRequestsCache = [];
+state.monthRequestsCache = [];
+state.myRequestsRangeCache = [];
+state.allRequestsCache = [];
+
+const authSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'auth.js'), 'utf8');
+assert.ok(authSrc.includes('ACTIVE_WORKFLOW_STATUSES') && authSrc.includes('SPARK_QUERY_LIMITS'), 'auth.js must enforce Spark startup limits');
+assert.ok(!authSrc.includes("onSnapshot(movementsQuery"), 'auth.js must not auto-subscribe to 500 stock_movements on login');
+assert.ok(indexHtml.includes('id="my-requests-date-prompt"') && indexHtml.includes('id="reports-date-prompt"'), 'index.html must include Date Range prompts on Orders & Reports');
+assert.ok(indexHtml.includes('id="dashboard-load-range-btn"') && !indexHtml.includes('id="dashboard-scope-all-btn"'), 'Dashboard must replace All Time with bounded Date Range query');
+console.log('✓ Unit/Price lock, Date/Cancel guard & Spark Date-Range Quota Guard checks passed');

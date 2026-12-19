@@ -3,10 +3,11 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.10.2';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.11.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
+    ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
@@ -15,8 +16,9 @@ import {
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
     saveBlobFile, saveJsPdfDocument,
     isNotificationVisibleToUser, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
-    resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload
-} from './config.js?v=3.10.2';
+    resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload,
+    validateDateRangeBounds, getLocalDateIsoString
+} from './config.js?v=3.11.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -24,7 +26,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.10.2';
+} from './firebase.js?v=3.11.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -37,19 +39,19 @@ import {
     findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI, syncReqDateMin,
     hasHotelWideStockVisibility, getScopedLowStockItems,
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
-    renderApprovals, renderBudgets, applyReportFilters, renderStockMovements,
+    renderApprovals, renderBudgets, applyReportFilters, populateReportFilters, renderStockMovements,
     updateSidebarBadges, renderStoreOperations, renderBackupSectionUI,
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.10.2';
+} from './ui.js?v=3.11.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.10.2';
+} from './backup.js?v=3.11.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -559,6 +561,13 @@ export async function handleRequestFormSubmit(e) {
     showLoadingOverlay();
     try {
         const docRef = await addDoc(collection(state.db, 'requests'), newRequest);
+        const optimisticRecord = { id: docRef.id, ...newRequest, createdAt: Timestamp.fromDate(new Date()) };
+        state.monthRequestsCache = [optimisticRecord, ...(state.monthRequestsCache || []).filter(r => r.id !== docRef.id)];
+        const todayIso = getLocalDateIsoString();
+        if (state.myRequestsRangeLoaded && state.myRequestsRangeFrom && state.myRequestsRangeTo && todayIso >= state.myRequestsRangeFrom && todayIso <= state.myRequestsRangeTo) {
+            state.myRequestsRangeCache = [optimisticRecord, ...(state.myRequestsRangeCache || []).filter(r => r.id !== docRef.id)];
+        }
+        state.allRequestsCache = rebuildMergedRequestsCache(state);
         showNotification("Request submitted successfully!");
 
         // Emit notification to eligible approvers (PO -> GM; Store Requisition -> Finance Manager & GM)
@@ -759,6 +768,14 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             updateData.approvalNotes = approvalNotes.trim();
         }
         await setDoc(reqDocRef, updateData, { merge: true });
+        patchRequestInCaches(id, { ...updateData, processedAt: new Date() });
+        const searchVal = document.getElementById('my-requests-search')?.value || '';
+        renderDashboard(state.allRequestsCache);
+        renderMyRequests(null, searchVal);
+        renderBudgets(state.budgetsCache, state.allRequestsCache);
+        updateStats(state.allRequestsCache, null);
+        renderDashboardCharts(state.allRequestsCache);
+        applyReportFilters();
         showNotification(split.hasPartialRejection
             ? `Approved ${split.keptItems.length} item(s); ${split.newlyRejected.length} item(s) rejected.`
             : (wasAmendment ? `Price amendment ${newStatus.toLowerCase()}.` : `Request has been ${newStatus.toLowerCase()}.`));
@@ -858,6 +875,12 @@ export function handleCancelPendingRequest(reqId) {
                     nowToken: serverTimestamp()
                 });
                 await setDoc(doc(state.db, 'requests', reqId), cancelPayload, { merge: true });
+                patchRequestInCaches(reqId, { ...cancelPayload, cancelledAt: new Date() });
+                renderDashboard(state.allRequestsCache);
+                renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+                updateStats(state.allRequestsCache, null);
+                renderDashboardCharts(state.allRequestsCache);
+                applyReportFilters();
                 if (wasQtyConsent) {
                     await createInAppNotification({
                         recipientRole: 'Purchasing',
@@ -871,6 +894,11 @@ export function handleCancelPendingRequest(reqId) {
                     });
                 }
                 hideRequestDetailsModal();
+            patchRequestInCaches(reqId, { status: txResult.nextStatus, shortagePending: false });
+            renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+            renderDashboard(state.allRequestsCache);
+            updateStats(state.allRequestsCache, null);
+            applyReportFilters();
                 showNotification(wasQtyConsent ? "Purchase order cancelled." : "Pending request cancelled.");
             } catch (err) {
                 console.error("Error cancelling request:", err);
@@ -1258,6 +1286,11 @@ export async function handleMarkAsOrdered(e) {
             }
         }
         hideOrderPOModal();
+        patchRequestInCaches(reqId, { ...updateData, orderedAt: new Date() });
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderDashboard(state.allRequestsCache);
+        updateStats(state.allRequestsCache, null);
+        applyReportFilters();
 
         if (targetStatus === 'Qty Consent Pending') {
             showNotification(`Shortage permission requested from ${liveReq.department || 'requester'} (${shortageSummary}). GM & Finance notified.`);
@@ -1437,6 +1470,11 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
             }
 
             hideRequestDetailsModal();
+            patchRequestInCaches(reqId, { status: txResult.nextStatus, shortagePending: false });
+            renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+            renderDashboard(state.allRequestsCache);
+            updateStats(state.allRequestsCache, null);
+            applyReportFilters();
 
             if (txResult.nextStatus === 'Ordered') {
                 showNotification("Reduced quantity accepted! PO is now Ordered and Storekeeper can receive delivery.");
@@ -1662,6 +1700,11 @@ export async function handleIssueRequisitionSubmit(e) {
         });
 
         hideIssueRequisitionModal();
+        patchRequestInCaches(reqId, { status: txResult.allFulfilled ? 'Issued' : 'Partially Issued' });
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderDashboard(state.allRequestsCache);
+        updateStats(state.allRequestsCache, null);
+        applyReportFilters();
         showNotification(txResult.allFulfilled
             ? `${txResult.isPO ? 'PO' : 'Requisition'} #${reqId.substring(0, 8)} fully issued to ${recipient}! Store stock updated.`
             : `${txResult.isPO ? 'PO' : 'Requisition'} #${reqId.substring(0, 8)} partially issued (${totalIssuedThisTime} units). Store stock decreased.`
@@ -2025,6 +2068,15 @@ export async function handleReceiveGoodsSubmit(e) {
         });
 
         hideReceiveGoodsModal();
+        patchRequestInCaches(reqId, {
+            status: txResult.allDirectIssued ? 'Issued' : (txResult.allFulfilled ? 'Received' : 'Partially Received'),
+            actualTotalCost: txResult.actualTotalCost,
+            priceVarianceAmount: txResult.priceVarianceAmount
+        });
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderDashboard(state.allRequestsCache);
+        updateStats(state.allRequestsCache, null);
+        applyReportFilters();
         showNotification(txResult.allDirectIssued
             ? `PO #${reqId.substring(0, 8)} received (GRN ready) and issued directly to ${directRecipient}!`
             : (txResult.allFulfilled
@@ -2573,6 +2625,10 @@ export async function downloadReportPdf() {
         showNotification("You don't have permission to export reports.", true);
         return;
     }
+    if (!state.reportsRangeLoaded) {
+        showNotification("Please select a From Date and To Date and click Load Report first.", true);
+        return;
+    }
     try {
         showNotification("Generating detailed PDF report...", false);
         const jsPDF = getJsPdfInstance();
@@ -3091,6 +3147,10 @@ export function downloadReportCsv() {
         showNotification("You don't have permission to export reports.", true);
         return;
     }
+    if (!state.reportsRangeLoaded) {
+        showNotification("Please select a From Date and To Date and click Load Report first.", true);
+        return;
+    }
     try {
         const activeList = getFilteredReportRequests();
         if (!Array.isArray(activeList) || activeList.length === 0) {
@@ -3546,13 +3606,10 @@ export async function handleBaselineOpeningStock(itemId = null) {
     }
     if (isReconciling) return;
 
-    // Ensure full historical movement ledger is loaded before calculating variances
-    if (state.stockMovementsHasMore) {
-        const res = await loadMoreStockMovements({ loadAll: true, silent: true });
-        if (!res.complete) {
-            showNotification("Could not load complete movement history. Load full ledger first before reconciling.", true);
-            return;
-        }
+    // Ensure the user explicitly loaded a Date Range for Stock Reconciliation
+    if (!state.stockMovementsRangeLoaded) {
+        showNotification("Please select a Date Range and load Stock Movements first before running Auto-Reconcile.", true);
+        return;
     }
 
     const reconRows = computeStockReconciliation();
@@ -3629,110 +3686,196 @@ export async function handleBaselineOpeningStock(itemId = null) {
 // Cursor Pagination (Prevents UI Freezing & Excess Reads at Scale)
 // ============================================================================
 
-let isLoadingOlderRequests = false;
-let isLoadingOlderMovements = false;
+// ============================================================================
+// Bounded Date-Range Firestore Loaders (Spark Plan Quota Protection)
+// ============================================================================
 
-export async function loadMoreRequests() {
-    if (isLoadingOlderRequests || !state.requestsHasMore || !state.requestsLastDoc) return;
-    isLoadingOlderRequests = true;
+let isQueryingRange = false;
+
+async function fetchRequestsByDateRange({ fromDate, toDate, docLimit = SPARK_QUERY_LIMITS.MY_REQUESTS_RANGE } = {}) {
+    const bounds = validateDateRangeBounds(fromDate, toDate, { maxDays: 366 });
+    if (!bounds.valid) {
+        showNotification(bounds.error, true);
+        return { ok: false, rows: [], capped: false, bounds };
+    }
+    const canViewAll = canUserViewAllRequests(state.userRole);
+    const startTs = Timestamp.fromDate(bounds.startDate);
+    const endTs = Timestamp.fromDate(bounds.endDate);
+    const constraints = [
+        ...(canViewAll ? [] : [where('createdBy', '==', state.userId)]),
+        where('createdAt', '>=', startTs),
+        where('createdAt', '<=', endTs),
+        orderBy('createdAt', 'desc'),
+        limit(docLimit)
+    ];
+    const snap = await getDocs(query(collection(state.db, 'requests'), ...constraints));
+    const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const capped = snap.docs.length >= docLimit;
+    return { ok: true, rows, capped, bounds };
+}
+
+export async function loadMyRequestsByDateRange(fromDate, toDate) {
+    if (isQueryingRange) return;
+    const boundsCheck = validateDateRangeBounds(fromDate, toDate, { maxDays: 366 });
+    if (!boundsCheck.valid) {
+        showNotification(boundsCheck.error, true);
+        return;
+    }
+    isQueryingRange = true;
     showLoadingOverlay();
     try {
-        const normRole = normalizeRole(state.userRole);
-        const canViewAllRequests = canUserViewAllRequests(state.userRole);
-
-        if (!canViewAllRequests) {
-            state.requestsHasMore = false;
-            state.requestsLastDoc = null;
-            renderMyRequests(
-                state.allRequestsCache.filter(r => r.createdBy === state.userId),
-                document.getElementById('my-requests-search')?.value || ''
-            );
-            return;
-        }
-
-        const nextQ = query(
-            collection(state.db, 'requests'),
-            orderBy("createdAt", "desc"),
-            startAfter(state.requestsLastDoc),
-            limit(state.requestsPageSize)
+        const res = await fetchRequestsByDateRange({
+            fromDate: boundsCheck.fromDate,
+            toDate: boundsCheck.toDate,
+            docLimit: SPARK_QUERY_LIMITS.MY_REQUESTS_RANGE
+        });
+        if (!res.ok) return;
+        state.myRequestsRangeCache = res.rows;
+        state.myRequestsRangeLoaded = true;
+        state.myRequestsRangeFrom = res.bounds.fromDate;
+        state.myRequestsRangeTo = res.bounds.toDate;
+        state.myRequestsRangeCapped = res.capped;
+        state.myRequestsUiPage = 1;
+        state.allRequestsCache = rebuildMergedRequestsCache(state);
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        showNotification(
+            res.capped
+                ? `Loaded max ${res.rows.length} requests (${res.bounds.fromDate} to ${res.bounds.toDate}). Narrow dates to see all if needed.`
+                : `Loaded ${res.rows.length} request(s) from ${res.bounds.fromDate} to ${res.bounds.toDate}.`
         );
-
-        const snap = await getDocs(nextQ);
-        const batchRows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        state.requestsOlderCache = [...state.requestsOlderCache, ...batchRows];
-        state.requestsDidPaginateOlder = true;
-        state.requestsHasMore = snap.docs.length >= state.requestsPageSize;
-        state.requestsLastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-        state.allRequestsCache = mergePaginatedCache(state.requestsLiveCache, state.requestsOlderCache);
-
-        const searchVal = document.getElementById('my-requests-search')?.value || '';
-        renderDashboard(state.allRequestsCache);
-        renderMyRequests(state.allRequestsCache.filter(r => canViewAllRequests || r.createdBy === state.userId), searchVal);
-        renderBudgets(state.budgetsCache, state.allRequestsCache);
-        if (hasAnyApprovalPermission(state.userRole) || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
-            renderApprovals(state.allRequestsCache);
-        }
-        updateStats(state.allRequestsCache, null);
-        renderDashboardCharts(state.allRequestsCache);
-        applyReportFilters();
-        updateSidebarBadges();
-        renderStoreOperations();
-
-        showNotification(`Loaded ${batchRows.length} older request(s) (Total: ${state.allRequestsCache.length}).`);
     } catch (err) {
-        console.error("Error loading older requests:", err);
-        showNotification("Failed to load older requests.", true);
+        console.error("Error loading requests for date range:", err);
+        showNotification("Failed to load requests for date range.", true);
     } finally {
-        isLoadingOlderRequests = false;
+        isQueryingRange = false;
         hideLoadingOverlay();
     }
 }
 
-export async function loadMoreStockMovements({ loadAll = false, silent = false } = {}) {
-    if (isLoadingOlderMovements) return { loaded: 0, complete: !state.stockMovementsHasMore };
-    if (!state.stockMovementsHasMore || !state.stockMovementsLastDoc) {
-        return { loaded: 0, complete: true };
+export async function loadReportsByDateRange(fromDate, toDate) {
+    if (isQueryingRange) return;
+    const boundsCheck = validateDateRangeBounds(fromDate, toDate, { maxDays: 366 });
+    if (!boundsCheck.valid) {
+        showNotification(boundsCheck.error, true);
+        return;
     }
-
-    isLoadingOlderMovements = true;
+    isQueryingRange = true;
     showLoadingOverlay();
-    let totalLoadedNow = 0;
-    let pageLoops = 0;
     try {
-        do {
-            const nextQ = query(
-                collection(state.db, 'stock_movements'),
-                orderBy("timestamp", "desc"),
-                startAfter(state.stockMovementsLastDoc),
-                limit(state.stockMovementsPageSize)
-            );
-            const snap = await getDocs(nextQ);
-            const batchRows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            totalLoadedNow += batchRows.length;
-            state.stockMovementsOlderCache = [...state.stockMovementsOlderCache, ...batchRows];
-            state.stockMovementsDidPaginateOlder = true;
-            state.stockMovementsHasMore = snap.docs.length >= state.stockMovementsPageSize;
-            state.stockMovementsLastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-            pageLoops++;
-        } while (loadAll && state.stockMovementsHasMore && pageLoops < 50);
-
-        state.stockMovementsCache = mergePaginatedCache(state.stockMovementsLiveCache, state.stockMovementsOlderCache);
-        renderStockMovements(state.stockMovementsCache);
-        if (document.getElementById('reconciliation-table-container')) {
-            renderReconciliationContent();
-        }
-        if (!silent) {
-            showNotification(`Loaded ${totalLoadedNow} older movement record(s) (Total: ${state.stockMovementsCache.length}).`);
-        }
-        return { loaded: totalLoadedNow, complete: !state.stockMovementsHasMore };
+        const res = await fetchRequestsByDateRange({
+            fromDate: boundsCheck.fromDate,
+            toDate: boundsCheck.toDate,
+            docLimit: SPARK_QUERY_LIMITS.REPORTS_RANGE
+        });
+        if (!res.ok) return;
+        state.reportsRangeCache = res.rows;
+        state.reportsRangeLoaded = true;
+        state.reportsRangeFrom = res.bounds.fromDate;
+        state.reportsRangeTo = res.bounds.toDate;
+        state.reportsRangeCapped = res.capped;
+        state.reportsUiPage = 1;
+        state.allRequestsCache = rebuildMergedRequestsCache(state);
+        populateReportFilters(state.allUsersCache, state.reportsRangeCache);
+        applyReportFilters();
+        showNotification(
+            res.capped
+                ? `Loaded max ${res.rows.length} records (${res.bounds.fromDate} to ${res.bounds.toDate}). Narrow date range for exact totals.`
+                : `Loaded ${res.rows.length} record(s) for report (${res.bounds.fromDate} to ${res.bounds.toDate}).`
+        );
     } catch (err) {
-        console.error("Error loading older stock movements:", err);
-        showNotification("Failed to load older stock movements.", true);
-        return { loaded: totalLoadedNow, complete: false };
+        console.error("Error loading report date range:", err);
+        showNotification("Failed to load report records for selected dates.", true);
     } finally {
-        isLoadingOlderMovements = false;
+        isQueryingRange = false;
         hideLoadingOverlay();
     }
+}
+
+export async function loadDashboardByDateRange(fromDate, toDate) {
+    if (!canUserViewAllRequests(state.userRole)) return;
+    const boundsCheck = validateDateRangeBounds(fromDate, toDate, { maxDays: 366 });
+    if (!boundsCheck.valid) {
+        showNotification(boundsCheck.error, true);
+        return;
+    }
+    if (isQueryingRange) return;
+    isQueryingRange = true;
+    showLoadingOverlay();
+    try {
+        const res = await fetchRequestsByDateRange({
+            fromDate: boundsCheck.fromDate,
+            toDate: boundsCheck.toDate,
+            docLimit: SPARK_QUERY_LIMITS.DASHBOARD_RANGE
+        });
+        if (!res.ok) return;
+        state.dashboardRangeCache = res.rows;
+        state.dashboardRangeLoaded = true;
+        state.dashboardRangeFrom = res.bounds.fromDate;
+        state.dashboardRangeTo = res.bounds.toDate;
+        state.dashboardRangeCapped = res.capped;
+        state.dashboardPeriod = 'range';
+        state.allRequestsCache = rebuildMergedRequestsCache(state);
+        renderDashboard(state.allRequestsCache);
+        updateStats(state.allRequestsCache, state.inventoryItemsCache);
+        renderDashboardCharts(state.allRequestsCache);
+        renderBudgets(state.budgetsCache, state.allRequestsCache);
+        showNotification(`Dashboard loaded ${res.rows.length} record(s) for ${res.bounds.fromDate} to ${res.bounds.toDate}.`);
+    } catch (err) {
+        console.error("Error loading dashboard range:", err);
+        showNotification("Failed to load dashboard date range.", true);
+    } finally {
+        isQueryingRange = false;
+        hideLoadingOverlay();
+    }
+}
+
+export async function loadStockMovementsByDateRange(fromDate, toDate, { targetView = 'log' } = {}) {
+    const boundsCheck = validateDateRangeBounds(fromDate, toDate, { maxDays: 366 });
+    if (!boundsCheck.valid) {
+        showNotification(boundsCheck.error, true);
+        return;
+    }
+    if (isQueryingRange) return;
+    isQueryingRange = true;
+    showLoadingOverlay();
+    try {
+        const q = query(
+            collection(state.db, 'stock_movements'),
+            where('timestamp', '>=', Timestamp.fromDate(boundsCheck.startDate)),
+            where('timestamp', '<=', Timestamp.fromDate(boundsCheck.endDate)),
+            orderBy('timestamp', 'desc'),
+            limit(SPARK_QUERY_LIMITS.MOVEMENTS_RANGE)
+        );
+        const snap = await getDocs(q);
+        const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        state.stockMovementsCache = rows;
+        state.stockMovementsRangeLoaded = true;
+        state.stockMovementsRangeFrom = boundsCheck.fromDate;
+        state.stockMovementsRangeTo = boundsCheck.toDate;
+        state.stockMovementsRangeCapped = snap.docs.length >= SPARK_QUERY_LIMITS.MOVEMENTS_RANGE;
+        state.stockMovementsHasMore = false;
+        state.stockMovementsUiPage = 1;
+        state.reconUiPage = 1;
+        if (targetView === 'recon' || document.getElementById('reconciliation-table-container')) {
+            renderReconciliationContent();
+        }
+        renderStockMovements(state.stockMovementsCache);
+        showNotification(`Loaded ${rows.length} stock movement(s) for ${boundsCheck.fromDate} to ${boundsCheck.toDate}.`);
+    } catch (err) {
+        console.error("Error loading stock movements range:", err);
+        showNotification("Failed to load stock movements for date range.", true);
+    } finally {
+        isQueryingRange = false;
+        hideLoadingOverlay();
+    }
+}
+
+export async function loadMoreRequests() {
+    showNotification("Select a Date Range in Requests / Reports to load records.", false);
+}
+
+export async function loadMoreStockMovements() {
+    showNotification("Select a Date Range in Stock Log or Reconciliation to load movements.", false);
 }
 
 // ============================================================================
