@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.10.1">
+    <link rel="stylesheet" href="/css/styles.css?v=3.10.2">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -472,7 +472,7 @@
 
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                                 <div><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Priority</label><select id="req-priority" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300"><option>Normal</option><option>High</option><option>Urgent</option></select></div>
-                                <div><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Required By Date</label><input id="req-date" type="date" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300" required></div>
+                                <div><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Required By Date</label><input id="req-date" type="date" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300" required><p id="req-date-hint" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">Today or a future date only</p></div>
                             </div>
                             <div class="mb-6"><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Notes</label><textarea id="req-notes" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300" rows="3" placeholder="Any additional information..."></textarea></div>
                             <div class="mb-6">
@@ -1229,12 +1229,12 @@
     <div id="stocktake-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="vendor-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="user-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
-    <div id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
+    <div id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
     <div id="request-details-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="low-stock-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.10.1"></script>
+    <script type="module" src="/js/app.js?v=3.10.2"></script>
 </body>
 </html>

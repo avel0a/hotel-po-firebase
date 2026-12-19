@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache } from './state.js?v=3.10.1';
+import state, { mergePaginatedCache } from './state.js?v=3.10.2';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -15,8 +15,8 @@ import {
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
     saveBlobFile, saveJsPdfDocument,
     isNotificationVisibleToUser, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
-    resolveRequestItemUnitPrice
-} from './config.js?v=3.10.1';
+    resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload
+} from './config.js?v=3.10.2';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -24,7 +24,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.10.1';
+} from './firebase.js?v=3.10.2';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -34,7 +34,7 @@ import {
     showReceiveGoodsModal, hideReceiveGoodsModal,
     showRequestDetailsModal, hideRequestDetailsModal, renderReconciliationContent, computeStockReconciliation,
     hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
-    findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI,
+    findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI, syncReqDateMin,
     hasHotelWideStockVisibility, getScopedLowStockItems,
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
     renderApprovals, renderBudgets, applyReportFilters, renderStockMovements,
@@ -42,14 +42,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.10.1';
+} from './ui.js?v=3.10.2';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.10.1';
+} from './backup.js?v=3.10.2';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -453,6 +453,13 @@ export async function handleRequestFormSubmit(e) {
         showNotification("Please fill in all required request details.", true);
         return;
     }
+    if (!isRequiredByDateValid(requiredBy)) {
+        syncReqDateMin();
+        const reqDateEl = document.getElementById('req-date');
+        if (reqDateEl) reqDateEl.focus();
+        showNotification("Required By Date cannot be a previous date. Please select today or a future date.", true);
+        return;
+    }
 
     // Validate exact Store units and live Store stock (aggregated across duplicate rows & open unissued requisitions)
     const liveInvById = new Map();
@@ -579,6 +586,7 @@ export async function handleRequestFormSubmit(e) {
         e.target.reset();
         document.getElementById('items-container').innerHTML = '';
         addRequestItemRow();
+        syncReqDateMin();
         syncReqTypeUI();
     } catch (error) {
         console.error("Error adding request: ", error);
@@ -843,18 +851,13 @@ export function handleCancelPendingRequest(reqId) {
         async () => {
             showLoadingOverlay();
             try {
-                await setDoc(doc(state.db, 'requests', reqId), {
-                    status: 'Cancelled',
-                    shortagePending: false,
-                    ...(wasQtyConsent ? {
-                        shortageConsentDecision: 'Cancelled by Requester',
-                        shortageDecidedBy: state.userId,
-                        shortageDecidedByEmail: state.auth?.currentUser?.email || normalizeRole(state.userRole),
-                        shortageDecidedAt: serverTimestamp()
-                    } : {}),
-                    cancelledAt: serverTimestamp(),
-                    cancelledBy: state.userId
-                }, { merge: true });
+                const cancelPayload = buildCancelRequestPayload({
+                    status: req.status,
+                    userId: state.userId,
+                    userEmail: state.auth?.currentUser?.email || normalizeRole(state.userRole),
+                    nowToken: serverTimestamp()
+                });
+                await setDoc(doc(state.db, 'requests', reqId), cancelPayload, { merge: true });
                 if (wasQtyConsent) {
                     await createInAppNotification({
                         recipientRole: 'Purchasing',
@@ -871,7 +874,12 @@ export function handleCancelPendingRequest(reqId) {
                 showNotification(wasQtyConsent ? "Purchase order cancelled." : "Pending request cancelled.");
             } catch (err) {
                 console.error("Error cancelling request:", err);
-                showNotification("Failed to cancel request.", true);
+                showNotification(
+                    err?.code === 'permission-denied'
+                        ? "You do not have permission to cancel this request or it was already processed."
+                        : "Failed to cancel request.",
+                    true
+                );
             } finally {
                 hideLoadingOverlay();
             }

@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.10.1';
-import { doc, getDoc } from './firebase.js?v=3.10.1';
+import state from './state.js?v=3.10.2';
+import { doc, getDoc } from './firebase.js?v=3.10.2';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -15,8 +15,9 @@ import {
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
     computeReportAnalytics, ALL_REQUEST_STATUSES,
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
-    getLockedStoreUnit, filterRequestsByMonth, resolveRequestItemUnitPrice
-} from './config.js?v=3.10.1';
+    getLockedStoreUnit, filterRequestsByMonth, resolveRequestItemUnitPrice,
+    getLocalDateIsoString, isRequiredByDateValid
+} from './config.js?v=3.10.2';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -844,6 +845,7 @@ export function showSection(sectionId) {
         if (addVatCb) addVatCb.checked = false;
         if (taxInp) taxInp.value = cfgDefaultRate;
         if (discInp) discInp.value = 0;
+        syncReqDateMin();
         syncReqTypeUI(isDefaultPo ? 'Purchase Order' : 'Requisition');
 
         // GM, Finance Manager, and System Admin can submit on behalf of another department
@@ -3243,6 +3245,17 @@ export function updateItemSubtotal(row) {
     const subtotal = price * quantity;
     if (subEl) subEl.textContent = money(subtotal);
     updateTotalCost();
+}
+
+export function syncReqDateMin() {
+    const reqDateInput = document.getElementById('req-date');
+    const todayIso = getLocalDateIsoString();
+    if (!reqDateInput || !todayIso) return todayIso;
+    reqDateInput.min = todayIso;
+    if (reqDateInput.value && !isRequiredByDateValid(reqDateInput.value)) {
+        reqDateInput.value = '';
+    }
+    return todayIso;
 }
 
 export function syncReqTypeUI(selectedValue = null) {

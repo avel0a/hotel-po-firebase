@@ -605,6 +605,61 @@ export function resolveRequestItemUnitPrice({ submittedPrice = 0, invItem = null
 }
 
 /**
+ * Formats a Date into a local calendar YYYY-MM-DD string (avoids UTC midnight day shifts).
+ */
+export function getLocalDateIsoString(date = new Date()) {
+    const d = date instanceof Date ? date : new Date(date);
+    if (Number.isNaN(d.getTime())) return '';
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+/**
+ * Returns true if dateStr (YYYY-MM-DD) is a valid calendar date on or after today's local date.
+ */
+export function isRequiredByDateValid(dateStr, refDate = new Date()) {
+    const raw = String(dateStr || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    if (!m) return false;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const parsed = new Date(year, month - 1, day);
+    if (parsed.getFullYear() !== year || (parsed.getMonth() + 1) !== month || parsed.getDate() !== day) {
+        return false;
+    }
+    const todayIso = getLocalDateIsoString(refDate);
+    return Boolean(todayIso && raw >= todayIso);
+}
+
+/**
+ * Builds the exact Firestore update payload for cancelling a request.
+ * Only attaches shortage resolution fields on Qty Consent Pending so Pending cancellations
+ * satisfy Firestore's strict affectedKeys() allowlist for regular creators.
+ */
+export function buildCancelRequestPayload({ status, userId, userEmail = '', nowToken = null } = {}) {
+    if (status === 'Qty Consent Pending') {
+        return {
+            status: 'Cancelled',
+            shortagePending: false,
+            shortageConsentDecision: 'Cancelled by Requester',
+            shortageDecidedBy: userId,
+            shortageDecidedByEmail: userEmail,
+            shortageDecidedAt: nowToken,
+            cancelledAt: nowToken,
+            cancelledBy: userId
+        };
+    }
+    return {
+        status: 'Cancelled',
+        cancelledAt: nowToken,
+        cancelledBy: userId
+    };
+}
+
+/**
  * Computes line-item subtotal, clamped discount, VAT/tax amount (inclusive or exclusive), and grand total cleanly.
  * When taxIncluded is true (unmarked default on POs), entered item prices already include VAT so totalCost = taxableAmount
  * and taxAmount reports the VAT portion contained inside that total.

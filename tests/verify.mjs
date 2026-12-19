@@ -45,7 +45,10 @@ import {
     getLockedStoreUnit,
     isUnitValidForStoreItem,
     filterRequestsByMonth,
-    resolveRequestItemUnitPrice
+    resolveRequestItemUnitPrice,
+    getLocalDateIsoString,
+    isRequiredByDateValid,
+    buildCancelRequestPayload
 } from '../public/js/config.js';
 import {
     BACKUP_ENVELOPE_FORMAT,
@@ -140,8 +143,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.10.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.10.1';
+// 5. Verify cache-buster consistency (?v=3.10.2) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.10.2';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -532,4 +535,33 @@ const uiSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'ui.js'), 'utf8
 const actionsSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'actions.js'), 'utf8');
 assert.ok(uiSrc.includes('export function syncRowPriceLock'), 'ui.js must expose syncRowPriceLock');
 assert.ok(actionsSrc.includes('resolveRequestItemUnitPrice('), 'actions.js must enforce authoritative Store catalog price on submission');
-console.log('✓ Unit lock, Dept price lock, Dept Low Stock scoping, Notification isolation, VAT Inclusive/Exclusive & Monthly Dashboard checks passed');
+
+// Required By Date validation (today or future only) & user Pending cancel payload / modal stacking
+const refLocalDate = new Date(2026, 11, 19, 1, 15);
+assert.equal(getLocalDateIsoString(refLocalDate), '2026-12-19');
+assert.equal(isRequiredByDateValid('2026-12-19', refLocalDate), true);
+assert.equal(isRequiredByDateValid('2026-12-25', refLocalDate), true);
+assert.equal(isRequiredByDateValid('2026-12-18', refLocalDate), false);
+assert.equal(isRequiredByDateValid('2026-02-30', new Date(2026, 1, 1)), false);
+assert.equal(isRequiredByDateValid('', refLocalDate), false);
+
+const pendingCancel = buildCancelRequestPayload({ status: 'Pending', userId: 'u_req', nowToken: 'TS' });
+assert.deepEqual(Object.keys(pendingCancel).sort(), ['cancelledAt', 'cancelledBy', 'status']);
+assert.equal(pendingCancel.status, 'Cancelled');
+assert.equal('shortagePending' in pendingCancel, false);
+
+const consentCancel = buildCancelRequestPayload({
+    status: 'Qty Consent Pending',
+    userId: 'u_req',
+    userEmail: 'kitchen@hotel.com',
+    nowToken: 'TS'
+});
+assert.equal(consentCancel.status, 'Cancelled');
+assert.equal(consentCancel.shortagePending, false);
+assert.equal(consentCancel.shortageConsentDecision, 'Cancelled by Requester');
+
+assert.ok(indexHtml.includes('id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65]'), 'confirm-modal must sit above request-details-modal z-[60]');
+assert.ok(rulesSrc.includes("'shortagePending'"), 'firestore.rules Pending cancel allowlist should permit shortagePending compatibility');
+assert.ok(uiSrc.includes('export function syncReqDateMin'), 'ui.js must expose syncReqDateMin');
+assert.ok(actionsSrc.includes('isRequiredByDateValid(') && actionsSrc.includes('buildCancelRequestPayload('), 'actions.js must enforce date & clean cancel payload');
+console.log('✓ Unit/Price lock, Date min lock, Cancel payload/rules, Low Stock, Notification, VAT & Monthly Dashboard checks passed');

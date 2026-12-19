@@ -175,11 +175,13 @@ service cloud.firestore {
         ((resource.data.createdBy == request.auth.uid || checkPermIn(hasMatrix, sysList, roleList, role, 'cancel_any_request', '', [])) &&
          resource.data.status == 'Pending' &&
          request.resource.data.status == 'Cancelled' &&
-         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy'])) ||
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy', 'shortagePending'])) ||
         (isPO &&
          resource.data.status == 'Qty Consent Pending' &&
          request.resource.data.status in ['Ordered', 'Amendment Pending', 'Approved', 'Cancelled', 'Rejected'] &&
-         (resource.data.createdBy == request.auth.uid || checkPermIn(hasMatrix, sysList, roleList, role, 'override_qty_consent', 'approve_requests', ['General Manager'])) &&
+         (resource.data.createdBy == request.auth.uid ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'override_qty_consent', 'approve_requests', ['General Manager']) ||
+          (request.resource.data.status == 'Cancelled' && checkPermIn(hasMatrix, sysList, roleList, role, 'cancel_any_request', '', []))) &&
          costOk && immutableOk) ||
         (isPO &&
          resource.data.status in ['Pending', 'Amendment Pending'] &&

@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state from './state.js?v=3.10.1';
-import { doc, getDoc } from './firebase.js?v=3.10.1';
-import { DEPARTMENTS, debounce } from './config.js?v=3.10.1';
+import state from './state.js?v=3.10.2';
+import { doc, getDoc } from './firebase.js?v=3.10.2';
+import { DEPARTMENTS, debounce, isRequiredByDateValid } from './config.js?v=3.10.2';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -23,13 +23,13 @@ import {
     showReceiveGoodsModal, hideReceiveGoodsModal,
     showStockLogModal, hideStockLogModal,
     showStockReconciliationModal, hideStockReconciliationModal,
-    refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix, syncReqTypeUI,
+    refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix, syncReqTypeUI, syncReqDateMin,
     syncRowPriceLock, handleItemRowNameChange, handleItemRowUnitChange, handleItemPriceUnknownToggle,
     validateRequestRowStock,
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.10.1';
+} from './ui.js?v=3.10.2';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -46,8 +46,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.10.1';
-import { initializeFirebase } from './auth.js?v=3.10.1';
+} from './actions.js?v=3.10.2';
+import { initializeFirebase } from './auth.js?v=3.10.2';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -58,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeFirebase();
     showSection('dashboard');
     addRequestItemRow();
+    syncReqDateMin();
 
     // Populate department selects across the app
     refreshDepartmentSelects();
@@ -321,6 +322,17 @@ document.addEventListener('DOMContentLoaded', () => {
     if (reqTaxRateInput) reqTaxRateInput.addEventListener('input', updateTotalCost);
     const reqDiscountInput = document.getElementById('req-discount');
     if (reqDiscountInput) reqDiscountInput.addEventListener('input', updateTotalCost);
+
+    const reqDateInput = document.getElementById('req-date');
+    if (reqDateInput) {
+        reqDateInput.addEventListener('change', () => {
+            const rawVal = reqDateInput.value;
+            syncReqDateMin();
+            if (rawVal && !isRequiredByDateValid(rawVal)) {
+                showNotification("Required By Date cannot be a previous date. Please select today or a future date.", true);
+            }
+        });
+    }
 
     // --- Vendors Search & Add Modal ---
     const vendorsSearch = document.getElementById('vendors-search');
