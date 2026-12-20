@@ -5,6 +5,8 @@
     "ignore": [
       "firebase.json",
       "**/.*",
+      "**/*.log",
+      "*.log",
       "**/node_modules/**"
     ],
     "rewrites": [

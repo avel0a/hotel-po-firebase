@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.11.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.11.1';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.11.0';
+} from './config.js?v=3.11.1';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.11.0';
+} from './firebase.js?v=3.11.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -24,7 +24,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.11.0';
+} from './ui.js?v=3.11.1';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -486,16 +486,56 @@ function attachFirestoreListeners() {
         updateAdminBackupReminder();
     }
 
-    // In-App Notifications (latest 20 notifications — bounded to preserve Spark read quota)
-    const notifsQuery = query(
-        collection(state.db, 'notifications'),
-        orderBy('createdAt', 'desc'),
-        limit(SPARK_QUERY_LIMITS.NOTIFICATIONS)
-    );
-    const notifsUnsub = onSnapshot(notifsQuery, (snapshot) => {
-        state.notificationsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        renderNotificationBell();
-        updateSidebarBadges();
-    }, error => console.error("Error listening to notifications:", error));
-    state.unsubscribers.push(notifsUnsub);
+    // In-App Notifications — database-enforced audience scoping via visibleTo tags
+    // Admins audit latest 20 globally; non-Admins subscribe strictly to own uid + role using simple array-contains queries.
+    if (normRole === 'System Administrator') {
+        const notifsQuery = query(
+            collection(state.db, 'notifications'),
+            orderBy('createdAt', 'desc'),
+            limit(SPARK_QUERY_LIMITS.NOTIFICATIONS)
+        );
+        const notifsUnsub = onSnapshot(notifsQuery, (snapshot) => {
+            state.notificationsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderNotificationBell();
+            updateSidebarBadges();
+        }, error => console.error("Error listening to notifications:", error));
+        state.unsubscribers.push(notifsUnsub);
+    } else {
+        const perStreamLimit = Math.max(10, Math.ceil(SPARK_QUERY_LIMITS.NOTIFICATIONS * 0.75));
+        let personalNotifs = [];
+        let roleNotifs = [];
+        const syncMergedNotifs = () => {
+            const byId = new Map();
+            [...personalNotifs, ...roleNotifs].forEach(n => {
+                if (n && n.id) byId.set(n.id, n);
+            });
+            state.notificationsCache = Array.from(byId.values())
+                .sort((a, b) => getCreatedAtMs(b) - getCreatedAtMs(a))
+                .slice(0, SPARK_QUERY_LIMITS.NOTIFICATIONS);
+            renderNotificationBell();
+            updateSidebarBadges();
+        };
+        const personalQ = query(
+            collection(state.db, 'notifications'),
+            where('visibleTo', 'array-contains', `uid:${state.userId}`),
+            orderBy('createdAt', 'desc'),
+            limit(perStreamLimit)
+        );
+        const roleQ = query(
+            collection(state.db, 'notifications'),
+            where('visibleTo', 'array-contains', `role:${normRole}`),
+            orderBy('createdAt', 'desc'),
+            limit(perStreamLimit)
+        );
+        state.unsubscribers.push(
+            onSnapshot(personalQ, (snapshot) => {
+                personalNotifs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                syncMergedNotifs();
+            }, error => console.error("Error listening to personal notifications:", error)),
+            onSnapshot(roleQ, (snapshot) => {
+                roleNotifs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                syncMergedNotifs();
+            }, error => console.error("Error listening to role notifications:", error))
+        );
+    }
 }

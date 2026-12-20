@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.11.0';
-import { doc, getDoc } from './firebase.js?v=3.11.0';
+import state from './state.js?v=3.11.1';
+import { doc, getDoc } from './firebase.js?v=3.11.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -18,7 +18,7 @@ import {
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid
-} from './config.js?v=3.11.0';
+} from './config.js?v=3.11.1';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();

@@ -566,6 +566,37 @@ export function doesInventoryMatchDepartment(item, userDepartment) {
 }
 
 /**
+ * Builds deduplicated database-enforced audience tags for a notification document's `visibleTo` array.
+ * - Personal alerts (`recipientUserId`) are strictly limited to `['uid:<userId>']`.
+ * - Broadcast alerts (`recipientRole === 'All'`) expand to every canonical role so clients only need
+ *   two simple `array-contains` queries (`uid:<id>` and `role:<normRole>`).
+ */
+export function buildNotificationAudience({ recipientRole = null, recipientRoles = null, recipientUserId = null } = {}) {
+    if (recipientUserId) {
+        return [`uid:${String(recipientUserId).trim()}`];
+    }
+    const tags = new Set();
+    if (Array.isArray(recipientRoles)) {
+        recipientRoles.forEach(r => {
+            const clean = String(r || '').trim();
+            if (!clean) return;
+            if (clean === 'All') ROLES.forEach(role => tags.add(`role:${normalizeRole(role)}`));
+            else tags.add(`role:${normalizeRole(clean)}`);
+        });
+    }
+    if (recipientRole) {
+        const clean = String(recipientRole).trim();
+        if (clean === 'All') ROLES.forEach(role => tags.add(`role:${normalizeRole(role)}`));
+        else if (clean) tags.add(`role:${normalizeRole(clean)}`);
+    }
+    if (tags.size === 0) {
+        tags.add('role:General Manager');
+        tags.add('role:System Administrator');
+    }
+    return Array.from(tags);
+}
+
+/**
  * Returns true if a notification belongs to the signed-in user without leaking other departments' alerts.
  * Personal notifications (with recipientUserId) are visible ONLY to that recipient.
  */
@@ -581,6 +612,9 @@ export function isNotificationVisibleToUser(notif, { userId, userRole, userDepar
         }
     }
     if (normRole === 'System Administrator') return true;
+    if (Array.isArray(notif.visibleTo) && notif.visibleTo.length > 0) {
+        return notif.visibleTo.includes(`uid:${userId}`) || notif.visibleTo.includes(`role:${normRole}`) || notif.visibleTo.includes('role:All');
+    }
     if (notif.recipientRole && normalizeRole(notif.recipientRole) === normRole) return true;
     if (Array.isArray(notif.recipientRoles) && notif.recipientRoles.some(r => normalizeRole(r) === normRole)) return true;
     if (notif.recipientRole === 'All' && (!Array.isArray(notif.recipientRoles) || notif.recipientRoles.length === 0)) {

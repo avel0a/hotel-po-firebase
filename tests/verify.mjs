@@ -53,7 +53,8 @@ import {
     SPARK_QUERY_LIMITS,
     getPresetDateRangeIso,
     validateDateRangeBounds,
-    filterRequestsByDateRange
+    filterRequestsByDateRange,
+    buildNotificationAudience
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -152,8 +153,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.11.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.11.0';
+// 5. Verify cache-buster consistency (?v=3.11.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.11.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -171,7 +172,9 @@ assert.ok(
     'firestore.rules must short-circuit isAdmin() on /settings so backup collection queries succeed'
 );
 assert.ok(rulesSrc.includes('match /vendors/{vendorId}'), 'firestore.rules missing /vendors collection rules');
-assert.ok(rulesSrc.includes('isFinanceManager()'), 'firestore.rules must support Finance Manager role');
+assert.ok(rulesSrc.includes("'Finance Manager'"), 'firestore.rules must support Finance Manager role');
+assert.ok(rulesSrc.includes('visibleTo') && rulesSrc.includes("('uid:' + request.auth.uid) in resource.data.visibleTo"), 'firestore.rules must enforce DB-level notification privacy via visibleTo');
+assert.ok(rulesSrc.includes("request.resource.data.get('requiredBy', '').matches("), 'firestore.rules must validate requiredBy YYYY-MM-DD format on create');
 assert.ok(rulesSrc.includes('approve_requisitions'), 'firestore.rules must enforce store requisition approval permission');
 assert.ok(rulesSrc.includes("'Amendment Pending'"), 'firestore.rules must permit PO price amendment approval flow');
 assert.ok(rulesSrc.includes("'Qty Consent Pending'"), 'firestore.rules must permit partial qty shortage department consent flow');
@@ -624,4 +627,22 @@ assert.ok(authSrc.includes('ACTIVE_WORKFLOW_STATUSES') && authSrc.includes('SPAR
 assert.ok(!authSrc.includes("onSnapshot(movementsQuery"), 'auth.js must not auto-subscribe to 500 stock_movements on login');
 assert.ok(indexHtml.includes('id="my-requests-date-prompt"') && indexHtml.includes('id="reports-date-prompt"'), 'index.html must include Date Range prompts on Orders & Reports');
 assert.ok(indexHtml.includes('id="dashboard-load-range-btn"') && !indexHtml.includes('id="dashboard-scope-all-btn"'), 'Dashboard must replace All Time with bounded Date Range query');
-console.log('✓ Unit/Price lock, Date/Cancel guard & Spark Date-Range Quota Guard checks passed');
+
+// Step 1 Hardening: Hosting log exclusion + DB-level notification audience scoping
+const firebaseCfg = JSON.parse(fs.readFileSync(path.join(rootDir, 'firebase.json'), 'utf8'));
+assert.ok(firebaseCfg.hosting.ignore.includes('**/*.log'), 'firebase.json must ignore **/*.log');
+assert.equal(fs.existsSync(path.join(rootDir, 'public', 'firebase-debug.log')), false, 'public/firebase-debug.log must be removed');
+assert.equal(fs.existsSync(path.join(rootDir, 'public', 'pglite-debug.log')), false, 'public/pglite-debug.log must be removed');
+
+assert.deepEqual(buildNotificationAudience({ recipientRole: 'General Manager', recipientUserId: 'u_chef' }), ['uid:u_chef']);
+assert.deepEqual(
+    buildNotificationAudience({ recipientRole: 'Finance Manager', recipientRoles: ['Finance Manager', 'General Manager'] }).sort(),
+    ['role:Finance Manager', 'role:General Manager']
+);
+const broadcastTags = buildNotificationAudience({ recipientRole: 'All' });
+assert.ok(broadcastTags.includes('role:User') && broadcastTags.includes('role:Storekeeper') && broadcastTags.includes('role:General Manager'));
+assert.equal(isNotificationVisibleToUser({ visibleTo: ['uid:u_spa'], title: 'Private' }, { userId: 'u_chef', userRole: 'User', userDepartment: 'Kitchen' }), false);
+assert.equal(isNotificationVisibleToUser({ visibleTo: ['uid:u_spa'], title: 'Private' }, { userId: 'u_spa', userRole: 'User', userDepartment: 'SPA' }), true);
+assert.ok(authSrc.includes("where('visibleTo', 'array-contains'"), 'auth.js must query notifications via array-contains visibleTo');
+assert.ok(actionsSrc.includes('buildNotificationAudience('), 'actions.js must populate visibleTo on every notification');
+console.log('✓ Unit/Price lock, Date/Cancel guard, Spark Quota Guard & Security Hardening checks passed');
