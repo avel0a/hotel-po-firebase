@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.11.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.12.0';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.11.1';
+} from './config.js?v=3.12.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.11.1';
+} from './firebase.js?v=3.12.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -24,7 +24,7 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.11.1';
+} from './ui.js?v=3.12.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -450,7 +450,7 @@ function attachFirestoreListeners() {
             : { ...DEFAULT_HOTEL_SETTINGS };
         applyHotelBranding();
         renderInventory(state.inventoryItemsCache, document.getElementById('inventory-search')?.value || '');
-        renderMyRequests(state.allRequestsCache, document.getElementById('my-requests-search')?.value || '');
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
         renderBudgets(state.budgetsCache, state.allRequestsCache);
         const updateTotalsBtn = document.getElementById('req-add-vat-checkbox');
         if (updateTotalsBtn) updateTotalsBtn.dispatchEvent(new Event('change'));

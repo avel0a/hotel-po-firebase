@@ -54,7 +54,9 @@ import {
     getPresetDateRangeIso,
     validateDateRangeBounds,
     filterRequestsByDateRange,
-    buildNotificationAudience
+    buildNotificationAudience,
+    computeMonthlyBudgetSpendMap,
+    buildDuplicateRequestDraft
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -153,8 +155,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.11.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.11.1';
+// 5. Verify cache-buster consistency (?v=3.12.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.12.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -645,4 +647,43 @@ assert.equal(isNotificationVisibleToUser({ visibleTo: ['uid:u_spa'], title: 'Pri
 assert.equal(isNotificationVisibleToUser({ visibleTo: ['uid:u_spa'], title: 'Private' }, { userId: 'u_spa', userRole: 'User', userDepartment: 'SPA' }), true);
 assert.ok(authSrc.includes("where('visibleTo', 'array-contains'"), 'auth.js must query notifications via array-contains visibleTo');
 assert.ok(actionsSrc.includes('buildNotificationAudience('), 'actions.js must populate visibleTo on every notification');
-console.log('✓ Unit/Price lock, Date/Cancel guard, Spark Quota Guard & Security Hardening checks passed');
+
+// Step 2 Hardening & UX: Monthly Budget Spend Rollups, Duplicate/Resubmit Draft, Service Worker & Release Keystore Config
+const spendMap = computeMonthlyBudgetSpendMap([
+    { department: 'Kitchen', requestType: 'Purchase Order', status: 'Ordered', totalCost: 1200, createdAt: { toDate: () => new Date(2026, 10, 5) } },
+    { department: 'Kitchen', requestType: 'Purchase Order', status: 'Received', actualTotalCost: 1350, totalCost: 1200, createdAt: { toDate: () => new Date(2026, 10, 20) } },
+    { department: 'Kitchen', requestType: 'Purchase Order', status: 'Rejected', totalCost: 900, createdAt: { toDate: () => new Date(2026, 10, 21) } },
+    { department: 'SPA', requestType: 'Requisition', status: 'Issued', totalCost: 400, createdAt: { toDate: () => new Date(2026, 11, 2) } }
+], { budgetIncludeRequisitions: true });
+assert.equal(spendMap.get('2026-11::Kitchen'), 2550);
+assert.equal(spendMap.get('2026-12::SPA'), 400);
+
+const dupDraft = buildDuplicateRequestDraft({
+    requestType: 'Purchase Order',
+    department: 'Kitchen',
+    priority: 'High',
+    notes: 'Monthly flour',
+    taxIncluded: false,
+    taxRate: 15,
+    discountAmount: 50,
+    items: [{ name: 'Flour', quantity: 5, originalRequestedQuantity: 10, unit: 'Bag', estimatedPrice: 120, price: 140, priceUnknown: false }]
+}, { currentUserDepartment: 'SPA', canOverrideDept: true });
+assert.equal(dupDraft.requestType, 'Purchase Order');
+assert.equal(dupDraft.department, 'Kitchen');
+assert.equal(dupDraft.shouldOverrideDept, true);
+assert.equal(dupDraft.items[0].quantity, 10);
+assert.equal(dupDraft.items[0].price, 120);
+assert.equal(dupDraft.taxIncluded, false);
+
+const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.12.0`), 'sw.js cache version must match 3.12.0');
+assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
+assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
+assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
+assert.ok(actionsSrc.includes('export async function handleSyncBudgetYearSpend'), 'actions.js must expose handleSyncBudgetYearSpend');
+const gradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
+if (fs.existsSync(gradlePath)) {
+    const gradleSrc = fs.readFileSync(gradlePath, 'utf8');
+    assert.ok(gradleSrc.includes('key.properties'), 'android/app/build.gradle must support optional key.properties release signing');
+}
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Security Hardening, Budget Rollup, Clone & SW checks passed');

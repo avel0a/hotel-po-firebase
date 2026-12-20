@@ -862,6 +862,58 @@ export function filterRequestsByMonth(requests = [], refDate = new Date()) {
 }
 
 /**
+ * Aggregates committed/countable request spend by `${YYYY-MM}::${department}` for fast budget rollups.
+ */
+export function computeMonthlyBudgetSpendMap(requests = [], hotelSettings = {}) {
+    const totals = new Map();
+    for (const req of (requests || [])) {
+        if (!isBudgetCountableRequest(req, hotelSettings)) continue;
+        const dept = String(req?.department || '').trim();
+        const ms = resolveCreatedMs(req);
+        if (!dept || ms === null) continue;
+        const d = new Date(ms);
+        const period = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const key = `${period}::${dept}`;
+        const prev = totals.get(key) || 0;
+        totals.set(key, roundQty(prev + getEffectiveRequestCost(req), 2));
+    }
+    return totals;
+}
+
+/**
+ * Builds a clean, safe new-request form draft from an existing request so staff can duplicate
+ * or resubmit rejected/cancelled orders while forcing a fresh Required By Date.
+ */
+export function buildDuplicateRequestDraft(req = {}, { currentUserDepartment = '', canOverrideDept = false } = {}) {
+    const isPO = isPurchaseRequest(req);
+    const reqDept = String(req?.department || '').trim();
+    const fallbackDept = String(currentUserDepartment || reqDept || 'Other').trim();
+    const department = canOverrideDept && reqDept ? reqDept : fallbackDept;
+    const rawItems = Array.isArray(req?.items) ? req.items : [];
+    const items = rawItems
+        .map(it => ({
+            name: String(it?.name || '').trim(),
+            quantity: Math.max(0.01, Number(it?.originalRequestedQuantity ?? it?.quantity ?? 1) || 1),
+            unit: String(it?.unit || 'Pcs').trim() || 'Pcs',
+            price: Number(it?.estimatedPrice ?? it?.price ?? 0) || 0,
+            priceUnknown: isPO && Boolean(it?.priceUnknown)
+        }))
+        .filter(it => it.name);
+    return {
+        requestType: isPO ? 'Purchase Order' : 'Requisition',
+        department,
+        shouldOverrideDept: Boolean(canOverrideDept && reqDept && reqDept !== currentUserDepartment),
+        priority: ['Normal', 'High', 'Urgent'].includes(req?.priority) ? req.priority : 'Normal',
+        notes: String(req?.notes || '').trim(),
+        forDepartmentUse: isPO ? Boolean(req?.forDepartmentUse !== false) : true,
+        taxIncluded: isPO ? (req?.taxIncluded !== false) : false,
+        taxRate: isPO ? (Number(req?.taxRate || 0) > 0 ? Number(req.taxRate) : 15) : 0,
+        discountAmount: isPO ? Math.max(0, Number(req?.discountAmount || 0)) : 0,
+        items
+    };
+}
+
+/**
  * Evaluates a request's financial impact against the department's monthly allocated budget.
  */
 export function computeBudgetImpact({ req, budgets = [], requests = [], hotelSettings = {} } = {}) {

@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.11.1';
-import { doc, getDoc } from './firebase.js?v=3.11.1';
+import state from './state.js?v=3.12.0';
+import { doc, getDoc } from './firebase.js?v=3.12.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -12,13 +12,14 @@ import {
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
+    computeMonthlyBudgetSpendMap, buildDuplicateRequestDraft,
     getEffectiveRequestCost, isBudgetCountableRequest, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, saveBlobFile,
     computeReportAnalytics, ALL_REQUEST_STATUSES,
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid
-} from './config.js?v=3.11.1';
+} from './config.js?v=3.12.0';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -2839,6 +2840,10 @@ export function showRequestDetailsModal(req) {
                     <button type="button" class="download-voucher-pdf-btn px-3.5 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
                         <i class="fas fa-print mr-1.5 text-slate-600 dark:text-slate-300"></i>${isPO ? 'Print / PDF PO' : 'Print / PDF Slip'}
                     </button>
+                    ${hasPermission(state.userRole, 'create_request') ? `
+                    <button type="button" class="modal-detail-action-duplicate-btn px-3.5 py-2 border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
+                        <i class="fas fa-copy mr-1.5"></i>${['Rejected', 'Cancelled'].includes(req.status) ? 'Resubmit' : 'Duplicate'}
+                    </button>` : ''}
                     ${grnBtnHtml}
                     ${actionBtnHtml}
                 </div>
@@ -2873,6 +2878,117 @@ export function showRequestDetailsModal(req) {
             showReceiveGoodsModal(req);
         });
     }
+    const dupBtn = modal.querySelector('.modal-detail-action-duplicate-btn');
+    if (dupBtn) {
+        dupBtn.addEventListener('click', () => {
+            hideRequestDetailsModal();
+            duplicateRequestToForm(req);
+        });
+    }
+}
+
+/**
+ * Clones an existing request into the New Request form while enforcing fresh live Store locks
+ * (unit & catalog price) and clearing Required By Date so the user picks today or a future date.
+ */
+export function duplicateRequestToForm(req) {
+    if (!req || !hasPermission(state.userRole, 'create_request')) {
+        showNotification("You don't have permission to create requests.", true);
+        return;
+    }
+    const canOverrideDept = hasAnyApprovalPermission(state.userRole) || normalizeRole(state.userRole) === 'System Administrator';
+    const draft = buildDuplicateRequestDraft(req, {
+        currentUserDepartment: state.userDepartment || 'Other',
+        canOverrideDept
+    });
+
+    showSection('new-request');
+
+    const overrideCheck = document.getElementById('req-dept-override-check');
+    const overrideSelect = document.getElementById('req-department-override');
+    const selectWrapper = document.getElementById('req-dept-select-wrapper');
+    const reqDeptHidden = document.getElementById('req-department');
+    const reqDeptDisplay = document.getElementById('req-dept-display');
+    if (draft.shouldOverrideDept && overrideCheck && overrideSelect) {
+        overrideCheck.checked = true;
+        if (selectWrapper) selectWrapper.classList.remove('hidden');
+        overrideSelect.value = draft.department;
+        if (reqDeptHidden) reqDeptHidden.value = draft.department;
+        if (reqDeptDisplay) reqDeptDisplay.textContent = `${draft.department} (Overridden)`;
+    } else {
+        if (reqDeptHidden) reqDeptHidden.value = draft.department;
+        if (reqDeptDisplay) reqDeptDisplay.textContent = draft.department;
+    }
+
+    const reqTypePo = document.getElementById('req-type-po');
+    const reqTypeReq = document.getElementById('req-type-requisition');
+    const isPo = draft.requestType === 'Purchase Order';
+    if (reqTypePo && reqTypeReq) {
+        reqTypePo.checked = isPo;
+        reqTypeReq.checked = !isPo;
+    }
+    syncReqTypeUI(draft.requestType);
+
+    const directCb = document.getElementById('req-for-dept-use');
+    if (directCb && isPo) directCb.checked = draft.forDepartmentUse;
+
+    const prioEl = document.getElementById('req-priority');
+    if (prioEl) prioEl.value = draft.priority;
+    const notesEl = document.getElementById('req-notes');
+    if (notesEl) notesEl.value = draft.notes;
+    const dateEl = document.getElementById('req-date');
+    if (dateEl) dateEl.value = '';
+    syncReqDateMin();
+
+    const addVatCb = document.getElementById('req-add-vat-checkbox');
+    const taxInp = document.getElementById('req-tax-rate');
+    const discInp = document.getElementById('req-discount');
+    if (isPo) {
+        if (addVatCb) addVatCb.checked = !draft.taxIncluded;
+        if (taxInp) taxInp.value = draft.taxRate || 15;
+        if (discInp) discInp.value = draft.discountAmount || 0;
+    }
+
+    const container = document.getElementById('items-container');
+    if (container) {
+        container.innerHTML = '';
+        const list = draft.items.length > 0 ? draft.items : [{ name: '', quantity: 1, unit: 'Pcs', price: 0, priceUnknown: false }];
+        list.forEach(it => {
+            addRequestItemRow();
+            const rows = container.querySelectorAll('.item-row');
+            const row = rows[rows.length - 1];
+            const nameInput = row.querySelector('.item-name');
+            const qtyInput = row.querySelector('.item-quantity');
+            const unitSelect = row.querySelector('.item-unit');
+            const customUnitInp = row.querySelector('.item-unit-custom');
+            const priceInput = row.querySelector('.item-price');
+            if (nameInput) nameInput.value = it.name;
+            if (qtyInput) qtyInput.value = it.quantity;
+            if (unitSelect && it.unit) {
+                if (Array.from(unitSelect.options).some(o => o.value === it.unit)) {
+                    unitSelect.value = it.unit;
+                } else {
+                    unitSelect.value = '__other__';
+                    if (customUnitInp) {
+                        customUnitInp.classList.remove('hidden');
+                        customUnitInp.value = it.unit;
+                    }
+                }
+            }
+            handleItemRowNameChange(row);
+            if (isPo) {
+                if (it.priceUnknown) {
+                    handleItemPriceUnknownToggle(row, true);
+                } else if (priceInput && it.price >= 0) {
+                    priceInput.value = Number(it.price).toFixed(2);
+                    row.dataset.basePrice = Number(it.price);
+                }
+            }
+            updateItemSubtotal(row);
+        });
+    }
+    updateTotalCost();
+    showNotification(`Cloned ${draft.items.length || 0} item(s) into form — select Required By Date and submit.`);
 }
 
 export function hideRequestDetailsModal() {
@@ -4619,21 +4735,37 @@ export function renderBudgets(budgets, requests) {
     emptyState.classList.add('hidden');
 
     const hotelCfg = getHotelSettings();
+    const now = new Date();
+    const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const liveSpendMap = computeMonthlyBudgetSpendMap(requests || [], hotelCfg);
+
     const budgetData = currentYearBudgets.map(budget => {
-        const [year, month] = budget.month.split('-');
-        const spent = (requests || [])
-            .filter(req =>
-                isBudgetCountableRequest(req, hotelCfg) &&
-                req.department === budget.department &&
-                req.createdAt?.toDate &&
-                req.createdAt.toDate().getFullYear().toString() === year &&
-                (req.createdAt.toDate().getMonth() + 1).toString().padStart(2, '0') === month
-            )
-            .reduce((acc, req) => acc + getEffectiveRequestCost(req), 0);
+        const key = `${budget.month}::${budget.department}`;
+        const isCurrentMonth = budget.month === currentPeriod;
+        const liveSpent = liveSpendMap.get(key) || 0;
+        const hasPersisted = budget.spentSyncedAt !== undefined && budget.spentSyncedAt !== null || typeof budget.spentAmount === 'number';
+        const persistedSpent = Number(budget.spentAmount || 0);
+        let spent = liveSpent;
+        let spendSource = 'live';
+        if (!isCurrentMonth) {
+            if (hasPersisted && liveSpent === 0) {
+                spent = persistedSpent;
+                spendSource = 'synced';
+            } else if (hasPersisted && persistedSpent > liveSpent) {
+                spent = persistedSpent;
+                spendSource = 'synced';
+            } else if (liveSpent > 0) {
+                spent = liveSpent;
+                spendSource = 'partial';
+            } else {
+                spent = 0;
+                spendSource = 'unsynced';
+            }
+        }
         const amount = Number(budget.amount || 0);
         const remaining = amount - spent;
         const percentage = amount > 0 ? (spent / amount) * 100 : 0;
-        return { ...budget, amount, spent, remaining, percentage };
+        return { ...budget, amount, spent, remaining, percentage, spendSource };
     });
 
     budgetData.sort((a, b) => a.month.localeCompare(b.month) || a.department.localeCompare(b.department));
@@ -4651,12 +4783,19 @@ export function renderBudgets(budgets, requests) {
     budgetData.forEach(b => {
         const remainingColor = b.remaining < 0 ? 'text-red-500' : 'text-green-600';
         const progressColor = b.percentage > 90 ? 'bg-red-500' : (b.percentage > 70 ? 'bg-yellow-500' : 'bg-green-500');
+        const sourceTag = b.spendSource === 'live'
+            ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-[10px] font-semibold">Live</span>'
+            : (b.spendSource === 'synced'
+                ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 text-[10px] font-semibold">Saved</span>'
+                : (b.spendSource === 'unsynced'
+                    ? '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-semibold" title="Past month not synced yet — click Sync Year Spend">Not Synced</span>'
+                    : '<span class="ml-1.5 px-1.5 py-0.5 rounded bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200 text-[10px] font-semibold">Partial</span>'));
         tableHtml += `
             <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
                 <td class="px-6 py-4 whitespace-nowrap">${escapeHtml(b.month)}</td>
                 <td class="px-6 py-4 whitespace-nowrap">${escapeHtml(b.department)}</td>
                 <td class="px-6 py-4 whitespace-nowrap">${money(b.amount)}</td>
-                <td class="px-6 py-4 whitespace-nowrap">${money(b.spent)}</td>
+                <td class="px-6 py-4 whitespace-nowrap">${money(b.spent)}${sourceTag}</td>
                 <td class="px-6 py-4 whitespace-nowrap ${remainingColor}">${money(b.remaining)}</td>
                 <td class="px-6 py-4 whitespace-nowrap">
                     <div class="w-full bg-gray-200 rounded-full h-2.5 dark:bg-gray-700">

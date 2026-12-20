@@ -3,14 +3,14 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.11.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.12.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
-    computeRequestTotals, computeBudgetImpact, computePriceChangePct,
+    computeRequestTotals, computeBudgetImpact, computePriceChangePct, computeMonthlyBudgetSpendMap,
     getEffectiveRequestCost, evaluatePriceAmendment,
     extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics,
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
@@ -18,7 +18,7 @@ import {
     isNotificationVisibleToUser, buildNotificationAudience, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
     resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload,
     validateDateRangeBounds, getLocalDateIsoString
-} from './config.js?v=3.11.1';
+} from './config.js?v=3.12.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -26,7 +26,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.11.1';
+} from './firebase.js?v=3.12.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -44,14 +44,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.11.1';
+} from './ui.js?v=3.12.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.11.1';
+} from './backup.js?v=3.12.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -2605,8 +2605,60 @@ export async function handleSetBudget() {
     }
 }
 
-// ============================================================================
-// PDF & CSV Exports (+ Individual Official PO / Requisition Vouchers)
+/**
+ * Spark-safe rollup sync: reads only budgeted months of the current year (bounded per month),
+ * calculates committed spend using computeMonthlyBudgetSpendMap(), and saves spentAmount on each budget doc.
+ */
+export async function handleSyncBudgetYearSpend() {
+    if (!hasPermission(state.userRole, 'manage_budgets')) {
+        showNotification("You don't have permission to sync budget spending totals.", true);
+        return;
+    }
+    const currentYear = String(new Date().getFullYear());
+    const yearBudgets = (state.budgetsCache || []).filter(b => b.year === currentYear && /^\d{4}-\d{2}$/.test(b.month || ''));
+    if (yearBudgets.length === 0) {
+        showNotification("No budgets are configured for the current year yet.", true);
+        return;
+    }
+    const uniqueMonths = Array.from(new Set(yearBudgets.map(b => b.month))).sort();
+    const cfg = getHotelSettings();
+    showLoadingOverlay();
+    try {
+        const fetchedRequests = [];
+        for (const ym of uniqueMonths) {
+            const [y, m] = ym.split('-').map(Number);
+            const startDate = new Date(y, m - 1, 1, 0, 0, 0, 0);
+            const endDate = new Date(y, m, 0, 23, 59, 59, 999);
+            const q = query(
+                collection(state.db, 'requests'),
+                where('createdAt', '>=', Timestamp.fromDate(startDate)),
+                where('createdAt', '<=', Timestamp.fromDate(endDate)),
+                orderBy('createdAt', 'desc'),
+                limit(SPARK_QUERY_LIMITS.REPORTS_RANGE)
+            );
+            const snap = await getDocs(q);
+            snap.docs.forEach(d => fetchedRequests.push({ id: d.id, ...d.data() }));
+        }
+        const spendMap = computeMonthlyBudgetSpendMap(fetchedRequests, cfg);
+        const batch = writeBatch(state.db);
+        yearBudgets.forEach(b => {
+            const key = `${b.month}::${b.department}`;
+            const spentAmount = spendMap.get(key) || 0;
+            batch.set(doc(state.db, 'budgets', b.id), {
+                spentAmount,
+                spentSyncedAt: serverTimestamp(),
+                spentSyncedBy: state.auth?.currentUser?.email || state.userId || 'Manager'
+            }, { merge: true });
+        });
+        await batch.commit();
+        showNotification(`Synced spend totals for ${yearBudgets.length} budget row(s) across ${uniqueMonths.length} month(s).`);
+    } catch (err) {
+        console.error("Error syncing yearly budget spend:", err);
+        showNotification("Failed to sync budget spending totals.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
 // ============================================================================
 
 function getJsPdfInstance() {

@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.11.1';
-import { doc, getDoc } from './firebase.js?v=3.11.1';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.11.1';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.12.0';
+import { doc, getDoc } from './firebase.js?v=3.12.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.12.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -29,14 +29,14 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.11.1';
+} from './ui.js?v=3.12.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
     handleRequestFormSubmit, updateRequestStatus, handleCancelPendingRequest, markRequestAsReceived, handleQtyConsentDecision,
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
     handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit,
-    handleSetBudget, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, handleQuickOrderLowStock,
+    handleSetBudget, handleSyncBudgetYearSpend, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, handleQuickOrderLowStock,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
     handleSaveHotelSettings, handleMarkAllNotificationsRead, handleNotificationClick,
     handleBaselineOpeningStock,
@@ -47,8 +47,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.11.1';
-import { initializeFirebase } from './auth.js?v=3.11.1';
+} from './actions.js?v=3.12.0';
+import { initializeFirebase } from './auth.js?v=3.12.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -86,6 +86,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('create-user-form').addEventListener('submit', handleCreateUser);
     document.getElementById('purchase-request-form').addEventListener('submit', handleRequestFormSubmit);
     document.getElementById('set-budget-btn').addEventListener('click', handleSetBudget);
+    const syncBudgetBtn = document.getElementById('sync-budget-spend-btn');
+    if (syncBudgetBtn) syncBudgetBtn.addEventListener('click', handleSyncBudgetYearSpend);
 
     // Hotel Settings & Role Permissions Forms
     const hotelBrandingForm = document.getElementById('hotel-branding-form');
@@ -1032,4 +1034,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         return false;
     };
+
+    // Register lightweight offline-resilient App Shell Service Worker on web (skip native Capacitor schemes)
+    if ('serviceWorker' in navigator && !window.Capacitor?.isNativePlatform?.()) {
+        const isWebOrigin = window.location.protocol === 'https:' || window.location.hostname === 'localhost';
+        if (isWebOrigin) {
+            navigator.serviceWorker.register('/sw.js').catch(() => { /* ignore registration error */ });
+        }
+    }
 });

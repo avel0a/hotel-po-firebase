@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.11.1">
+    <link rel="stylesheet" href="/css/styles.css?v=3.12.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -840,7 +840,15 @@
                                 <button id="set-budget-btn" class="px-4 py-2 bg-hotel-primary text-white rounded-md hover:bg-hotel-secondary transition-colors">Set Budget</button>
                             </div>
                         </div>
-                        <h3 class="font-semibold mb-4 text-gray-800 dark:text-gray-200">Current Budgets Overview (This Year)</h3>
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                            <div>
+                                <h3 class="font-semibold text-gray-800 dark:text-gray-200">Current Budgets Overview (This Year)</h3>
+                                <p class="text-[11px] text-gray-500 dark:text-gray-400">Current month is live; click <strong>Sync Year Spend</strong> to persist earlier months' totals without loading full history on every login.</p>
+                            </div>
+                            <button type="button" id="sync-budget-spend-btn" class="requires-role px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold shadow-sm transition-colors items-center" data-permission="manage_budgets">
+                                <i class="fas fa-sync-alt mr-1.5"></i>Sync Year Spend
+                            </button>
+                        </div>
                         <div id="budgets-overview" class="overflow-x-auto"></div>
                         <div id="budgets-empty" class="text-center p-4 text-gray-500 hidden">No budgets have been set for the current year.</div>
                         <div class="mt-8">
@@ -1303,6 +1311,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.11.1"></script>
+    <script type="module" src="/js/app.js?v=3.12.0"></script>
 </body>
 </html>
