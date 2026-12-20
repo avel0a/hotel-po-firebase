@@ -196,7 +196,28 @@ service cloud.firestore {
          request.resource.data.status in ['Issued', 'Partially Issued'] &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
-         invImmutableOk);
+         invImmutableOk) ||
+        (isPO &&
+         resource.data.status in ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'] &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount', 'paymentStatus', 'paymentDueDate', 'lastPaymentRef', 'lastPaymentDate', 'paymentHistory']) &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'manage_payments', 'manage_budgets', ['General Manager', 'Finance Manager']) &&
+         request.resource.data.get('paidAmount', 0) is number &&
+         request.resource.data.get('paidAmount', 0) >= 0 &&
+         request.resource.data.get('paymentStatus', 'Unpaid') in ['Unpaid', 'Partially Paid', 'Paid']) ||
+        (isPO &&
+         resource.data.status in ['Partially Received', 'Received', 'Partially Issued', 'Issued'] &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'creditNoteTotal', 'rtvHistory', 'paymentStatus']) &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) &&
+         request.resource.data.get('creditNoteTotal', 0) is number &&
+         request.resource.data.get('creditNoteTotal', 0) >= 0 &&
+         invImmutableOk) ||
+        (isPO &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attachments']) &&
+         request.resource.data.get('attachments', []) is list &&
+         (checkPermIn(hasMatrix, sysList, roleList, role, 'place_purchase_orders', '', ['Purchasing']) ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_payments', 'manage_budgets', ['General Manager', 'Finance Manager']) ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_settings', '', [])));
     }
 
     // users:

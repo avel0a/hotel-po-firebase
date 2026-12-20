@@ -3,14 +3,15 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.12.0';
-import { doc, getDoc } from './firebase.js?v=3.12.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.12.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.13.0';
+import { doc, getDoc } from './firebase.js?v=3.13.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.13.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
     populateItemNameDatalist, showItemModal, hideItemModal, hideConfirmModal,
     hideRequestDetailsModal, showRequestDetailsModal,
+    hideRecordPaymentModal, hideReturnVendorModal, hideAttachmentsModal,
     showLowStockModal, hideLowStockModal,
     showUserModal, hideUserModal, renderUsersTable,
     renderDashboard, renderDashboardCharts, updateStats, renderInventory, renderMyRequests,
@@ -29,14 +30,15 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.12.0';
+} from './ui.js?v=3.13.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
     handleRequestFormSubmit, updateRequestStatus, handleCancelPendingRequest, markRequestAsReceived, handleQtyConsentDecision,
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
     handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit,
-    handleSetBudget, handleSyncBudgetYearSpend, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, handleQuickOrderLowStock,
+    handleSetBudget, handleSyncBudgetYearSpend, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, downloadRtvPdf,
+    handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
     handleSaveHotelSettings, handleMarkAllNotificationsRead, handleNotificationClick,
     handleBaselineOpeningStock,
@@ -47,8 +49,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.12.0';
-import { initializeFirebase } from './auth.js?v=3.12.0';
+} from './actions.js?v=3.13.0';
+import { initializeFirebase } from './auth.js?v=3.13.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -120,6 +122,12 @@ document.addEventListener('DOMContentLoaded', () => {
             handleReceiveGoodsSubmit(e);
         } else if (e.target.id === 'vendor-form') {
             handleSaveVendor(e);
+        } else if (e.target.id === 'record-payment-form') {
+            handleRecordPaymentSubmit(e);
+        } else if (e.target.id === 'rtv-form') {
+            handleReturnToVendorSubmit(e);
+        } else if (e.target.id === 'attachment-form') {
+            handleAddAttachmentSubmit(e);
         }
     });
 
@@ -791,6 +799,11 @@ document.addEventListener('DOMContentLoaded', () => {
             downloadGrnPdf(grnPdfBtn.dataset.id);
             return;
         }
+        const rtvPdfBtn = e.target.closest('.download-rtv-pdf-btn');
+        if (rtvPdfBtn) {
+            downloadRtvPdf(rtvPdfBtn.dataset.id);
+            return;
+        }
 
         // Vendor Directory actions
         const editVendorBtn = e.target.closest('.edit-vendor-btn');
@@ -1002,6 +1015,9 @@ document.addEventListener('DOMContentLoaded', () => {
         'vendor-modal': hideVendorModal,
         'user-modal': hideUserModal,
         'request-details-modal': hideRequestDetailsModal,
+        'record-payment-modal': hideRecordPaymentModal,
+        'rtv-modal': hideReturnVendorModal,
+        'attachments-modal': hideAttachmentsModal,
         'low-stock-modal': hideLowStockModal
     };
 

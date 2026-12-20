@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.12.0';
-import { doc, getDoc } from './firebase.js?v=3.12.0';
+import state from './state.js?v=3.13.0';
+import { doc, getDoc } from './firebase.js?v=3.13.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -18,8 +18,9 @@ import {
     computeReportAnalytics, ALL_REQUEST_STATUSES,
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
-    getLocalDateIsoString, isRequiredByDateValid
-} from './config.js?v=3.12.0';
+    getLocalDateIsoString, isRequiredByDateValid,
+    PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl
+} from './config.js?v=3.13.0';
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -2710,6 +2711,74 @@ export function showRequestDetailsModal(req) {
     const hasUnissuedDelivered = isPO && ['Partially Received', 'Received', 'Partially Issued'].includes(req.status) &&
         (req.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
 
+    const showApBox = isPO && ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status);
+    const paySummary = showApBox ? computePaymentSummary(req) : null;
+    const payBadgeCls = paySummary?.paymentStatus === 'Paid'
+        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+        : (paySummary?.paymentStatus === 'Partially Paid'
+            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+            : (paySummary?.isOverdue
+                ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                : 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'));
+    const canManagePayments = showApBox && hasPermission(state.userRole, 'manage_payments');
+    const canRecordRtv = isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status) &&
+        (hasPermission(state.userRole, 'receive_po_goods') || hasPermission(state.userRole, 'manage_inventory')) &&
+        (req.items || []).some(it => Number(it.receivedQuantity || 0) > Number(it.returnedQuantity || 0));
+    const canAddAttachment = isPO && (
+        hasPermission(state.userRole, 'place_purchase_orders') ||
+        hasPermission(state.userRole, 'receive_po_goods') ||
+        hasPermission(state.userRole, 'manage_payments') ||
+        hasPermission(state.userRole, 'manage_settings')
+    );
+
+    const apPaymentBox = showApBox ? `
+        <div class="bg-slate-50 dark:bg-gray-750 p-3.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 font-bold text-slate-800 dark:text-gray-100">
+                    <i class="fas fa-wallet text-teal-600 dark:text-teal-400"></i>
+                    <span>Accounts Payable / Supplier Payment</span>
+                    <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${payBadgeCls}">${escapeHtml(paySummary.paymentStatus)}${paySummary.isOverdue ? ' • OVERDUE' : ''}</span>
+                </div>
+                ${canManagePayments && paySummary.balanceDue > 0.009 ? `<button type="button" class="modal-detail-action-payment-btn px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-[11px] font-semibold transition-colors"><i class="fas fa-money-bill-wave mr-1"></i>Record Payment</button>` : ''}
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div><span class="text-gray-500 block">Net Payable</span><strong>${money(paySummary.netPayable)}</strong>${paySummary.creditNoteTotal > 0 ? `<span class="block text-[10px] text-rose-600">-${money(paySummary.creditNoteTotal)} RTV</span>` : ''}</div>
+                <div><span class="text-gray-500 block">Paid</span><strong class="text-emerald-700 dark:text-emerald-400">${money(paySummary.paidAmount)}</strong></div>
+                <div><span class="text-gray-500 block">Balance Due</span><strong class="${paySummary.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700'}">${money(paySummary.balanceDue)}</strong></div>
+                <div><span class="text-gray-500 block">Due Date</span><strong class="${paySummary.isOverdue ? 'text-rose-600' : ''}">${escapeHtml(paySummary.dueDate || 'N/A')}</strong></div>
+            </div>
+            ${Array.isArray(req.paymentHistory) && req.paymentHistory.length > 0 ? `
+                <div class="pt-1.5 border-t border-slate-200 dark:border-gray-600 space-y-1">
+                    ${req.paymentHistory.map(p => `<div class="flex flex-wrap justify-between gap-2 text-[11px] text-gray-600 dark:text-gray-300"><span><strong>${escapeHtml(p.date || '')}</strong> &bull; ${escapeHtml(p.method || 'Payment')}${p.reference ? ` (${escapeHtml(p.reference)})` : ''} — ${escapeHtml(p.recordedByEmail || '')}</span><strong class="text-emerald-700 dark:text-emerald-400">${money(p.amount || 0)}</strong></div>`).join('')}
+                </div>
+            ` : ''}
+        </div>` : '';
+
+    const rtvBox = Array.isArray(req.rtvHistory) && req.rtvHistory.length > 0 ? `
+        <div class="bg-rose-50/70 dark:bg-rose-950/25 p-3 rounded-lg border border-rose-200 dark:border-rose-800 text-xs space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-rose-900 dark:text-rose-200"><i class="fas fa-undo-alt mr-1.5"></i>Returns to Vendor / Credit Notes (${money(req.creditNoteTotal || 0)})</div>
+                <button type="button" class="download-rtv-pdf-btn px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded text-[11px] font-semibold" data-id="${escapeHtml(req.id)}"><i class="fas fa-file-pdf mr-1"></i>Credit Note PDF</button>
+            </div>
+            ${req.rtvHistory.map(r => `<div class="text-[11px] text-rose-900/90 dark:text-rose-200"><strong>${escapeHtml(r.creditNoteNo || 'RTV')}</strong> (${escapeHtml(r.date || '')}): ${escapeHtml(r.summary || '')} — <strong>-${money(r.creditAmount || 0)}</strong>${r.reason ? ` <em>("${escapeHtml(r.reason)}")</em>` : ''}</div>`).join('')}
+        </div>` : '';
+
+    const safeAttachments = Array.isArray(req.attachments)
+        ? req.attachments.filter(a => validateSafeAttachmentUrl(a?.url).valid)
+        : [];
+    const attachmentsBox = (isPO && (safeAttachments.length > 0 || canAddAttachment)) ? `
+        <div class="bg-indigo-50/60 dark:bg-indigo-950/20 p-3 rounded-lg border border-indigo-200 dark:border-indigo-800/60 text-xs space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-indigo-900 dark:text-indigo-200"><i class="fas fa-paperclip mr-1.5"></i>Invoices, Receipts &amp; Quotes (${safeAttachments.length})</div>
+                ${canAddAttachment ? `<button type="button" class="modal-detail-action-attach-btn px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold"><i class="fas fa-plus mr-1"></i>Attach Link</button>` : ''}
+            </div>
+            ${safeAttachments.length === 0 ? `<p class="text-[11px] text-gray-500">No attachments added yet. Attach an https:// Drive, Cloudinary, or invoice link.</p>` : `
+                <ul class="space-y-1">
+                    ${safeAttachments.map(a => `<li class="flex items-center justify-between gap-2 text-[11px]"><a href="${escapeHtml(a.url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 dark:text-indigo-300 hover:underline font-semibold truncate"><i class="fas fa-external-link-alt mr-1 text-[10px]"></i>${escapeHtml(a.label || a.type || 'Document')}</a><span class="text-gray-400 shrink-0">${escapeHtml(a.type || 'Doc')}</span></li>`).join('')}
+                </ul>
+            `}
+        </div>` : '';
+
     let actionBtnHtml = '';
     if (!isPO && (req.status === 'Approved' || req.status === 'Partially Issued') && hasPermission(state.userRole, 'issue_store_stock')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-issue-btn px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-hand-holding-box mr-1.5"></i>Issue Items</button>`;
@@ -2784,6 +2853,9 @@ export function showRequestDetailsModal(req) {
                 ` : ''}
 
                 ${amendmentsList}
+                ${apPaymentBox}
+                ${rtvBox}
+                ${attachmentsBox}
 
                 ${req.shortagePending || req.shortageConsentDecision || req.shortageReason ? `
                     <div class="bg-orange-50/90 dark:bg-orange-950/30 p-3.5 rounded-lg border border-orange-300 dark:border-orange-700 text-xs space-y-1">
@@ -2845,6 +2917,7 @@ export function showRequestDetailsModal(req) {
                         <i class="fas fa-copy mr-1.5"></i>${['Rejected', 'Cancelled'].includes(req.status) ? 'Resubmit' : 'Duplicate'}
                     </button>` : ''}
                     ${grnBtnHtml}
+                    ${canRecordRtv ? `<button type="button" class="modal-detail-action-rtv-btn px-3.5 py-2 border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-undo-alt mr-1.5"></i>Return / RTV</button>` : ''}
                     ${actionBtnHtml}
                 </div>
             </div>
@@ -2885,6 +2958,199 @@ export function showRequestDetailsModal(req) {
             duplicateRequestToForm(req);
         });
     }
+    const payBtn = modal.querySelector('.modal-detail-action-payment-btn');
+    if (payBtn) {
+        payBtn.addEventListener('click', () => showRecordPaymentModal(req));
+    }
+    const rtvBtn = modal.querySelector('.modal-detail-action-rtv-btn');
+    if (rtvBtn) {
+        rtvBtn.addEventListener('click', () => showReturnVendorModal(req));
+    }
+    const attachBtn = modal.querySelector('.modal-detail-action-attach-btn');
+    if (attachBtn) {
+        attachBtn.addEventListener('click', () => showAttachmentsModal(req));
+    }
+}
+
+export function showRecordPaymentModal(req) {
+    const modal = document.getElementById('record-payment-modal');
+    if (!modal || !req) return;
+    const summary = computePaymentSummary(req);
+    const todayIso = getLocalDateIsoString();
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
+            <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-teal-50 dark:bg-gray-750">
+                <h3 class="text-base font-bold text-gray-800 dark:text-gray-100"><i class="fas fa-money-bill-wave text-teal-600 mr-2"></i>Record Supplier Payment</h3>
+                <button type="button" id="close-payment-modal-btn" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
+            </div>
+            <form id="record-payment-form" class="p-5 space-y-3 text-xs">
+                <input type="hidden" id="pay-req-id" value="${escapeHtml(req.id)}">
+                <div class="p-3 rounded-lg bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-700 grid grid-cols-3 gap-2 text-center">
+                    <div><span class="block text-gray-500">Net Payable</span><strong>${money(summary.netPayable)}</strong></div>
+                    <div><span class="block text-gray-500">Paid</span><strong class="text-emerald-600">${money(summary.paidAmount)}</strong></div>
+                    <div><span class="block text-gray-500">Balance Due</span><strong class="text-amber-700">${money(summary.balanceDue)}</strong></div>
+                </div>
+                <div>
+                    <label for="pay-amount" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Payment Amount (${escapeHtml(getHotelSettings().currency)}) *</label>
+                    <input type="number" id="pay-amount" step="0.01" min="0.01" max="${summary.balanceDue.toFixed(2)}" value="${summary.balanceDue.toFixed(2)}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="pay-date" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Payment Date *</label>
+                        <input type="date" id="pay-date" value="${todayIso}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                    </div>
+                    <div>
+                        <label for="pay-due-date" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Invoice Due Date</label>
+                        <input type="date" id="pay-due-date" value="${escapeHtml(summary.dueDate || todayIso)}" class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                    </div>
+                </div>
+                <div>
+                    <label for="pay-method" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Payment Method</label>
+                    <select id="pay-method" class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                        <option>Bank Transfer</option>
+                        <option>Cash</option>
+                        <option>Cheque</option>
+                        <option>Petty Cash</option>
+                        <option>Mobile Money</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="pay-reference" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Receipt / Bank Ref # *</label>
+                    <input type="text" id="pay-reference" placeholder="e.g. CBE-FT261209..." required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-payment-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded font-semibold">Save Payment</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-payment-modal-btn')?.addEventListener('click', hideRecordPaymentModal);
+    document.getElementById('cancel-payment-modal-btn')?.addEventListener('click', hideRecordPaymentModal);
+}
+
+export function hideRecordPaymentModal() {
+    const modal = document.getElementById('record-payment-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 200);
+}
+
+export function showReturnVendorModal(req) {
+    const modal = document.getElementById('rtv-modal');
+    if (!modal || !req) return;
+    const rowsHtml = (req.items || []).map((it, idx) => {
+        const rec = Number(it.receivedQuantity || 0);
+        const alreadyRet = Number(it.returnedQuantity || 0);
+        const returnable = Math.max(0, roundQty(rec - alreadyRet));
+        const unitPrice = Number((it.actualPrice > 0 ? it.actualPrice : it.price) || 0);
+        if (returnable <= 0) return '';
+        return `
+            <tr>
+                <td class="py-2 px-2 font-medium">${escapeHtml(it.name)}<div class="text-[10px] text-gray-400">Unit: ${escapeHtml(it.unit || '')} @ ${money(unitPrice)}</div></td>
+                <td class="py-2 px-2 text-center">${returnable}</td>
+                <td class="py-2 px-2 text-center">
+                    <input type="number" step="any" min="0" max="${returnable}" value="0" data-index="${idx}" data-price="${unitPrice}" class="rtv-qty-input w-20 p-1 text-center border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                </td>
+            </tr>`;
+    }).filter(Boolean).join('');
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
+            <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-rose-50 dark:bg-gray-750">
+                <h3 class="text-base font-bold text-gray-800 dark:text-gray-100"><i class="fas fa-undo-alt text-rose-600 mr-2"></i>Return to Vendor / Credit Note (RTV)</h3>
+                <button type="button" id="close-rtv-modal-btn" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
+            </div>
+            <form id="rtv-form" class="p-5 space-y-3 text-xs">
+                <input type="hidden" id="rtv-req-id" value="${escapeHtml(req.id)}">
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="rtv-credit-note" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Credit Note / RTV # *</label>
+                        <input type="text" id="rtv-credit-note" placeholder="e.g. CN-${escapeHtml(req.id.substring(0, 6).toUpperCase())}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                    </div>
+                    <div>
+                        <label for="rtv-reason" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Reason *</label>
+                        <input type="text" id="rtv-reason" placeholder="Damaged, expired, wrong spec..." required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                    </div>
+                </div>
+                <div class="overflow-x-auto border border-gray-200 dark:border-gray-700 rounded">
+                    <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                        <thead class="bg-gray-50 dark:bg-gray-750"><tr>
+                            <th class="py-2 px-2 text-left">Item</th>
+                            <th class="py-2 px-2 text-center">Returnable</th>
+                            <th class="py-2 px-2 text-center">Return Qty</th>
+                        </tr></thead>
+                        <tbody class="divide-y divide-gray-150 dark:divide-gray-700">${rowsHtml || '<tr><td colspan="3" class="p-3 text-center text-gray-500">No returnable received quantities.</td></tr>'}</tbody>
+                    </table>
+                </div>
+                <p class="text-[11px] text-amber-700 dark:text-amber-300"><i class="fas fa-info-circle mr-1"></i>Returning goods atomically reduces Store stock, logs an OUT audit movement, and deducts the credit value from Net Payable.</p>
+                <div class="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-rtv-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded font-semibold">Record Return</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-rtv-modal-btn')?.addEventListener('click', hideReturnVendorModal);
+    document.getElementById('cancel-rtv-modal-btn')?.addEventListener('click', hideReturnVendorModal);
+}
+
+export function hideReturnVendorModal() {
+    const modal = document.getElementById('rtv-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 200);
+}
+
+export function showAttachmentsModal(req) {
+    const modal = document.getElementById('attachments-modal');
+    if (!modal || !req) return;
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
+            <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-indigo-50 dark:bg-gray-750">
+                <h3 class="text-base font-bold text-gray-800 dark:text-gray-100"><i class="fas fa-paperclip text-indigo-600 mr-2"></i>Attach Invoice / Quote / Receipt</h3>
+                <button type="button" id="close-attachments-modal-btn" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
+            </div>
+            <form id="attachment-form" class="p-5 space-y-3 text-xs">
+                <input type="hidden" id="attach-req-id" value="${escapeHtml(req.id)}">
+                <div>
+                    <label for="attach-label" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Label / Document Name *</label>
+                    <input type="text" id="attach-label" placeholder="e.g. Supplier Invoice #1042" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                </div>
+                <div>
+                    <label for="attach-type" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Document Type</label>
+                    <select id="attach-type" class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                        <option>Supplier Invoice</option>
+                        <option>Delivery Note</option>
+                        <option>Vendor Quote</option>
+                        <option>Payment Receipt</option>
+                        <option>RTV / Credit Note</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="attach-url" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Secure Link (https://) *</label>
+                    <input type="url" id="attach-url" placeholder="https://drive.google.com/..." required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                    <p class="text-[11px] text-gray-500 mt-1">Only secure <code>https://</code> links (Google Drive, Dropbox, Cloudinary, etc.) are accepted.</p>
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-attachments-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-semibold">Attach Document</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-attachments-modal-btn')?.addEventListener('click', hideAttachmentsModal);
+    document.getElementById('cancel-attachments-modal-btn')?.addEventListener('click', hideAttachmentsModal);
+}
+
+export function hideAttachmentsModal() {
+    const modal = document.getElementById('attachments-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 200);
 }
 
 /**

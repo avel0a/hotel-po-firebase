@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.12.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.13.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -17,8 +17,9 @@ import {
     saveBlobFile, saveJsPdfDocument,
     isNotificationVisibleToUser, buildNotificationAudience, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
     resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload,
-    validateDateRangeBounds, getLocalDateIsoString
-} from './config.js?v=3.12.0';
+    validateDateRangeBounds, getLocalDateIsoString,
+    computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl
+} from './config.js?v=3.13.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -26,7 +27,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.12.0';
+} from './firebase.js?v=3.13.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -35,6 +36,7 @@ import {
     showOrderPOModal, hideOrderPOModal,
     showReceiveGoodsModal, hideReceiveGoodsModal,
     showRequestDetailsModal, hideRequestDetailsModal, renderReconciliationContent, computeStockReconciliation,
+    hideRecordPaymentModal, hideReturnVendorModal, hideAttachmentsModal,
     hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
     findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI, syncReqDateMin,
     hasHotelWideStockVisibility, getScopedLowStockItems,
@@ -44,14 +46,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.12.0';
+} from './ui.js?v=3.13.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.12.0';
+} from './backup.js?v=3.13.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -3189,6 +3191,264 @@ export function downloadGrnPdf(requestId) {
     }
 }
 
+/**
+ * Records a partial or full supplier payment against a Purchase Order (AP tracking).
+ */
+export async function handleRecordPaymentSubmit(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_payments')) {
+        showNotification("You don't have permission to record supplier payments.", true);
+        return;
+    }
+    const reqId = document.getElementById('pay-req-id')?.value;
+    const amount = roundQty(parseFloat(document.getElementById('pay-amount')?.value) || 0, 2);
+    const payDate = document.getElementById('pay-date')?.value || getLocalDateIsoString();
+    const dueDate = document.getElementById('pay-due-date')?.value || '';
+    const method = document.getElementById('pay-method')?.value || 'Bank Transfer';
+    const reference = (document.getElementById('pay-reference')?.value || '').trim();
+    if (!reqId || amount <= 0 || !reference) {
+        showNotification("Please enter a valid payment amount and receipt/bank reference.", true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const reqRef = doc(state.db, 'requests', reqId);
+        const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+        const patch = await runTransaction(state.db, async (tx) => {
+            const snap = await tx.get(reqRef);
+            if (!snap.exists()) throw new ValidationError("Purchase order not found.");
+            const live = { id: snap.id, ...snap.data() };
+            const summary = computePaymentSummary(live);
+            if (amount > summary.balanceDue + 0.01) {
+                throw new ValidationError(`Payment exceeds remaining balance due (${formatMoney(summary.balanceDue, getHotelSettings().currency)}).`);
+            }
+            const nextPaid = roundQty(summary.paidAmount + amount, 2);
+            const nextStatus = nextPaid >= summary.netPayable - 0.009 ? 'Paid' : 'Partially Paid';
+            const nextHistory = [
+                ...(Array.isArray(live.paymentHistory) ? live.paymentHistory : []),
+                { amount, date: payDate, method, reference, recordedByEmail: userEmail, recordedAt: new Date().toISOString() }
+            ];
+            const payload = {
+                paidAmount: nextPaid,
+                paymentStatus: nextStatus,
+                paymentDueDate: dueDate || summary.dueDate || computePaymentDueDateIso(live.lastReceivedAt || live.orderedAt || live.createdAt, live.paymentTerms),
+                lastPaymentRef: reference,
+                lastPaymentDate: payDate,
+                paymentHistory: nextHistory
+            };
+            tx.update(reqRef, payload);
+            return payload;
+        });
+        hideRecordPaymentModal();
+        patchRequestInCaches(reqId, patch);
+        const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
+        if (updatedReq) showRequestDetailsModal(updatedReq);
+        showNotification(`Payment of ${formatMoney(amount, getHotelSettings().currency)} recorded (${patch.paymentStatus}).`);
+    } catch (err) {
+        if (err instanceof ValidationError) showNotification(err.message, true);
+        else {
+            console.error("Error recording payment:", err);
+            showNotification("Failed to record supplier payment.", true);
+        }
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Records a Return to Vendor (RTV) / Supplier Credit Note atomically (decrements store stock,
+ * appends immutable OUT ledger record, updates creditNoteTotal and AP payment status).
+ */
+export async function handleReturnToVendorSubmit(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'receive_po_goods') && !hasPermission(state.userRole, 'manage_inventory')) {
+        showNotification("You don't have permission to record vendor returns.", true);
+        return;
+    }
+    const reqId = document.getElementById('rtv-req-id')?.value;
+    const creditNoteNo = (document.getElementById('rtv-credit-note')?.value || '').trim();
+    const reason = (document.getElementById('rtv-reason')?.value || '').trim();
+    const qtyInputs = Array.from(document.querySelectorAll('#rtv-form .rtv-qty-input'));
+    const returnMap = new Map();
+    qtyInputs.forEach(inp => {
+        const q = Math.max(0, roundQty(parseFloat(inp.value) || 0));
+        if (q > 0) returnMap.set(parseInt(inp.dataset.index, 10), q);
+    });
+    if (!reqId || !creditNoteNo || !reason || returnMap.size === 0) {
+        showNotification("Enter Credit Note #, reason, and at least one return quantity.", true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const reqRef = doc(state.db, 'requests', reqId);
+        const preSnap = await getDoc(reqRef);
+        if (!preSnap.exists()) throw new ValidationError("Purchase order not found.");
+        const preItems = preSnap.data().items || [];
+        const invRefs = new Map();
+        for (const [idx] of returnMap.entries()) {
+            const it = preItems[idx];
+            if (!it) continue;
+            const ref = await resolveInventoryDocRef(it);
+            if (!ref) throw new ValidationError(`Inventory item "${it.name}" not found in Store.`);
+            invRefs.set(idx, ref);
+        }
+        const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+        const result = await runTransaction(state.db, async (tx) => {
+            const rSnap = await tx.get(reqRef);
+            if (!rSnap.exists()) throw new ValidationError("Purchase order not found.");
+            const live = { id: rSnap.id, ...rSnap.data() };
+            const items = Array.isArray(live.items) ? live.items.map(it => ({ ...it })) : [];
+
+            const uniqueInv = new Map();
+            for (const ref of invRefs.values()) {
+                if (!uniqueInv.has(ref.id)) {
+                    const iSnap = await tx.get(ref);
+                    if (!iSnap.exists()) throw new ValidationError("Store inventory record missing.");
+                    uniqueInv.set(ref.id, { ref, data: iSnap.data(), stock: Number(iSnap.data().stock || 0) });
+                }
+            }
+
+            let creditAmount = 0;
+            const summaryParts = [];
+            const movements = [];
+            for (const [idx, retQty] of returnMap.entries()) {
+                const it = items[idx];
+                const invState = uniqueInv.get(invRefs.get(idx).id);
+                const maxReturnable = roundQty(Math.max(0, Number(it.receivedQuantity || 0) - Number(it.returnedQuantity || 0)));
+                if (retQty > maxReturnable + 0.0001) {
+                    throw new ValidationError(`Cannot return ${retQty} of "${it.name}" (max returnable: ${maxReturnable}).`);
+                }
+                const factor = Number(it.conversionFactor) || getUnitConversionFactor(it.unit || invState.data.unit, invState.data.unit, invState.data.packageSize);
+                const baseRetQty = roundQty(retQty * factor);
+                if (baseRetQty > invState.stock + 0.0001) {
+                    throw new ValidationError(`Only ${invState.stock} ${invState.data.unit || ''} in Store for "${it.name}".`);
+                }
+                const prevStock = invState.stock;
+                invState.stock = roundQty(prevStock - baseRetQty);
+                const unitPrice = Number((it.actualPrice > 0 ? it.actualPrice : it.price) || 0);
+                creditAmount = roundQty(creditAmount + (retQty * unitPrice), 2);
+                it.returnedQuantity = roundQty(Number(it.returnedQuantity || 0) + retQty);
+                summaryParts.push(`${retQty}x ${it.name}`);
+                movements.push(buildMovementEntry({
+                    itemId: invState.ref.id,
+                    itemName: it.name,
+                    category: invState.data.category || 'General',
+                    type: 'OUT',
+                    quantity: baseRetQty,
+                    previousStock: prevStock,
+                    newStock: invState.stock,
+                    unitPrice,
+                    department: 'Vendor Return (RTV)',
+                    recipient: it.supplier || live.supplier || 'Supplier',
+                    reason: `RTV ${creditNoteNo}: ${reason} (PO #${reqId.substring(0, 8)})`
+                }));
+            }
+
+            const nextCreditTotal = roundQty(Number(live.creditNoteTotal || 0) + creditAmount, 2);
+            const nextRtvHistory = [
+                ...(Array.isArray(live.rtvHistory) ? live.rtvHistory : []),
+                { creditNoteNo, date: getLocalDateIsoString(), summary: summaryParts.join(', '), reason, creditAmount, recordedByEmail: userEmail, recordedAt: new Date().toISOString() }
+            ];
+            const payAfter = computePaymentSummary({ ...live, creditNoteTotal: nextCreditTotal });
+            uniqueInv.forEach(s => tx.update(s.ref, { stock: s.stock }));
+            movements.forEach(m => tx.set(doc(collection(state.db, 'stock_movements')), m));
+            const patch = { items, creditNoteTotal: nextCreditTotal, rtvHistory: nextRtvHistory, paymentStatus: payAfter.paymentStatus };
+            tx.update(reqRef, patch);
+            return { patch, creditAmount };
+        });
+
+        hideReturnVendorModal();
+        patchRequestInCaches(reqId, result.patch);
+        const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
+        if (updatedReq) showRequestDetailsModal(updatedReq);
+        showNotification(`RTV Credit Note ${creditNoteNo} recorded (-${formatMoney(result.creditAmount, getHotelSettings().currency)}). Store stock updated.`);
+    } catch (err) {
+        if (err instanceof ValidationError) showNotification(err.message, true);
+        else {
+            console.error("Error recording RTV:", err);
+            showNotification("Failed to record vendor return.", true);
+        }
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Exports a branded PDF summary of recorded Returns to Vendor / Credit Notes for a PO.
+ */
+export function downloadRtvPdf(reqId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === reqId);
+    if (!req || !Array.isArray(req.rtvHistory) || req.rtvHistory.length === 0) {
+        showNotification("No RTV / Credit Note history found for this order.", true);
+        return;
+    }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) {
+        showNotification("PDF generation libraries not loaded.", true);
+        return;
+    }
+    const cfg = getHotelSettings();
+    const pdf = new jsPDF('p', 'mm', 'a4');
+    const margin = 14;
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    pdf.setFillColor(159, 18, 57);
+    pdf.rect(0, 0, pageWidth, 24, 'F');
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFontSize(14);
+    pdf.text(`${cfg.hotelName} — Return to Vendor / Credit Note`, margin, 12);
+    pdf.setFontSize(8.5);
+    pdf.text(`PO #${req.id.substring(0, 8)}   |   Supplier: ${req.supplier || 'Multiple'}   |   Total Credit: ${formatMoney(req.creditNoteTotal || 0, cfg.currency)}`, margin, 19);
+    pdf.autoTable({
+        head: [['Credit Note #', 'Date', 'Returned Items', 'Reason', 'Credit Amount', 'Recorded By']],
+        body: req.rtvHistory.map(r => [r.creditNoteNo || '', r.date || '', r.summary || '', r.reason || '', formatMoney(r.creditAmount || 0, cfg.currency), r.recordedByEmail || '']),
+        startY: 32,
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [159, 18, 57] },
+        margin: { left: margin, right: margin }
+    });
+    saveJsPdfDocument(pdf, `RTV_CreditNote_${req.id.substring(0, 8)}.pdf`);
+    showNotification("RTV / Credit Note PDF downloaded!");
+}
+
+/**
+ * Appends a strictly validated HTTPS invoice, receipt, or vendor quote link to a PO.
+ */
+export async function handleAddAttachmentSubmit(e) {
+    e.preventDefault();
+    const reqId = document.getElementById('attach-req-id')?.value;
+    const label = (document.getElementById('attach-label')?.value || '').trim();
+    const type = document.getElementById('attach-type')?.value || 'Supplier Invoice';
+    const rawUrl = document.getElementById('attach-url')?.value || '';
+    const check = validateSafeAttachmentUrl(rawUrl);
+    if (!reqId || !label || !check.valid) {
+        showNotification(check.error || "Please provide a document label and valid https:// URL.", true);
+        return;
+    }
+    const entry = {
+        label,
+        type,
+        url: check.url,
+        uploadedByEmail: state.auth?.currentUser?.email || normalizeRole(state.userRole),
+        uploadedAt: new Date().toISOString()
+    };
+    showLoadingOverlay();
+    try {
+        await updateDoc(doc(state.db, 'requests', reqId), { attachments: arrayUnion(entry) });
+        const cur = (state.allRequestsCache || []).find(r => r.id === reqId);
+        const nextAttachments = [...(Array.isArray(cur?.attachments) ? cur.attachments : []), entry];
+        patchRequestInCaches(reqId, { attachments: nextAttachments });
+        hideAttachmentsModal();
+        const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
+        if (updatedReq) showRequestDetailsModal(updatedReq);
+        showNotification("Attachment link added to purchase order.");
+    } catch (err) {
+        console.error("Error adding attachment:", err);
+        showNotification("Failed to attach document link.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
 // ============================================================================
 // CSV Report Download
 // ============================================================================
@@ -3218,6 +3478,7 @@ export function downloadReportCsv() {
             'Requested By', 'Approved By', 'Ordered By', 'Vendors', 'Invoice / Ref',
             'Item Count', 'Line Items Detail', 'Est. Total', 'Subtotal',
             'Tax / VAT', 'Discount', 'Actual / Effective Total', 'Variance vs Est.',
+            'Credit Notes (RTV)', 'Net Payable', 'Paid Amount', 'Balance Due', 'Payment Status', 'Payment Due Date',
             'Priority', 'Shortage / Consent', 'Notes', 'Approval Notes'
         ];
 
@@ -3226,7 +3487,8 @@ export function downloadReportCsv() {
             const date = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleDateString() : 'N/A';
             const typeLabel = isPO ? 'Purchase Order' : 'Department Requisition';
             const requestedBy = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
-            const vendorsList = isPO ? (extractRequestVendors(req).join('; ') || '') : 'Central Store';
+            const vendorsList = isPO ? (extractRequestVendors(req).map(v => typeof v === 'string' ? v : v.name).join('; ') || '') : 'Central Store';
+            const pay = isPO ? computePaymentSummary(req) : null;
             const itemsSummary = (req.items || []).map(i => {
                 const vTag = (i.supplier || i.vendor) ? ` [${i.supplier || i.vendor}]` : '';
                 const origTag = i.originalRequestedQuantity && Number(i.originalRequestedQuantity) !== Number(i.quantity)
@@ -3262,6 +3524,12 @@ export function downloadReportCsv() {
                 formatMoney(req.discountAmount || 0, cfg.currency),
                 formatMoney(effective, cfg.currency),
                 formatMoney(variance, cfg.currency),
+                pay ? formatMoney(pay.creditNoteTotal, cfg.currency) : '',
+                pay ? formatMoney(pay.netPayable, cfg.currency) : '',
+                pay ? formatMoney(pay.paidAmount, cfg.currency) : '',
+                pay ? formatMoney(pay.balanceDue, cfg.currency) : '',
+                pay ? pay.paymentStatus : '',
+                pay ? (pay.dueDate || '') : '',
                 req.priority || 'N/A',
                 shortageNote,
                 req.notes || '',

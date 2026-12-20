@@ -56,7 +56,11 @@ import {
     filterRequestsByDateRange,
     buildNotificationAudience,
     computeMonthlyBudgetSpendMap,
-    buildDuplicateRequestDraft
+    buildDuplicateRequestDraft,
+    PAYMENT_STATUSES,
+    computePaymentDueDateIso,
+    computePaymentSummary,
+    validateSafeAttachmentUrl
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -155,8 +159,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.12.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.12.0';
+// 5. Verify cache-buster consistency (?v=3.13.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.13.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -676,7 +680,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.12.0`), 'sw.js cache version must match 3.12.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.13.0`), 'sw.js cache version must match 3.13.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -686,4 +690,35 @@ if (fs.existsSync(gradlePath)) {
     const gradleSrc = fs.readFileSync(gradlePath, 'utf8');
     assert.ok(gradleSrc.includes('key.properties'), 'android/app/build.gradle must support optional key.properties release signing');
 }
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Security Hardening, Budget Rollup, Clone & SW checks passed');
+
+// Step 3 Enterprise Features: AP Supplier Payments, RTV Credit Notes & Safe HTTPS Attachments
+assert.deepEqual(PAYMENT_STATUSES, ['Unpaid', 'Partially Paid', 'Paid']);
+assert.equal(computePaymentDueDateIso('2026-12-01', 'Pay Within 15 Days'), '2026-12-16');
+assert.equal(computePaymentDueDateIso('2026-12-01', 'Monthly Credit (End of Month)'), '2026-12-31');
+assert.equal(computePaymentDueDateIso('2026-12-01', 'Cash on Delivery'), '2026-12-01');
+
+const apPartial = computePaymentSummary({
+    requestType: 'Purchase Order', status: 'Received', totalCost: 1000, creditNoteTotal: 200, paidAmount: 300, paymentDueDate: '2026-12-10'
+}, new Date(2026, 11, 20));
+assert.equal(apPartial.netPayable, 800);
+assert.equal(apPartial.balanceDue, 500);
+assert.equal(apPartial.paymentStatus, 'Partially Paid');
+assert.equal(apPartial.isOverdue, true);
+
+const apPaidAfterRtv = computePaymentSummary({
+    requestType: 'Purchase Order', status: 'Received', totalCost: 1000, creditNoteTotal: 400, paidAmount: 600, paymentDueDate: '2026-12-30'
+}, new Date(2026, 11, 20));
+assert.equal(apPaidAfterRtv.balanceDue, 0);
+assert.equal(apPaidAfterRtv.paymentStatus, 'Paid');
+assert.equal(apPaidAfterRtv.isOverdue, false);
+
+assert.equal(validateSafeAttachmentUrl('https://drive.google.com/file/d/abc/view').valid, true);
+assert.equal(validateSafeAttachmentUrl('http://insecure.example.com/inv.pdf').valid, false);
+assert.equal(validateSafeAttachmentUrl('javascript:alert(1)').valid, false);
+assert.equal(validateSafeAttachmentUrl('data:text/html,<h1>x</h1>').valid, false);
+
+assert.ok(rulesSrc.includes("'manage_payments'") && rulesSrc.includes("'rtvHistory'") && rulesSrc.includes("'attachments'"), 'firestore.rules must enforce AP payments, RTV, and attachments');
+assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === 'manage_payments'), 'AVAILABLE_PERMISSIONS must include manage_payments');
+assert.ok(indexHtml.includes('id="record-payment-modal"') && indexHtml.includes('id="rtv-modal"') && indexHtml.includes('id="attachments-modal"'), 'index.html must include AP, RTV, and attachments modals');
+assert.ok(actionsSrc.includes('extractRequestVendors(req).map(v => typeof v === \'string\' ? v : v.name)'), 'CSV export must format vendor names cleanly instead of [object Object]');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP, RTV & Attachment checks passed');

@@ -1,0 +1,9 @@
+# Copy this file to android/key.properties (GITIGNORED — NEVER COMMIT REAL PASSWORDS OR .jks FILES!)
+# Generate your private permanent release keystore once with JDK keytool:
+#   keytool -genkey -v -keystore android/hotel-po-release.jks -alias hotel-po -keyalg RSA -keysize 2048 -validity 10000
+# Back up hotel-po-release.jks and its passwords securely outside Git so future APK updates install cleanly in place.
+
+storeFile=../hotel-po-release.jks
+storePassword=CHANGE_ME
+keyAlias=hotel-po
+keyPassword=CHANGE_ME

@@ -101,10 +101,75 @@ export const PAYMENT_TERMS = [
     'Petty Cash Reimbursement'
 ];
 
+export const PAYMENT_STATUSES = ['Unpaid', 'Partially Paid', 'Paid'];
+
 export function normalizePaymentTerm(term) {
     const clean = String(term || '').trim();
     if (!clean) return DEFAULT_PAYMENT_TERM;
     return LEGACY_PAYMENT_TERM_ALIASES[clean] || clean;
+}
+
+/**
+ * Computes supplier payment due date (YYYY-MM-DD) from base order/delivery date and payment terms.
+ */
+export function computePaymentDueDateIso(baseDateInput = new Date(), paymentTerms = DEFAULT_PAYMENT_TERM) {
+    let base;
+    if (baseDateInput instanceof Date) base = new Date(baseDateInput.getTime());
+    else if (typeof baseDateInput?.toDate === 'function') base = baseDateInput.toDate();
+    else if (typeof baseDateInput?.seconds === 'number') base = new Date(baseDateInput.seconds * 1000);
+    else if (typeof baseDateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(baseDateInput.trim())) {
+        const [y, m, d] = baseDateInput.trim().split('-').map(Number);
+        base = new Date(y, m - 1, d);
+    } else {
+        base = new Date(baseDateInput || Date.now());
+    }
+    if (Number.isNaN(base.getTime())) base = new Date();
+    const norm = normalizePaymentTerm(paymentTerms);
+    if (norm === 'Pay Within 7 Days') base.setDate(base.getDate() + 7);
+    else if (norm === 'Pay Within 15 Days') base.setDate(base.getDate() + 15);
+    else if (norm === 'Pay Within 30 Days') base.setDate(base.getDate() + 30);
+    else if (norm === 'Monthly Credit (End of Month)') base = new Date(base.getFullYear(), base.getMonth() + 1, 0);
+    return getLocalDateIsoString(base);
+}
+
+/**
+ * Computes net payable balance, AP status, and overdue flag after deducting RTV credit notes and recorded payments.
+ */
+export function computePaymentSummary(req = {}, refDate = new Date()) {
+    const grossTotal = roundQty(getEffectiveRequestCost(req), 2);
+    const creditNoteTotal = roundQty(Math.max(0, Number(req?.creditNoteTotal || 0)), 2);
+    const netPayable = roundQty(Math.max(0, grossTotal - creditNoteTotal), 2);
+    const paidAmount = roundQty(Math.max(0, Number(req?.paidAmount || 0)), 2);
+    const balanceDue = roundQty(Math.max(0, netPayable - paidAmount), 2);
+    let paymentStatus = 'Unpaid';
+    if (netPayable <= 0.009 || paidAmount >= netPayable - 0.009) paymentStatus = 'Paid';
+    else if (paidAmount > 0.009) paymentStatus = 'Partially Paid';
+    const baseDate = req?.lastReceivedAt || req?.orderedAt || req?.createdAt || refDate;
+    const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req?.paymentDueDate || '').trim())
+        ? String(req.paymentDueDate).trim()
+        : computePaymentDueDateIso(baseDate, req?.paymentTerms || DEFAULT_PAYMENT_TERM);
+    const todayIso = getLocalDateIsoString(refDate);
+    const isOverdue = Boolean(paymentStatus !== 'Paid' && dueDate && todayIso && dueDate < todayIso);
+    return { grossTotal, creditNoteTotal, netPayable, paidAmount, balanceDue, paymentStatus, dueDate, isOverdue };
+}
+
+/**
+ * Strictly validates an external attachment URL (HTTPS only; rejects javascript:, data:, http:).
+ */
+export function validateSafeAttachmentUrl(rawUrl) {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) return { valid: false, error: 'Attachment URL is required.' };
+    if (/[\s<>'"]/.test(clean)) return { valid: false, error: 'URL contains invalid characters.' };
+    let parsed;
+    try {
+        parsed = new URL(clean);
+    } catch (_) {
+        return { valid: false, error: 'Please enter a valid https:// URL.' };
+    }
+    if (parsed.protocol !== 'https:') {
+        return { valid: false, error: 'Only secure https:// attachment links are permitted.' };
+    }
+    return { valid: true, url: parsed.toString() };
 }
 
 /**
@@ -204,6 +269,7 @@ export const LEGACY_PERMISSION_FALLBACK = {
     adjust_inventory_stock: 'manage_inventory',
     delete_inventory_items: 'manage_inventory',
     view_budgets: 'manage_budgets',
+    manage_payments: 'manage_budgets',
     export_reports: 'view_reports',
     view_audit_logs: 'manage_inventory',
     manage_backups: null
@@ -236,6 +302,7 @@ export const AVAILABLE_PERMISSIONS = [
     // Category 5: Budgets, Finance & Reports
     { id: 'view_budgets', category: 'finance', level: 'Operational', label: 'View Department Budgets & Utilization', desc: 'Monitor monthly department spending caps, progress bars, and budget-vs-actual charts' },
     { id: 'manage_budgets', category: 'finance', level: 'Executive', label: 'Set & Edit Department Budgets', desc: 'Create and update monthly department budget allocations' },
+    { id: 'manage_payments', category: 'finance', level: 'Executive', label: 'Record Supplier Payments & AP Tracking', desc: 'Log partial/full payments against supplier PO invoices and track due dates' },
     { id: 'view_reports', category: 'finance', level: 'Operational', label: 'View Executive Procurement Reports', desc: 'Inspect filtered KPIs, period summaries, department spend, vendor breakdown, and detailed ledger' },
     { id: 'export_reports', category: 'finance', level: 'Operational', label: 'Export PDF Reports & Excel CSVs', desc: 'Download landscape A4 executive PDF reports and formula-safe Excel/CSV spreadsheets' },
 
@@ -253,14 +320,14 @@ export const DEFAULT_ROLE_PERMISSIONS = {
         'create_request', 'view_all_requests', 'cancel_any_request',
         'approve_requisitions', 'approve_requests', 'override_qty_consent',
         'view_vendors', 'manage_vendors',
-        'view_budgets', 'manage_budgets', 'view_reports', 'export_reports',
+        'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
         'view_audit_logs'
     ],
     'Finance Manager': [
         'create_request', 'view_all_requests',
         'approve_requisitions',
         'view_vendors', 'manage_vendors',
-        'view_budgets', 'manage_budgets', 'view_reports', 'export_reports',
+        'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
         'view_audit_logs'
     ],
     'Storekeeper': [
