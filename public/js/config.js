@@ -153,6 +153,72 @@ export function computePaymentSummary(req = {}, refDate = new Date()) {
     return { grossTotal, creditNoteTotal, netPayable, paidAmount, balanceDue, paymentStatus, dueDate, isOverdue };
 }
 
+/** Purchase Order statuses eligible for Accounts Payable tracking (ordered, received, or issued). */
+export const AP_TRACKABLE_STATUSES = ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'];
+
+/**
+ * Returns true when a request is a Purchase Order eligible for Accounts Payable payment tracking.
+ */
+export function isApTrackablePO(req) {
+    return Boolean(req && isPurchaseRequest(req) && AP_TRACKABLE_STATUSES.includes(req.status));
+}
+
+/**
+ * Evaluates a request against an AP payment status filter ('', 'Unpaid', 'Partially Paid', 'Paid', 'Overdue').
+ */
+export function matchesPaymentStatusFilter(req, paymentFilter = '', refDate = new Date()) {
+    const clean = String(paymentFilter || '').trim();
+    if (!clean) return true;
+    if (!isApTrackablePO(req)) return false;
+    const summary = computePaymentSummary(req, refDate);
+    if (clean === 'Overdue') return summary.isOverdue;
+    return summary.paymentStatus === clean;
+}
+
+/**
+ * Computes Accounts Payable totals and status counts purely in memory from already-loaded requests.
+ * Zero extra Firestore reads required.
+ */
+export function computeApPaymentAnalytics(requests = [], refDate = new Date()) {
+    let trackedCount = 0;
+    let unpaidCount = 0;
+    let partialCount = 0;
+    let paidCount = 0;
+    let overdueCount = 0;
+    let totalNetPayable = 0;
+    let totalPaid = 0;
+    let totalBalanceDue = 0;
+    let overdueAmount = 0;
+
+    for (const req of (Array.isArray(requests) ? requests : [])) {
+        if (!isApTrackablePO(req)) continue;
+        const s = computePaymentSummary(req, refDate);
+        trackedCount += 1;
+        totalNetPayable += s.netPayable;
+        totalPaid += s.paidAmount;
+        totalBalanceDue += s.balanceDue;
+        if (s.paymentStatus === 'Paid') paidCount += 1;
+        else if (s.paymentStatus === 'Partially Paid') partialCount += 1;
+        else unpaidCount += 1;
+        if (s.isOverdue) {
+            overdueCount += 1;
+            overdueAmount += s.balanceDue;
+        }
+    }
+
+    return {
+        trackedCount,
+        unpaidCount,
+        partialCount,
+        paidCount,
+        overdueCount,
+        totalNetPayable: roundQty(totalNetPayable, 2),
+        totalPaid: roundQty(totalPaid, 2),
+        totalBalanceDue: roundQty(totalBalanceDue, 2),
+        overdueAmount: roundQty(overdueAmount, 2)
+    };
+}
+
 /**
  * Strictly validates an external attachment URL (HTTPS only; rejects javascript:, data:, http:).
  */

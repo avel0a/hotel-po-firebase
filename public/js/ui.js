@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.13.0';
-import { doc, getDoc } from './firebase.js?v=3.13.0';
+import state from './state.js?v=3.13.1';
+import { doc, getDoc } from './firebase.js?v=3.13.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -19,8 +19,27 @@ import {
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid,
-    PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl
-} from './config.js?v=3.13.0';
+    PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
+    isApTrackablePO, matchesPaymentStatusFilter, computeApPaymentAnalytics
+} from './config.js?v=3.13.1';
+
+function buildApBadgeHtml(paySummary, { compact = false } = {}) {
+    if (!paySummary) return '';
+    const cls = paySummary.paymentStatus === 'Paid'
+        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+        : (paySummary.paymentStatus === 'Partially Paid'
+            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700'
+            : (paySummary.isOverdue
+                ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                : 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'));
+    const overdueTag = paySummary.isOverdue ? (compact ? ' • LATE' : ' • OVERDUE') : '';
+    const sizeCls = compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[10px]';
+    const titleText = `AP: ${paySummary.paymentStatus}${paySummary.isOverdue ? ' (Overdue)' : ''} | Net: ${money(paySummary.netPayable)} | Paid: ${money(paySummary.paidAmount)} | Balance: ${money(paySummary.balanceDue)}${paySummary.dueDate ? ` | Due: ${paySummary.dueDate}` : ''}`;
+    const icon = paySummary.paymentStatus === 'Paid'
+        ? 'fa-check-circle'
+        : (paySummary.isOverdue ? 'fa-exclamation-circle' : 'fa-wallet');
+    return `<span class="inline-flex items-center gap-1 rounded-full border font-bold whitespace-nowrap ${sizeCls} ${cls}" title="${escapeHtml(titleText)}"><i class="fas ${icon} text-[9px]" aria-hidden="true"></i>${escapeHtml(paySummary.paymentStatus)}${overdueTag}</span>`;
+}
 
 function buildUnitOptionsHtml(selectedUnit = 'Pcs') {
     const cleanSelected = String(selectedUnit || 'Pcs').trim();
@@ -2711,15 +2730,8 @@ export function showRequestDetailsModal(req) {
     const hasUnissuedDelivered = isPO && ['Partially Received', 'Received', 'Partially Issued'].includes(req.status) &&
         (req.items || []).some(it => Number(it.receivedQuantity || 0) > (Number(it.issuedQuantity || 0) + 0.0001));
 
-    const showApBox = isPO && ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status);
+    const showApBox = isApTrackablePO(req);
     const paySummary = showApBox ? computePaymentSummary(req) : null;
-    const payBadgeCls = paySummary?.paymentStatus === 'Paid'
-        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
-        : (paySummary?.paymentStatus === 'Partially Paid'
-            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700'
-            : (paySummary?.isOverdue
-                ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
-                : 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600'));
     const canManagePayments = showApBox && hasPermission(state.userRole, 'manage_payments');
     const canRecordRtv = isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status) &&
         (hasPermission(state.userRole, 'receive_po_goods') || hasPermission(state.userRole, 'manage_inventory')) &&
@@ -2737,7 +2749,7 @@ export function showRequestDetailsModal(req) {
                 <div class="flex items-center gap-2 font-bold text-slate-800 dark:text-gray-100">
                     <i class="fas fa-wallet text-teal-600 dark:text-teal-400"></i>
                     <span>Accounts Payable / Supplier Payment</span>
-                    <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${payBadgeCls}">${escapeHtml(paySummary.paymentStatus)}${paySummary.isOverdue ? ' • OVERDUE' : ''}</span>
+                    ${buildApBadgeHtml(paySummary)}
                 </div>
                 ${canManagePayments && paySummary.balanceDue > 0.009 ? `<button type="button" class="modal-detail-action-payment-btn px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-[11px] font-semibold transition-colors"><i class="fas fa-money-bill-wave mr-1"></i>Record Payment</button>` : ''}
             </div>
@@ -4094,6 +4106,11 @@ export function renderMyRequests(requests, searchTerm = '') {
         displayRequests = displayRequests.filter(r => isPO(r));
     }
 
+    const paymentFilter = document.getElementById('my-requests-payment-filter')?.value || '';
+    if (paymentFilter) {
+        displayRequests = displayRequests.filter(r => matchesPaymentStatusFilter(r, paymentFilter));
+    }
+
     if (searchTerm) {
         const lc = searchTerm.toLowerCase();
         displayRequests = displayRequests.filter(req =>
@@ -4149,6 +4166,11 @@ export function renderMyRequests(requests, searchTerm = '') {
                 : (hasDiffCost
                     ? `<div>${money(effectiveCost)}</div><div class="text-[10px] text-gray-400 font-normal line-through">Est: ${money(origCost)}</div>`
                     : `${money(effectiveCost)}`);
+            const apSummary = isApTrackablePO(req) ? computePaymentSummary(req) : null;
+            const apBalanceNote = apSummary && apSummary.balanceDue > 0.009
+                ? `<div class="text-[10px] font-semibold ${apSummary.isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-700 dark:text-amber-300'}">Due: ${money(apSummary.balanceDue)}</div>`
+                : '';
+            const apBadgeRow = apSummary ? `<div class="mt-1">${buildApBadgeHtml(apSummary, { compact: true })}</div>` : '';
 
             const viewBtn = `<button class="view-request-btn px-2.5 py-1 bg-hotel-accent hover:bg-blue-600 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1.5" data-id="${escapeHtml(req.id)}"><i class="fas fa-eye mr-1"></i>View</button>`;
 
@@ -4225,13 +4247,13 @@ export function renderMyRequests(requests, searchTerm = '') {
                         ${rejectedNote}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-xs font-bold text-gray-900 dark:text-gray-100">
-                        ${costCellHtml}
+                        ${costCellHtml}${apBalanceNote}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-xs">
                         <span class="font-semibold text-gray-700 dark:text-gray-300">${escapeHtml(req.priority)}</span>
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap">
-                        ${getStatusBadge(req.status)}
+                        ${getStatusBadge(req.status)}${apBadgeRow}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-xs">
                         <div class="flex items-center">
@@ -4587,6 +4609,7 @@ function getPeriodStart(date, periodType) {
 
 export function renderReports(requestsToRender) {
     const kpiContainer = document.getElementById('report-kpis');
+    const apSummaryContainer = document.getElementById('report-ap-summary');
     const reportSummaryDiv = document.getElementById('report-summary');
     const deptContainer = document.getElementById('report-dept-breakdown');
     const vendorContainer = document.getElementById('report-vendor-breakdown');
@@ -4624,6 +4647,53 @@ export function renderReports(requestsToRender) {
                 <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">${analytics.completedCount} completed &bull; ${analytics.vendors.length} vendors${analytics.shortageCount ? ` &bull; ${analytics.shortageCount} shortage` : ''}</p>
             </div>
         `;
+    }
+
+    if (apSummaryContainer) {
+        const ap = computeApPaymentAnalytics(list);
+        if (ap.trackedCount === 0) {
+            apSummaryContainer.innerHTML = `<div class="px-3.5 py-2.5 rounded-lg border border-dashed border-gray-300 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-900/30 text-xs text-gray-500 dark:text-gray-400 flex items-center gap-2">
+                <i class="fas fa-wallet text-gray-400" aria-hidden="true"></i>
+                <span>No Accounts Payable POs in current filter (AP tracks Ordered, Partially Received, Received &amp; Issued Purchase Orders).</span>
+            </div>`;
+        } else {
+            const overdueCardCls = ap.overdueCount > 0
+                ? 'border-rose-300 dark:border-rose-700 bg-rose-50/80 dark:bg-rose-950/30'
+                : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40';
+            apSummaryContainer.innerHTML = `
+                <div class="rounded-xl border border-teal-200 dark:border-teal-800/70 bg-teal-50/50 dark:bg-teal-950/20 p-3.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                            <i class="fas fa-wallet text-teal-600 dark:text-teal-400" aria-hidden="true"></i>
+                            Accounts Payable (Supplier Payments)
+                        </h3>
+                        <span class="text-[11px] font-semibold text-teal-800 dark:text-teal-300">${ap.paidCount} Paid &bull; ${ap.partialCount} Partial &bull; ${ap.unpaidCount} Unpaid${ap.overdueCount > 0 ? ` &bull; <span class="text-rose-600 dark:text-rose-400 font-bold">${ap.overdueCount} Overdue</span>` : ''}</span>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
+                        <div class="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40">
+                            <p class="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">AP Tracked POs</p>
+                            <p class="text-lg font-bold text-gray-900 dark:text-gray-100 mt-0.5">${ap.trackedCount}</p>
+                        </div>
+                        <div class="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40">
+                            <p class="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Net Payable</p>
+                            <p class="text-lg font-bold text-gray-900 dark:text-gray-100 mt-0.5">${money(ap.totalNetPayable)}</p>
+                        </div>
+                        <div class="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40">
+                            <p class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Total Paid</p>
+                            <p class="text-lg font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">${money(ap.totalPaid)}</p>
+                        </div>
+                        <div class="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40">
+                            <p class="text-[10px] font-semibold uppercase tracking-wide ${ap.totalBalanceDue > 0.009 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'}">Balance Due</p>
+                            <p class="text-lg font-bold ${ap.totalBalanceDue > 0.009 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'} mt-0.5">${money(ap.totalBalanceDue)}</p>
+                        </div>
+                        <div class="p-2.5 rounded-lg border ${overdueCardCls} col-span-2 sm:col-span-1">
+                            <p class="text-[10px] font-semibold uppercase tracking-wide ${ap.overdueCount > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-gray-500 dark:text-gray-400'}">Overdue (${ap.overdueCount})</p>
+                            <p class="text-lg font-bold ${ap.overdueCount > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-gray-700 dark:text-gray-300'} mt-0.5">${money(ap.overdueAmount)}</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
     }
 
     reportSummaryDiv.innerHTML = analytics.periods.length === 0
@@ -4776,6 +4846,11 @@ export function renderReports(requestsToRender) {
             const taxHtml = (Number(req.taxAmount || 0) > 0 || Number(req.discountAmount || 0) > 0)
                 ? `<div class="text-[10px] text-gray-400">${Number(req.taxAmount || 0) > 0 ? `Tax +${money(req.taxAmount)}` : ''}${Number(req.discountAmount || 0) > 0 ? ` Disc -${money(req.discountAmount)}` : ''}</div>`
                 : '';
+            const apSummary = isApTrackablePO(req) ? computePaymentSummary(req) : null;
+            const apFinancialNote = apSummary
+                ? `<div class="text-[10px] mt-0.5 ${apSummary.balanceDue > 0.009 ? (apSummary.isOverdue ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold') : 'text-emerald-700 dark:text-emerald-400 font-semibold'}">${apSummary.balanceDue > 0.009 ? `Bal: ${money(apSummary.balanceDue)}` : 'Settled'}${apSummary.paidAmount > 0.009 && apSummary.balanceDue > 0.009 ? ` (Paid ${money(apSummary.paidAmount)})` : ''}</div>${apSummary.creditNoteTotal > 0.009 ? `<div class="text-[10px] text-rose-500">RTV -${money(apSummary.creditNoteTotal)}</div>` : ''}`
+                : '';
+            const apBadgeHtml = apSummary ? `<div class="mt-1">${buildApBadgeHtml(apSummary, { compact: true })}</div>` : '';
             const auditTrailParts = [];
             if (req.processedByEmail) auditTrailParts.push(`Apr: ${req.processedByEmail}`);
             if (req.orderedByEmail) auditTrailParts.push(`Ord: ${req.orderedByEmail}`);
@@ -4802,9 +4877,11 @@ export function renderReports(requestsToRender) {
                         <div class="font-bold">${money(effectiveCost)}</div>
                         ${varHtml}
                         ${taxHtml}
+                        ${apFinancialNote}
                     </td>
                     <td class="px-3 py-2.5 align-top">
                         ${getStatusBadge(req.status)}
+                        ${apBadgeHtml}
                         ${auditTrailParts.length ? `<div class="text-[10px] text-gray-500 dark:text-gray-400 mt-1 max-w-[180px] truncate" title="${escapeHtml(auditTrailParts.join(' | '))}">${escapeHtml(auditTrailParts.join(' | '))}</div>` : ''}
                     </td>
                     <td class="px-3 py-2.5 align-top text-right whitespace-nowrap">
@@ -4834,6 +4911,7 @@ export function getFilteredReportRequests() {
     const fromDate = document.getElementById('from-date-filter')?.value || '';
     const toDate = document.getElementById('to-date-filter')?.value || '';
     const status = document.getElementById('status-filter')?.value || '';
+    const paymentFilter = document.getElementById('report-payment-filter')?.value || '';
     const userIdFilter = document.getElementById('user-filter')?.value || '';
     const flowFilter = document.getElementById('report-flow-filter')?.value || '';
     const deptFilter = document.getElementById('report-department-filter')?.value || '';
@@ -4848,6 +4926,9 @@ export function getFilteredReportRequests() {
     }
     if (status) {
         filtered = filtered.filter(req => req.status === status);
+    }
+    if (paymentFilter) {
+        filtered = filtered.filter(req => matchesPaymentStatusFilter(req, paymentFilter));
     }
     if (userIdFilter) {
         filtered = filtered.filter(req => req.createdBy === userIdFilter);

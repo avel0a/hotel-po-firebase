@@ -60,7 +60,11 @@ import {
     PAYMENT_STATUSES,
     computePaymentDueDateIso,
     computePaymentSummary,
-    validateSafeAttachmentUrl
+    validateSafeAttachmentUrl,
+    AP_TRACKABLE_STATUSES,
+    isApTrackablePO,
+    matchesPaymentStatusFilter,
+    computeApPaymentAnalytics
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -159,8 +163,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.13.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.13.0';
+// 5. Verify cache-buster consistency (?v=3.13.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.13.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -680,7 +684,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.13.0`), 'sw.js cache version must match 3.13.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.13.1`), 'sw.js cache version must match 3.13.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -721,4 +725,44 @@ assert.ok(rulesSrc.includes("'manage_payments'") && rulesSrc.includes("'rtvHisto
 assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === 'manage_payments'), 'AVAILABLE_PERMISSIONS must include manage_payments');
 assert.ok(indexHtml.includes('id="record-payment-modal"') && indexHtml.includes('id="rtv-modal"') && indexHtml.includes('id="attachments-modal"'), 'index.html must include AP, RTV, and attachments modals');
 assert.ok(actionsSrc.includes('extractRequestVendors(req).map(v => typeof v === \'string\' ? v : v.name)'), 'CSV export must format vendor names cleanly instead of [object Object]');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP, RTV & Attachment checks passed');
+
+// AP Payment Tracker (v3.13.1): inline badges, filters & executive summary strip (zero extra Firestore reads)
+assert.deepEqual(AP_TRACKABLE_STATUSES, ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued']);
+const samplePos = [
+    { id: 'po_paid', requestType: 'Purchase Order', status: 'Received', totalCost: 1000, paidAmount: 1000, paymentDueDate: '2026-12-05' },
+    { id: 'po_partial_late', requestType: 'Purchase Order', status: 'Ordered', totalCost: 1000, creditNoteTotal: 200, paidAmount: 300, paymentDueDate: '2026-12-10' },
+    { id: 'po_unpaid_ok', requestType: 'Purchase Order', status: 'Partially Received', totalCost: 450, paidAmount: 0, paymentDueDate: '2026-12-30' },
+    { id: 'po_unpaid_late', requestType: 'Purchase Order', status: 'Issued', totalCost: 250, paidAmount: 0, paymentDueDate: '2026-12-15' },
+    { id: 'po_pending', requestType: 'Purchase Order', status: 'Pending', totalCost: 900, paidAmount: 0, paymentDueDate: '2026-12-01' },
+    { id: 'req_issued', requestType: 'Requisition', status: 'Issued', totalCost: 500, paidAmount: 0 }
+];
+const apRefDate = new Date(2026, 11, 20);
+assert.equal(isApTrackablePO(samplePos[0]), true);
+assert.equal(isApTrackablePO(samplePos[4]), false);
+assert.equal(isApTrackablePO(samplePos[5]), false);
+assert.equal(samplePos.filter(r => matchesPaymentStatusFilter(r, '', apRefDate)).length, 6);
+assert.deepEqual(samplePos.filter(r => matchesPaymentStatusFilter(r, 'Paid', apRefDate)).map(r => r.id), ['po_paid']);
+assert.deepEqual(samplePos.filter(r => matchesPaymentStatusFilter(r, 'Partially Paid', apRefDate)).map(r => r.id), ['po_partial_late']);
+assert.deepEqual(samplePos.filter(r => matchesPaymentStatusFilter(r, 'Unpaid', apRefDate)).map(r => r.id), ['po_unpaid_ok', 'po_unpaid_late']);
+assert.deepEqual(samplePos.filter(r => matchesPaymentStatusFilter(r, 'Overdue', apRefDate)).map(r => r.id), ['po_partial_late', 'po_unpaid_late']);
+
+const apStats = computeApPaymentAnalytics(samplePos, apRefDate);
+assert.deepEqual(apStats, {
+    trackedCount: 4,
+    unpaidCount: 2,
+    partialCount: 1,
+    paidCount: 1,
+    overdueCount: 2,
+    totalNetPayable: 2500,
+    totalPaid: 1300,
+    totalBalanceDue: 1200,
+    overdueAmount: 750
+});
+
+assert.ok(indexHtml.includes('id="my-requests-payment-filter"'), 'index.html must include Orders payment filter');
+assert.ok(indexHtml.includes('id="report-payment-filter"'), 'index.html must include Reports payment filter');
+assert.ok(indexHtml.includes('id="report-ap-summary"'), 'index.html must include Reports AP summary strip');
+const appSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'app.js'), 'utf8');
+assert.ok(uiSrc.includes('function buildApBadgeHtml(') && uiSrc.includes('matchesPaymentStatusFilter(') && uiSrc.includes('computeApPaymentAnalytics('), 'ui.js must render AP badges, filter & summary');
+assert.ok(appSrc.includes('my-requests-payment-filter') && appSrc.includes('report-payment-filter'), 'app.js must wire AP payment filter listeners');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV & Attachment checks passed');

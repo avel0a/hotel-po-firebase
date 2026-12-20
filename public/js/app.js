@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.13.0';
-import { doc, getDoc } from './firebase.js?v=3.13.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.13.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.13.1';
+import { doc, getDoc } from './firebase.js?v=3.13.1';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.13.1';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -30,7 +30,7 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.13.0';
+} from './ui.js?v=3.13.1';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -49,8 +49,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.13.0';
-import { initializeFirebase } from './auth.js?v=3.13.0';
+} from './actions.js?v=3.13.1';
+import { initializeFirebase } from './auth.js?v=3.13.1';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -194,7 +194,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const resetReportBtn = document.getElementById('reset-report-filters-btn');
     if (resetReportBtn) {
         resetReportBtn.addEventListener('click', () => {
-            ['from-date-filter', 'to-date-filter', 'status-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter', 'report-search-filter'].forEach(id => {
+            ['from-date-filter', 'to-date-filter', 'status-filter', 'report-payment-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter', 'report-search-filter'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.value = '';
             });
@@ -208,7 +208,7 @@ document.addEventListener('DOMContentLoaded', () => {
             applyReportFilters();
         });
     }
-    ['status-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter'].forEach(id => {
+    ['status-filter', 'report-payment-filter', 'user-filter', 'report-flow-filter', 'report-department-filter', 'report-vendor-filter'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('change', () => {
             if (!state.reportsRangeLoaded) return;
@@ -244,9 +244,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const fEl = document.getElementById('my-requests-from-date');
             const tEl = document.getElementById('my-requests-to-date');
             const sEl = document.getElementById('my-requests-search');
+            const pEl = document.getElementById('my-requests-payment-filter');
             if (fEl) fEl.value = '';
             if (tEl) tEl.value = '';
             if (sEl) sEl.value = '';
+            if (pEl) pEl.value = '';
             state.myRequestsRangeCache = [];
             state.myRequestsRangeLoaded = false;
             state.myRequestsRangeFrom = '';
@@ -419,6 +421,13 @@ document.addEventListener('DOMContentLoaded', () => {
         state.myRequestsUiPage = 1;
         renderMyRequests(state.allRequestsCache, e.target.value);
     }, 150));
+    const myReqPayFilter = document.getElementById('my-requests-payment-filter');
+    if (myReqPayFilter) {
+        myReqPayFilter.addEventListener('change', () => {
+            state.myRequestsUiPage = 1;
+            renderMyRequests(state.allRequestsCache, document.getElementById('my-requests-search')?.value || '');
+        });
+    }
 
     document.getElementById('inventory-search').addEventListener('input', debounce((e) => {
         state.inventoryUiPage = 1;
