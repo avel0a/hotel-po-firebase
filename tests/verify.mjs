@@ -75,7 +75,8 @@ import {
     computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions,
     buildMailtoHref,
-    buildEmailNotificationPayload
+    buildEmailNotificationPayload,
+    evaluatePoOrderLineVariance
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -175,8 +176,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.14.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.14.1';
+// 5. Verify cache-buster consistency (?v=3.15.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.15.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -696,7 +697,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.14.1`), 'sw.js cache version must match 3.14.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.15.0`), 'sw.js cache version must match 3.15.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -850,6 +851,35 @@ assert.ok(authSrc.includes("runSafe('approvals'"), 'auth.js must isolate renderA
 assert.ok(actionsSrc.includes("req.status === 'Qty Consent Pending' && isPO && hasPermission(state.userRole, 'override_qty_consent')"), 'actions.js notification click must route GM Qty Consent alerts to Approvals');
 assert.ok(indexHtml.includes('id="mobile-menu-open" class="hidden md:flex lg:hidden'), 'Top-left menu button must be hidden on phones (<768px) where bottom-right More exists');
 assert.ok(indexHtml.includes('md:pb-28') && indexHtml.includes('id="my-requests-pagination" class="mt-3 md:pr-20"'), 'Pagination and main footer must clear the floating + button');
+
+// v3.15.0 Flexible PO Purchase Units & Over-Purchase GM Approval Routing
+const poBoxOver = evaluatePoOrderLineVariance({ approvedQty: 10, approvedUnit: 'Liter', orderedQty: 1, purchaseUnit: 'Box', conversionFactor: 12 });
+assert.deepEqual(poBoxOver, {
+    approvedUnit: 'Liter', purchaseUnit: 'Box', conversionFactor: 12,
+    approvedBaseQty: 10, orderedQty: 1, equivalentBaseQty: 12, deltaBaseQty: 2,
+    unitChanged: true, isShortage: false, isOverPurchase: true
+});
+const poBoxExact = evaluatePoOrderLineVariance({ approvedQty: 10, approvedUnit: 'Liter', orderedQty: 2, purchaseUnit: 'Box', conversionFactor: 5 });
+assert.equal(poBoxExact.equivalentBaseQty, 10);
+assert.equal(poBoxExact.unitChanged, true);
+assert.equal(poBoxExact.isOverPurchase, false);
+assert.equal(poBoxExact.isShortage, false);
+
+const poPcsOver = evaluatePoOrderLineVariance({ approvedQty: 10, approvedUnit: 'Liter', orderedQty: 15, purchaseUnit: 'Pcs', conversionFactor: 1 });
+assert.equal(poPcsOver.isOverPurchase, true);
+assert.equal(poPcsOver.deltaBaseQty, 5);
+
+const poBoxShort = evaluatePoOrderLineVariance({ approvedQty: 10, approvedUnit: 'Liter', orderedQty: 1, purchaseUnit: 'Box', conversionFactor: 5 });
+assert.equal(poBoxShort.isShortage, true);
+assert.equal(poBoxShort.deltaBaseQty, -5);
+
+const poSameOver = evaluatePoOrderLineVariance({ approvedQty: 10, approvedUnit: 'Liter', orderedQty: 12, purchaseUnit: 'Liter', conversionFactor: 99 });
+assert.equal(poSameOver.conversionFactor, 1);
+assert.equal(poSameOver.isOverPurchase, true);
+
+assert.ok(uiSrc.includes('order-po-unit-select') && uiSrc.includes('order-po-factor-input'), 'Place Order modal must allow switching purchase unit & conversion factor');
+assert.ok(!actionsSrc.includes('cannot exceed approved qty'), 'handleMarkAsOrdered must no longer hard-block over-purchases');
+assert.ok(actionsSrc.includes('const requiresGmApproval = evalRes.requiresReapproval || hasOverPurchase;'), 'Over-purchases must route to GM Amendment Pending');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');

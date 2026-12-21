@@ -706,6 +706,48 @@ export function evaluatePriceAmendment({
 }
 
 /**
+ * Evaluates a PO line item when Purchasing switches the purchase unit (e.g. Liter -> Box or Pcs)
+ * and/or orders more or fewer equivalent base units than originally approved.
+ */
+export function evaluatePoOrderLineVariance({
+    approvedQty = 0,
+    approvedUnit = 'Each',
+    orderedQty = 0,
+    purchaseUnit = '',
+    conversionFactor = 1,
+    approvedBaseFactor = 1
+} = {}) {
+    const cleanApprovedUnit = String(approvedUnit || 'Each').trim() || 'Each';
+    const cleanPurchaseUnit = String(purchaseUnit || cleanApprovedUnit).trim() || cleanApprovedUnit;
+    const baseFactor = Number.isFinite(Number(approvedBaseFactor)) && Number(approvedBaseFactor) > 0
+        ? Number(approvedBaseFactor)
+        : 1;
+    const sameUnit = cleanPurchaseUnit.toLowerCase() === cleanApprovedUnit.toLowerCase();
+    const safeFactor = sameUnit
+        ? baseFactor
+        : (Number.isFinite(Number(conversionFactor)) && Number(conversionFactor) > 0 ? Number(conversionFactor) : 1);
+    const approvedBaseQty = roundQty(Math.max(0, Number(approvedQty) || 0) * baseFactor, 3);
+    const safeOrderedQty = roundQty(Math.max(0, Number(orderedQty) || 0), 3);
+    const equivalentBaseQty = roundQty(safeOrderedQty * safeFactor, 3);
+    const deltaBaseQty = roundQty(equivalentBaseQty - approvedBaseQty, 3);
+    const unitChanged = !sameUnit;
+    const isShortage = deltaBaseQty < -0.0001;
+    const isOverPurchase = deltaBaseQty > 0.0001;
+    return {
+        approvedUnit: cleanApprovedUnit,
+        purchaseUnit: cleanPurchaseUnit,
+        conversionFactor: roundQty(safeFactor, 4),
+        approvedBaseQty,
+        orderedQty: safeOrderedQty,
+        equivalentBaseQty,
+        deltaBaseQty,
+        unitChanged,
+        isShortage,
+        isOverPurchase
+    };
+}
+
+/**
  * Extracts distinct vendor assignments across a PO's line items (falling back to top-level PO supplier).
  */
 export function extractRequestVendors(req = {}) {
