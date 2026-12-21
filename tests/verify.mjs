@@ -64,7 +64,18 @@ import {
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
     matchesPaymentStatusFilter,
-    computeApPaymentAnalytics
+    computeApPaymentAnalytics,
+    ATTACHMENT_MAX_BYTES,
+    validateAttachmentFile,
+    formatRequestNumber,
+    getDisplayRequestRef,
+    ARCHIVABLE_STATUSES,
+    isRequestArchivable,
+    getPreviousMonthPeriod,
+    computeBudgetCarryoverAmount,
+    computeReplenishmentSuggestions,
+    buildMailtoHref,
+    buildEmailNotificationPayload
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -80,7 +91,8 @@ import {
     decryptBackupPayload,
     isEncryptedBackupEnvelope,
     validateBackupDataset,
-    uploadEncryptedBackupToCloudinary
+    uploadEncryptedBackupToCloudinary,
+    uploadAttachmentToCloudinary
 } from '../public/js/backup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -163,8 +175,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.13.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.13.1';
+// 5. Verify cache-buster consistency (?v=3.14.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.14.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -684,7 +696,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.13.1`), 'sw.js cache version must match 3.13.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.14.0`), 'sw.js cache version must match 3.14.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -765,4 +777,77 @@ assert.ok(indexHtml.includes('id="report-ap-summary"'), 'index.html must include
 const appSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'app.js'), 'utf8');
 assert.ok(uiSrc.includes('function buildApBadgeHtml(') && uiSrc.includes('matchesPaymentStatusFilter(') && uiSrc.includes('computeApPaymentAnalytics('), 'ui.js must render AP badges, filter & summary');
 assert.ok(appSrc.includes('my-requests-payment-filter') && appSrc.includes('report-payment-filter'), 'app.js must wire AP payment filter listeners');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV & Attachment checks passed');
+
+// v3.14.0 Enterprise Gap Closure: CI, SRI, Sequential PO#, Cloudinary Upload, Carryover, Auto-Replenish, Archival & EmailJS
+assert.equal(formatRequestNumber(true, 2026, 7), 'PO-2026-0007');
+assert.equal(formatRequestNumber(false, 2026, 123), 'REQ-2026-0123');
+assert.equal(getDisplayRequestRef({ id: 'abcdefgh123', requestNumber: 'PO-2026-0042' }), 'PO-2026-0042');
+assert.equal(getDisplayRequestRef({ id: 'abcdefgh123' }), '#abcdefgh');
+
+assert.equal(validateAttachmentFile({ name: 'inv.pdf', type: 'application/pdf', size: 2048 }).valid, true);
+assert.equal(validateAttachmentFile({ name: 'pic.jpg', type: 'image/jpeg', size: 2048 }).valid, true);
+assert.equal(validateAttachmentFile({ name: 'evil.svg', type: 'image/svg+xml', size: 100 }).valid, false);
+assert.equal(validateAttachmentFile({ name: 'xss.html', type: 'text/html', size: 100 }).valid, false);
+assert.equal(validateAttachmentFile({ name: 'huge.pdf', type: 'application/pdf', size: ATTACHMENT_MAX_BYTES + 1 }).valid, false);
+assert.equal(typeof uploadAttachmentToCloudinary, 'function');
+
+assert.equal(getPreviousMonthPeriod('2026-01'), '2025-12');
+assert.equal(getPreviousMonthPeriod('2026-12'), '2026-11');
+const co = computeBudgetCarryoverAmount({
+    department: 'Kitchen',
+    period: '2026-12',
+    budgets: [{ department: 'Kitchen', month: '2026-11', amount: 5000, carryoverAmount: 500, spentAmount: 4200 }],
+    liveSpendMap: new Map()
+});
+assert.deepEqual(co, { amount: 1300, fromPeriod: '2026-11' });
+
+const repl = computeReplenishmentSuggestions({
+    inventoryItems: [
+        { id: 'i1', name: 'Sugar', stock: 2, min: 10, reorderQty: 25 },
+        { id: 'i2', name: 'Salt', stock: 1, min: 5, reorderQty: 0 },
+        { id: 'i3', name: 'Flour', stock: 20, min: 10, reorderQty: 10 },
+        { id: 'i4', name: 'Coffee', stock: 0, min: 4, reorderQty: 10 }
+    ],
+    requests: [
+        { requestType: 'Purchase Order', status: 'Ordered', items: [{ itemId: 'i4', name: 'Coffee', quantity: 10 }] }
+    ]
+});
+assert.equal(repl.skippedOpenCount, 1);
+assert.deepEqual(repl.suggestions.map(s => [s.item.id, s.suggestedQty]), [['i1', 25], ['i2', 9]]);
+
+assert.deepEqual(ARCHIVABLE_STATUSES, ['Issued', 'Received', 'Rejected', 'Cancelled']);
+assert.equal(isRequestArchivable({ status: 'Issued', archived: false }), true);
+assert.equal(isRequestArchivable({ status: 'Issued', archived: true }), false);
+assert.equal(isRequestArchivable({ status: 'Pending', archived: false }), false);
+
+assert.ok(buildMailtoHref({ to: 'gm@hotel.com', subject: 'PO 1', body: 'Hello' }).startsWith('mailto:gm%40hotel.com?subject='));
+assert.equal(buildEmailNotificationPayload({ config: { enabled: false }, toEmail: 'a@b.com' }), null);
+const emailBody = buildEmailNotificationPayload({
+    config: { enabled: true, serviceId: 'svc', templateId: 'tpl', publicKey: 'pub' },
+    toEmail: 'gm@hotel.com',
+    subject: 'Alert',
+    message: 'Test',
+    requestRef: 'PO-2026-0001'
+});
+assert.equal(emailBody.service_id, 'svc');
+assert.equal(emailBody.template_params.request_ref, 'PO-2026-0001');
+
+// Verify SRI hashes on static CDNs & CI workflow
+const ciPath = path.join(rootDir, '.github', 'workflows', 'ci.yml');
+if (fs.existsSync(ciPath)) {
+    const ciSrc = fs.readFileSync(ciPath, 'utf8');
+    assert.ok(ciSrc.includes('npm test') && ciSrc.includes('node --check'), 'CI workflow must run syntax checks and npm test');
+}
+assert.ok(indexHtml.includes('integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0"'), 'Font Awesome SRI missing');
+assert.ok(indexHtml.includes('chart.js@4.4.8/dist/chart.umd.min.js') && indexHtml.includes('integrity="sha384-T/4KgSWuZEPozpPz7rnnp/5lDSnpY1VPJCojf1S81uTHS1E38qgLfMgVsAeRCWc4"'), 'Chart.js pinned SRI missing');
+assert.ok(indexHtml.includes('integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk"'), 'jsPDF SRI missing');
+assert.ok(indexHtml.includes('integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3"'), 'jsPDF AutoTable SRI missing');
+assert.ok(rulesSrc.includes('match /counters/{counterId}') && rulesSrc.includes("'archived'"), 'firestore.rules must enforce counters & archival');
+assert.ok(indexHtml.includes('id="attachments-config-form"') && indexHtml.includes('id="email-config-form"') && indexHtml.includes('id="archive-old-requests-btn"') && indexHtml.includes('id="apply-budget-carryover-btn"'), 'index.html missing v3.14.0 controls');
+assert.ok(uiSrc.includes('export function isRequestInApprovalsQueue(') && uiSrc.includes("req.status === 'Qty Consent Pending'"), 'ui.js must include Qty Consent Pending POs in Approvals queue & sidebar badge');
+assert.ok(uiSrc.includes("if (sectionId === 'approvals')") && uiSrc.includes("catch (cardErr)"), 'Approvals must re-render on tab switch and isolate per-card errors');
+assert.ok(authSrc.includes("runSafe('approvals'"), 'auth.js must isolate renderApprovals from earlier dashboard/budget errors');
+assert.ok(actionsSrc.includes("req.status === 'Qty Consent Pending' && isPO && hasPermission(state.userRole, 'override_qty_consent')"), 'actions.js notification click must route GM Qty Consent alerts to Approvals');
+const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');

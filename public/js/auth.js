@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.13.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.14.0';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.13.1';
+} from './config.js?v=3.14.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.13.1';
+} from './firebase.js?v=3.14.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -23,8 +23,9 @@ import {
     populateReportFilters, applyReportFilters, renderStockMovements,
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
-    renderBackupSectionUI, updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.13.1';
+    renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
+    updateAdminBackupReminder, renderVendorsTable
+} from './ui.js?v=3.14.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -288,17 +289,20 @@ function attachFirestoreListeners() {
     const renderAfterRequestsChange = () => {
         state.allRequestsCache = rebuildMergedRequestsCache(state);
         const searchVal = document.getElementById('my-requests-search')?.value || '';
-        renderDashboard(state.allRequestsCache);
-        renderMyRequests(null, searchVal);
-        renderBudgets(state.budgetsCache, state.allRequestsCache);
-        if (canApproveAny || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
-            renderApprovals(state.allRequestsCache);
+        const runSafe = (label, fn) => {
+            try { fn(); } catch (err) { console.error(`UI render error (${label}):`, err); }
+        };
+        runSafe('dashboard', () => renderDashboard(state.allRequestsCache));
+        runSafe('myRequests', () => renderMyRequests(null, searchVal));
+        runSafe('budgets', () => renderBudgets(state.budgetsCache, state.allRequestsCache));
+        if (canApproveAny || hasPermission(state.userRole, 'override_qty_consent') || normRole === 'General Manager' || normRole === 'Finance Manager' || normRole === 'System Administrator') {
+            runSafe('approvals', () => renderApprovals(state.allRequestsCache));
         }
-        updateStats(state.allRequestsCache, null);
-        renderDashboardCharts(state.allRequestsCache);
-        applyReportFilters();
-        updateSidebarBadges();
-        renderStoreOperations();
+        runSafe('stats', () => updateStats(state.allRequestsCache, null));
+        runSafe('charts', () => renderDashboardCharts(state.allRequestsCache));
+        runSafe('reports', () => applyReportFilters());
+        runSafe('badges', () => updateSidebarBadges());
+        runSafe('storeOps', () => renderStoreOperations());
     };
 
     // Spark-safe bounded listener:
@@ -456,6 +460,20 @@ function attachFirestoreListeners() {
         if (updateTotalsBtn) updateTotalsBtn.dispatchEvent(new Event('change'));
     }, error => console.error("Error listening to general settings:", error));
     state.unsubscribers.push(generalUnsub);
+
+    // Non-secret Cloudinary PO Attachments config (readable by active staff for direct uploads)
+    const attachCfgUnsub = onSnapshot(doc(state.db, 'settings', 'attachments'), (snapshot) => {
+        state.attachmentsConfig = snapshot.exists() ? snapshot.data() : null;
+        renderAttachmentsConfigUI();
+    }, error => console.warn("Error listening to attachments config:", error));
+    state.unsubscribers.push(attachCfgUnsub);
+
+    // Non-secret EmailJS config (optional Spark-compatible email alerts)
+    const emailCfgUnsub = onSnapshot(doc(state.db, 'settings', 'email'), (snapshot) => {
+        state.emailConfig = snapshot.exists() ? snapshot.data() : null;
+        renderEmailConfigUI();
+    }, error => console.warn("Error listening to email config:", error));
+    state.unsubscribers.push(emailCfgUnsub);
 
     // Backup Config & History Listener (Admin or manage_backups permission)
     if (hasPermission(state.userRole, 'manage_backups')) {

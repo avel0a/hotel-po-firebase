@@ -312,3 +312,55 @@ export async function uploadEncryptedBackupToCloudinary({
         resourceType: result.resource_type || 'raw'
     };
 }
+
+/**
+ * Uploads a validated PO/Requisition document (PDF, JPG, PNG, WebP) directly to Cloudinary
+ * using an unsigned upload preset (no API secret ever leaves the Cloudinary console).
+ */
+export async function uploadAttachmentToCloudinary({
+    file,
+    cloudName,
+    uploadPreset,
+    folder = 'hotel-po-attachments'
+}) {
+    const cleanCloud = String(cloudName || '').trim();
+    const cleanPreset = String(uploadPreset || '').trim();
+    if (!cleanCloud || !cleanPreset) {
+        throw new Error('Cloudinary Cloud Name and Unsigned Upload Preset are not configured in Settings yet.');
+    }
+    if (!file) {
+        throw new Error('Please choose a file to upload.');
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('upload_preset', cleanPreset);
+    if (folder && String(folder).trim()) {
+        formData.append('folder', String(folder).trim());
+    }
+    formData.append('tags', 'hotel-po-attachment');
+
+    const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cleanCloud)}/auto/upload`;
+    const response = await fetch(endpoint, { method: 'POST', body: formData });
+    let result = null;
+    try {
+        result = await response.json();
+    } catch (_) {
+        // handled below
+    }
+    if (!response.ok) {
+        const msg = result?.error?.message || `Cloudinary upload failed (HTTP ${response.status}).`;
+        throw new Error(msg);
+    }
+    const secureUrl = String(result?.secure_url || '');
+    if (!secureUrl.startsWith('https://res.cloudinary.com/')) {
+        throw new Error('Unexpected upload URL returned by Cloudinary.');
+    }
+    return {
+        secureUrl,
+        publicId: String(result.public_id || ''),
+        bytes: Number(result.bytes || file.size || 0),
+        format: String(result.format || ''),
+        resourceType: String(result.resource_type || 'auto')
+    };
+}

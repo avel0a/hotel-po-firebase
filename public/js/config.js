@@ -238,6 +238,181 @@ export function validateSafeAttachmentUrl(rawUrl) {
     return { valid: true, url: parsed.toString() };
 }
 
+/** Allowed file types and size limit for direct Cloudinary PO/Requisition attachments. */
+export const ATTACHMENT_ALLOWED_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+export const ATTACHMENT_ALLOWED_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Validates a browser File object before uploading to Cloudinary (rejects scripts, HTML, SVG, oversized files).
+ */
+export function validateAttachmentFile(file, maxBytes = ATTACHMENT_MAX_BYTES) {
+    if (!file) return { valid: false, error: 'Please select a PDF or image file to upload.' };
+    const name = String(file.name || '').trim();
+    const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+    const mime = String(file.type || '').toLowerCase();
+    const size = Number(file.size || 0);
+    if (size <= 0) return { valid: false, error: 'Selected file is empty.' };
+    if (size > maxBytes) {
+        return { valid: false, error: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.` };
+    }
+    const mimeOk = mime && ATTACHMENT_ALLOWED_MIME_TYPES.includes(mime);
+    const extOk = ext && ATTACHMENT_ALLOWED_EXTENSIONS.includes(ext);
+    if (!mimeOk && !extOk) {
+        return { valid: false, error: 'Only PDF, JPG, PNG, and WebP files are allowed.' };
+    }
+    if (mime && !mimeOk) {
+        return { valid: false, error: `Unsupported file type (${mime}). Allowed: PDF, JPG, PNG, WebP.` };
+    }
+    return { valid: true, ext: ext || (mime === 'application/pdf' ? 'pdf' : mime.split('/')[1]) };
+}
+
+/**
+ * Formats a sequential human-readable request or PO number (e.g. PO-2026-0001 / REQ-2026-0001).
+ */
+export function formatRequestNumber(isPO, year, seq) {
+    const prefix = isPO ? 'PO' : 'REQ';
+    const y = String(year || new Date().getFullYear());
+    const n = Math.max(1, Math.floor(Number(seq) || 1));
+    return `${prefix}-${y}-${String(n).padStart(4, '0')}`;
+}
+
+/**
+ * Returns the display reference for a request (human-friendly requestNumber if present, else #docId prefix).
+ */
+export function getDisplayRequestRef(req) {
+    if (req?.requestNumber && String(req.requestNumber).trim()) {
+        return String(req.requestNumber).trim();
+    }
+    const id = String(req?.id || '').trim();
+    return id ? `#${id.slice(0, 8)}` : '#N/A';
+}
+
+/** Terminal statuses eligible for archival. */
+export const ARCHIVABLE_STATUSES = ['Issued', 'Received', 'Rejected', 'Cancelled'];
+
+/**
+ * Returns true if a request is in a terminal state and not yet archived.
+ */
+export function isRequestArchivable(req) {
+    return Boolean(req && ARCHIVABLE_STATUSES.includes(req.status) && req.archived !== true);
+}
+
+/** Open PO statuses considered already covering a low-stock item to avoid duplicate restock drafts. */
+export const OPEN_RESTOCK_STATUSES = ['Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Received'];
+
+/**
+ * Returns the YYYY-MM string immediately before the supplied period.
+ */
+export function getPreviousMonthPeriod(period) {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(period || '').trim());
+    if (!m) return '';
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    if (mo < 1 || mo > 12) return '';
+    const prev = new Date(y, mo - 2, 1);
+    return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Computes positive unused budget balance from the immediately preceding month for optional carryover.
+ */
+export function computeBudgetCarryoverAmount({ department, period, budgets = [], liveSpendMap = new Map() } = {}) {
+    const prevPeriod = getPreviousMonthPeriod(period);
+    if (!department || !prevPeriod || !Array.isArray(budgets)) return { amount: 0, fromPeriod: prevPeriod };
+    const prevDoc = budgets.find(b => b && b.department === department && b.month === prevPeriod);
+    if (!prevDoc) return { amount: 0, fromPeriod: prevPeriod };
+    const prevAllocated = Number(prevDoc.amount || 0) + Number(prevDoc.carryoverAmount || 0);
+    const key = `${prevPeriod}::${department}`;
+    const liveSpent = Number(liveSpendMap?.get?.(key) || 0);
+    const persistedSpent = Number(prevDoc.spentAmount || 0);
+    const prevSpent = Math.max(liveSpent, persistedSpent);
+    const leftover = roundQty(Math.max(0, prevAllocated - prevSpent), 2);
+    return { amount: leftover, fromPeriod: prevPeriod };
+}
+
+/**
+ * Scans inventory items at/below minimum stock, skips items already covered by an open PO,
+ * and computes suggested replenishment quantities using per-item reorderQty (or 2x min - stock).
+ */
+export function computeReplenishmentSuggestions({ inventoryItems = [], requests = [] } = {}) {
+    const openItemIds = new Set();
+    const openItemNames = new Set();
+    for (const req of (Array.isArray(requests) ? requests : [])) {
+        if (!req || req.archived === true || !isPurchaseRequest(req)) continue;
+        if (!OPEN_RESTOCK_STATUSES.includes(req.status)) continue;
+        for (const it of (Array.isArray(req.items) ? req.items : [])) {
+            if (it?.rejectedByApprover) continue;
+            if (it?.itemId) openItemIds.add(String(it.itemId));
+            const cleanName = String(it?.name || '').trim().toLowerCase();
+            if (cleanName) openItemNames.add(cleanName);
+        }
+    }
+
+    const suggestions = [];
+    let skippedOpenCount = 0;
+    for (const item of (Array.isArray(inventoryItems) ? inventoryItems : [])) {
+        if (!item) continue;
+        const stock = Number(item.stock ?? 0);
+        const min = Number(item.min ?? 0);
+        if (stock > min) continue;
+        const cleanName = String(item.name || '').trim().toLowerCase();
+        const covered = (item.id && openItemIds.has(String(item.id))) || (cleanName && openItemNames.has(cleanName));
+        if (covered) {
+            skippedOpenCount += 1;
+            continue;
+        }
+        const configuredReorder = Number(item.reorderQty || 0);
+        const targetStock = min > 0 ? (min * 2) : Math.max(stock + 1, 1);
+        const suggestedQty = configuredReorder > 0
+            ? roundQty(configuredReorder, 2)
+            : Math.max(1, Math.ceil(targetStock - stock));
+        suggestions.push({
+            item,
+            stock,
+            min,
+            reorderQty: configuredReorder,
+            suggestedQty
+        });
+    }
+    return { suggestions, skippedOpenCount };
+}
+
+/**
+ * Builds a safe mailto: link for manual email fallback without exposing unescaped markup.
+ */
+export function buildMailtoHref({ to = '', subject = '', body = '' } = {}) {
+    const cleanTo = String(to || '').trim();
+    const params = [];
+    if (subject) params.push(`subject=${encodeURIComponent(String(subject))}`);
+    if (body) params.push(`body=${encodeURIComponent(String(body))}`);
+    return `mailto:${encodeURIComponent(cleanTo)}${params.length ? `?${params.join('&')}` : ''}`;
+}
+
+/**
+ * Builds an EmailJS REST API payload (non-secret public key, Spark-compatible free tier).
+ */
+export function buildEmailNotificationPayload({ config = {}, toEmail = '', subject = '', message = '', requestRef = '' } = {}) {
+    const serviceId = String(config?.serviceId || '').trim();
+    const templateId = String(config?.templateId || '').trim();
+    const publicKey = String(config?.publicKey || '').trim();
+    const recipient = String(toEmail || '').trim();
+    if (config?.enabled !== true || !serviceId || !templateId || !publicKey || !recipient) {
+        return null;
+    }
+    return {
+        service_id: serviceId,
+        template_id: templateId,
+        user_id: publicKey,
+        template_params: {
+            to_email: recipient,
+            subject: String(subject || 'Hotel PO Notification'),
+            message: String(message || ''),
+            request_ref: String(requestRef || '')
+        }
+    };
+}
+
 /**
  * Default package conversion factors if not explicitly specified on the item.
  * E.g., when ordering 1 Box or Bag of an item whose base unit is Kg, Each, or Liter.
@@ -462,7 +637,8 @@ export const DEFAULT_HOTEL_SETTINGS = {
     taxLabel: 'VAT',
     defaultTaxRate: 0,
     priceAmendmentTolerancePct: 5,
-    budgetIncludeRequisitions: true
+    budgetIncludeRequisitions: true,
+    budgetCarryoverEnabled: false
 };
 
 /** Request statuses considered approved / committed for budgets and purchasing metrics */

@@ -31,6 +31,8 @@ const state = {
 
     // Admin backup & Cloudinary settings cache
     backupConfig: null,
+    attachmentsConfig: null,
+    emailConfig: null,
     backupLogsCache: [],
     pendingRestoreData: null,
 

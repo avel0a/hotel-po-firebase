@@ -1,9 +1,9 @@
-# Hotel Purchase Order & Inventory System — Handover Document (`v3.13.1`)
+# Hotel Purchase Order & Inventory System — Handover Document (`v3.14.0`)
 
 **Project Name:** Hotel PO System  
 **Firebase Project ID:** `purchase-70a3f`  
 **Live Production URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Latest Release Version:** `v3.13.1` (Web + Android APK `Hotel-PO-System-v3.13.1.apk`)
+**Latest Release Version:** `v3.14.0` (Web + Android APK `Hotel-PO-System-v3.14.0.apk` — staged locally pending deploy)
 
 ---
 
@@ -33,7 +33,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
-## 3. Daily Operational Highlights (`v3.13.1`)
+## 3. Daily Operational Highlights (`v3.14.0`)
 
 ### Accessible Collapsible Navigation
 * Desktop screens (`>= 1024px`) keep the navy hotel sidebar docked on the left with a Collapse/Expand icon-rail toggle (`<` button in the sidebar header).
@@ -52,7 +52,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * Administrators open **Settings & Roles -> System Backup & Recovery** to download password-protected **AES-256-GCM encrypted `.json`** full database snapshots or optionally push encrypted backups to Cloudinary (unencrypted cloud uploads are blocked by policy in `backup.js`).
 
 ### Android APK Mobile Bridge
-* Official signed APK: `releases/Hotel-PO-System-v3.13.1.apk` (`versionCode 31301`).
+* Official signed APK: `releases/Hotel-PO-System-v3.14.0.apk` (`versionCode 31400`).
 * Supports permanent release signing via gitignored `android/key.properties` (`android/key.properties.example` included).
 * Uses `window.AndroidFileBridge` in `config.js` (`saveBlobFile`, `saveJsPdfDocument`) so PDFs (POs, GRNs, Reports), CSVs, and encrypted JSON backups save directly via Android Downloads/Files.
 
@@ -82,6 +82,12 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
+### Cloudinary Attachments, PO Numbering, Carryover, Auto-Replenish, Archival, EmailJS, SRI & CI (`v3.14.0`)
+* **Cloudinary Direct Uploads:** Configure unsigned preset under `Settings -> Cloudinary PO Attachments` (`settings/attachments`, separate from Admin-only encrypted backups). Restrict preset to `pdf,jpg,jpeg,png,webp` (max 10 MB).
+* **Sequential PO/REQ Numbers:** Atomic `PO-YYYY-NNNN` and `REQ-YYYY-NNNN` generated via monotonic `counters/requests_<year>` rules.
+* **Budget Carryover & Auto-Replenishment:** Optional monthly carryover toggle + **Apply Carryover** button; **Auto-Replenishment Draft PO** skips items already covered by open POs and always requires GM approval.
+* **Archival, EmailJS, SRI & CI:** Archive closed requests individually or in bounded batches (`Show Archived` toggles); optional EmailJS free-tier alerts + `mailto:` button; pinned SHA-384 SRI hashes on static CDNs; GitHub Actions CI running `node --check` + `npm test`.
+
 ### AP Payments, Payment Tracker, Returns to Vendor (RTV) & Attachments (`v3.13.1`)
 * **At-a-Glance AP Tracking (Zero Extra Firestore Reads):** `Paid` / `Partially Paid` / `Unpaid` / `Overdue` badges and Balance Due notes display right inside **Orders** and **Reports** rows, paired with **Payment Status filters** (`#my-requests-payment-filter`, `#report-payment-filter`) and the **Accounts Payable Summary Strip** (`#report-ap-summary`: Tracked POs, Net Payable, Total Paid, Balance Due, Overdue) computed in memory from the loaded date range.
 * **Accounts Payable (`manage_payments`):** Record partial/full supplier payments with receipt/bank ref, auto-computed invoice due dates from payment terms, overdue alerts, and balance tracking deducted by RTV credit notes.
@@ -109,4 +115,4 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * **Inclusive 15% VAT Toggle:** Unmarked by default on POs (= item prices **include 15% VAT** without adding extra 15% on top); marking the checkbox adds `+15% VAT` on top.
 * **Department Privacy & Monthly Dashboard Reset:** Notifications stay strictly scoped to their target user/role (zero `'All'` leak); normal users see only their own department's Low Stock count/modal and a Dashboard that resets automatically on the 1st of every month.
 
-*Handover document updated to v3.13.1 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
+*Handover document updated to v3.14.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*

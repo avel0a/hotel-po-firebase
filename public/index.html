@@ -12,21 +12,21 @@
     <link rel="icon" href="/favicon.ico" sizes="any">
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 
-    <!-- CSS Framework -->
+    <!-- CSS Framework (Play CDN generates styles dynamically, so static SRI is not supported on cdn.tailwindcss.com) -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous">
 
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@700&family=Pacifico&display=swap" rel="stylesheet">
 
-    <!-- Charts -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Charts (version-pinned + SRI) -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" integrity="sha384-T/4KgSWuZEPozpPz7rnnp/5lDSnpY1VPJCojf1S81uTHS1E38qgLfMgVsAeRCWc4" crossorigin="anonymous"></script>
 
-    <!-- PDF Generation -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+    <!-- PDF Generation (version-pinned + SRI) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 
     <!-- Tailwind Configuration -->
     <script>
@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.13.1">
+    <link rel="stylesheet" href="/css/styles.css?v=3.14.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -606,6 +606,12 @@
                                     </select>
                                 </div>
                             </div>
+                            <div class="mt-2 flex items-center justify-end">
+                                <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300 cursor-pointer">
+                                    <input type="checkbox" id="my-requests-show-archived" class="rounded text-hotel-accent focus:ring-hotel-accent">
+                                    Show Archived Requests
+                                </label>
+                            </div>
                         </div>
 
                         <div id="my-requests-date-prompt" class="text-center py-10 px-4 rounded-xl border-2 border-dashed border-gray-300 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-800/40 mb-4">
@@ -686,6 +692,8 @@
                         </div>
                         <!-- Pending Store Tasks Action Center -->
                         <div id="store-operations-action-center" class="mb-5 hidden"></div>
+                        <!-- Auto-Replenishment Draft Banner -->
+                        <div id="replenishment-banner" class="mb-4 hidden"></div>
                         <div class="mb-4">
                             <input type="text" id="inventory-search" placeholder="Search inventory by name or category..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent transition-colors">
                         </div>
@@ -799,7 +807,13 @@
                                 <div class="sm:col-span-2 lg:col-span-4"><label for="report-search-filter" class="block text-sm font-medium text-gray-700 mb-1">Search Ref / Item / Invoice</label><input type="text" id="report-search-filter" placeholder="Ref #, item name, vendor, invoice..." class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
                             </div>
                             <div class="flex flex-wrap justify-between items-center gap-2 mt-4">
-                                <span id="reports-range-status" class="text-xs font-semibold text-gray-500 dark:text-gray-400">Select From &amp; To dates and click Load Report</span>
+                                <div class="flex flex-wrap items-center gap-3">
+                                    <span id="reports-range-status" class="text-xs font-semibold text-gray-500 dark:text-gray-400">Select From &amp; To dates and click Load Report</span>
+                                    <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-600 dark:text-gray-300 cursor-pointer">
+                                        <input type="checkbox" id="report-show-archived" class="rounded text-hotel-accent focus:ring-hotel-accent">
+                                        Include Archived
+                                    </label>
+                                </div>
                                 <div class="flex flex-wrap gap-2">
                                     <button type="button" id="reset-report-filters-btn" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-md transition-colors text-sm font-medium">Reset</button>
                                     <button id="apply-report-filters-btn" class="px-4 py-2 bg-hotel-primary text-white rounded-md hover:bg-hotel-secondary transition-colors text-sm font-medium">Load / Apply Filters</button>
@@ -859,9 +873,14 @@
                                 <h3 class="font-semibold text-gray-800 dark:text-gray-200">Current Budgets Overview (This Year)</h3>
                                 <p class="text-[11px] text-gray-500 dark:text-gray-400">Current month is live; click <strong>Sync Year Spend</strong> to persist earlier months' totals without loading full history on every login.</p>
                             </div>
-                            <button type="button" id="sync-budget-spend-btn" class="requires-role px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold shadow-sm transition-colors items-center" data-permission="manage_budgets">
-                                <i class="fas fa-sync-alt mr-1.5"></i>Sync Year Spend
-                            </button>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" id="apply-budget-carryover-btn" class="requires-role px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-md text-xs font-semibold shadow-sm transition-colors items-center" data-permission="manage_budgets" title="Carry over unused positive balances from last month into this month">
+                                    <i class="fas fa-forward mr-1.5"></i>Apply Carryover
+                                </button>
+                                <button type="button" id="sync-budget-spend-btn" class="requires-role px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold shadow-sm transition-colors items-center" data-permission="manage_budgets">
+                                    <i class="fas fa-sync-alt mr-1.5"></i>Sync Year Spend
+                                </button>
+                            </div>
                         </div>
                         <div id="budgets-overview" class="overflow-x-auto"></div>
                         <div id="budgets-empty" class="text-center p-4 text-gray-500 hidden">No budgets have been set for the current year.</div>
@@ -1010,10 +1029,16 @@
                                     <input type="text" id="setting-footer-note" placeholder="Official Procurement Record" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
                                 </div>
                                 <div class="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-200 dark:border-gray-700">
-                                    <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
-                                        <input type="checkbox" id="setting-budget-reqs" class="rounded text-hotel-accent focus:ring-hotel-accent" checked>
-                                        Include internal Store Requisitions in monthly Department Budgets (uncheck to track Purchase Orders only)
-                                    </label>
+                                    <div class="flex flex-col gap-1.5">
+                                        <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                                            <input type="checkbox" id="setting-budget-reqs" class="rounded text-hotel-accent focus:ring-hotel-accent" checked>
+                                            Include internal Store Requisitions in monthly Department Budgets (uncheck to track Purchase Orders only)
+                                        </label>
+                                        <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                                            <input type="checkbox" id="setting-budget-carryover" class="rounded text-hotel-accent focus:ring-hotel-accent">
+                                            Enable monthly Budget Carryover (roll positive unspent balances from prior month when applying carryover)
+                                        </label>
+                                    </div>
                                     <button type="submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition-colors shadow-sm whitespace-nowrap">
                                         <i class="fas fa-save mr-1.5"></i> Save Settings
                                     </button>
@@ -1128,6 +1153,106 @@
                                     </button>
                                 </div>
                             </form>
+                        </div>
+
+                        <!-- Cloudinary PO Attachments, Optional EmailJS Alerts & Archival Cards -->
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 requires-role" data-permission="manage_settings">
+                            <!-- Cloudinary Direct Attachments Config -->
+                            <div id="attachments-config-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200">
+                                <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center mb-1">
+                                    <i class="fas fa-cloud-upload-alt mr-2 text-indigo-600"></i> Cloudinary PO Attachments
+                                </h3>
+                                <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                                    Upload supplier invoices, quotes, delivery notes, and receipts directly from the browser (<strong>PDF, JPG, PNG, WebP</strong>, max 10 MB). Use an <strong>Unsigned</strong> upload preset only — never enter your API Secret.
+                                </p>
+                                <form id="attachments-config-form" class="space-y-3 text-xs">
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        <div>
+                                            <label for="attach-cloud-name" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Cloud Name</label>
+                                            <input type="text" id="attach-cloud-name" placeholder="e.g. dxy123abc" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                        <div>
+                                            <label for="attach-upload-preset" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Unsigned Upload Preset</label>
+                                            <input type="text" id="attach-upload-preset" placeholder="e.g. hotel_po_docs_unsigned" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label for="attach-cloud-folder" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Folder</label>
+                                        <input type="text" id="attach-cloud-folder" value="hotel-po-attachments" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                    </div>
+                                    <div class="flex items-center justify-between pt-1">
+                                        <span id="attachments-config-status" class="text-[11px] font-semibold text-gray-500 dark:text-gray-400">Not configured</span>
+                                        <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold transition-colors"><i class="fas fa-save mr-1"></i> Save Attachments Config</button>
+                                    </div>
+                                </form>
+                            </div>
+
+                            <!-- Optional EmailJS Notifications (Spark Free Tier) -->
+                            <div id="email-config-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200">
+                                <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center mb-1">
+                                    <i class="fas fa-envelope mr-2 text-teal-600"></i> Optional Email Alerts (EmailJS)
+                                </h3>
+                                <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                                    Server-side SMTP requires Firebase Blaze. On Spark Free, connect a free <strong>EmailJS</strong> public template (params: <code>to_email</code>, <code>subject</code>, <code>message</code>, <code>request_ref</code>) or use the 1-click <strong>Email</strong> button inside Request Details.
+                                </p>
+                                <form id="email-config-form" class="space-y-2.5 text-xs">
+                                    <label class="inline-flex items-center gap-2 font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                                        <input type="checkbox" id="email-enabled" class="rounded text-hotel-accent focus:ring-hotel-accent">
+                                        Enable automatic EmailJS alerts on submission &amp; approval
+                                    </label>
+                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                        <div>
+                                            <label for="email-service-id" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Service ID</label>
+                                            <input type="text" id="email-service-id" placeholder="service_xxx" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                        <div>
+                                            <label for="email-template-id" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Template ID</label>
+                                            <input type="text" id="email-template-id" placeholder="template_xxx" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                        <div>
+                                            <label for="email-public-key" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Public Key</label>
+                                            <input type="text" id="email-public-key" placeholder="public_key" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                    </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        <div>
+                                            <label for="email-gm-address" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">GM Alert Email</label>
+                                            <input type="email" id="email-gm-address" placeholder="gm@hotel.com" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                        <div>
+                                            <label for="email-finance-address" class="block font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Finance Alert Email</label>
+                                            <input type="email" id="email-finance-address" placeholder="finance@hotel.com" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center justify-between pt-1">
+                                        <span id="email-config-status" class="text-[11px] font-semibold text-gray-500 dark:text-gray-400">Disabled (mailto fallback active)</span>
+                                        <button type="submit" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-semibold transition-colors"><i class="fas fa-save mr-1"></i> Save Email Config</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+
+                        <!-- Request Archival Tool -->
+                        <div id="archival-tool-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role" data-permission="manage_settings">
+                            <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                                <div>
+                                    <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
+                                        <i class="fas fa-archive mr-2 text-slate-600 dark:text-slate-300"></i> Archive Completed / Closed Requests
+                                    </h3>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                        Archives terminal requests (<code>Issued</code>, <code>Received</code>, <code>Rejected</code>, <code>Cancelled</code>) created on or before the cutoff date (max 100 per click to protect Spark quota). Archived records stay searchable via <strong>Show Archived</strong>.
+                                    </p>
+                                </div>
+                                <div class="flex flex-wrap items-end gap-2 shrink-0">
+                                    <div>
+                                        <label for="archive-cutoff-date" class="block text-[11px] font-semibold uppercase text-gray-600 dark:text-gray-400 mb-1">Older Than / On</label>
+                                        <input type="date" id="archive-cutoff-date" class="p-2 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                    </div>
+                                    <button type="button" id="archive-old-requests-btn" class="px-4 py-2 bg-slate-700 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors">
+                                        <i class="fas fa-archive mr-1.5"></i> Archive Batch
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Data Backup, AES-256 Encryption & Cloudinary Off-Site Storage Card -->
@@ -1328,6 +1453,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.13.1"></script>
+    <script type="module" src="/js/app.js?v=3.14.0"></script>
 </body>
 </html>

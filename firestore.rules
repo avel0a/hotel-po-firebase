@@ -217,7 +217,11 @@ service cloud.firestore {
          (checkPermIn(hasMatrix, sysList, roleList, role, 'place_purchase_orders', '', ['Purchasing']) ||
           checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) ||
           checkPermIn(hasMatrix, sysList, roleList, role, 'manage_payments', 'manage_budgets', ['General Manager', 'Finance Manager']) ||
-          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_settings', '', [])));
+          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_settings', '', []))) ||
+        (resource.data.status in ['Issued', 'Received', 'Rejected', 'Cancelled'] &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedAt', 'archivedBy', 'archivedByEmail']) &&
+         request.resource.data.get('archived', false) is bool &&
+         (isAdminOrGM() || checkPermIn(hasMatrix, sysList, roleList, role, 'manage_settings', '', [])));
     }
 
     // users:
@@ -343,6 +347,30 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow read: if isAdmin() || (isActiveUser() && settingId != 'backup');
       allow write: if isAdmin() || (isActiveUser() && hasPerm('manage_settings', false) && settingId != 'backup');
+    }
+
+    // counters: monotonic sequential PO/Requisition number counters (no resets, no decrements, no deletes)
+    match /counters/{counterId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser() &&
+        request.resource.data.keys().hasOnly(['PO', 'REQ', 'year', 'updatedAt']) &&
+        request.resource.data.get('PO', 0) is int &&
+        request.resource.data.get('PO', 0) >= 0 &&
+        request.resource.data.get('PO', 0) <= 1 &&
+        request.resource.data.get('REQ', 0) is int &&
+        request.resource.data.get('REQ', 0) >= 0 &&
+        request.resource.data.get('REQ', 0) <= 1;
+      allow update: if isActiveUser() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['PO', 'REQ', 'year', 'updatedAt']) &&
+        request.resource.data.get('PO', 0) is int &&
+        request.resource.data.get('REQ', 0) is int &&
+        request.resource.data.get('PO', 0) >= resource.data.get('PO', 0) &&
+        request.resource.data.get('PO', 0) <= resource.data.get('PO', 0) + 1 &&
+        request.resource.data.get('REQ', 0) >= resource.data.get('REQ', 0) &&
+        request.resource.data.get('REQ', 0) <= resource.data.get('REQ', 0) + 1 &&
+        ((request.resource.data.get('PO', 0) - resource.data.get('PO', 0)) +
+         (request.resource.data.get('REQ', 0) - resource.data.get('REQ', 0))) == 1;
+      allow delete: if false;
     }
 
     // backups: sensitive backup metadata & Cloudinary config strictly restricted to Admins or manage_backups

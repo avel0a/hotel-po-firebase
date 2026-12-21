@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.13.1';
-import { doc, getDoc } from './firebase.js?v=3.13.1';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.13.1';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.14.0';
+import { doc, getDoc } from './firebase.js?v=3.14.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.14.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -30,17 +30,18 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.13.1';
+} from './ui.js?v=3.14.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
     handleRequestFormSubmit, updateRequestStatus, handleCancelPendingRequest, markRequestAsReceived, handleQtyConsentDecision,
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
     handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit,
-    handleSetBudget, handleSyncBudgetYearSpend, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, downloadRtvPdf,
-    handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock,
+    handleSetBudget, handleSyncBudgetYearSpend, handleApplyBudgetCarryover, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, downloadRtvPdf,
+    handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock, handleGenerateReplenishmentPO,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
-    handleSaveHotelSettings, handleMarkAllNotificationsRead, handleNotificationClick,
+    handleSaveHotelSettings, handleSaveAttachmentsConfig, handleSaveEmailConfig, handleToggleArchiveRequest, handleBulkArchiveRequests,
+    handleMarkAllNotificationsRead, handleNotificationClick,
     handleBaselineOpeningStock,
     loadMoreRequests, loadMoreStockMovements,
     loadMyRequestsByDateRange, loadReportsByDateRange, loadDashboardByDateRange, loadStockMovementsByDateRange,
@@ -49,8 +50,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.13.1';
-import { initializeFirebase } from './auth.js?v=3.13.1';
+} from './actions.js?v=3.14.0';
+import { initializeFirebase } from './auth.js?v=3.14.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -90,10 +91,24 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('set-budget-btn').addEventListener('click', handleSetBudget);
     const syncBudgetBtn = document.getElementById('sync-budget-spend-btn');
     if (syncBudgetBtn) syncBudgetBtn.addEventListener('click', handleSyncBudgetYearSpend);
+    const applyCarryoverBtn = document.getElementById('apply-budget-carryover-btn');
+    if (applyCarryoverBtn) applyCarryoverBtn.addEventListener('click', handleApplyBudgetCarryover);
 
     // Hotel Settings & Role Permissions Forms
     const hotelBrandingForm = document.getElementById('hotel-branding-form');
     if (hotelBrandingForm) hotelBrandingForm.addEventListener('submit', handleSaveHotelSettings);
+    const attachCfgForm = document.getElementById('attachments-config-form');
+    if (attachCfgForm) attachCfgForm.addEventListener('submit', handleSaveAttachmentsConfig);
+    const emailCfgForm = document.getElementById('email-config-form');
+    if (emailCfgForm) emailCfgForm.addEventListener('submit', handleSaveEmailConfig);
+    const archiveOldBtn = document.getElementById('archive-old-requests-btn');
+    if (archiveOldBtn) archiveOldBtn.addEventListener('click', handleBulkArchiveRequests);
+    const archiveCutoffEl = document.getElementById('archive-cutoff-date');
+    if (archiveCutoffEl && !archiveCutoffEl.value) {
+        const d90 = new Date();
+        d90.setDate(d90.getDate() - 90);
+        archiveCutoffEl.value = `${d90.getFullYear()}-${String(d90.getMonth() + 1).padStart(2, '0')}-${String(d90.getDate()).padStart(2, '0')}`;
+    }
 
     const addDeptForm = document.getElementById('add-dept-form');
     if (addDeptForm) addDeptForm.addEventListener('submit', handleAddDepartment);
@@ -426,6 +441,21 @@ document.addEventListener('DOMContentLoaded', () => {
         myReqPayFilter.addEventListener('change', () => {
             state.myRequestsUiPage = 1;
             renderMyRequests(state.allRequestsCache, document.getElementById('my-requests-search')?.value || '');
+        });
+    }
+    const myReqArchived = document.getElementById('my-requests-show-archived');
+    if (myReqArchived) {
+        myReqArchived.addEventListener('change', () => {
+            state.myRequestsUiPage = 1;
+            renderMyRequests(state.allRequestsCache, document.getElementById('my-requests-search')?.value || '');
+        });
+    }
+    const reportArchived = document.getElementById('report-show-archived');
+    if (reportArchived) {
+        reportArchived.addEventListener('change', () => {
+            if (!state.reportsRangeLoaded) return;
+            state.reportsUiPage = 1;
+            applyReportFilters();
         });
     }
 
@@ -782,6 +812,20 @@ document.addEventListener('DOMContentLoaded', () => {
         const cancelReqBtn = e.target.closest('.cancel-request-btn');
         if (cancelReqBtn) {
             handleCancelPendingRequest(cancelReqBtn.dataset.id);
+            return;
+        }
+
+        // Archive / restore closed request (Admin / GM)
+        const toggleArchiveBtn = e.target.closest('.toggle-archive-request-btn');
+        if (toggleArchiveBtn) {
+            handleToggleArchiveRequest(toggleArchiveBtn.dataset.id, toggleArchiveBtn.dataset.archive === 'true');
+            return;
+        }
+
+        // One-click Auto-Replenishment Draft Restock PO
+        const autoReplenishBtn = e.target.closest('#auto-replenish-po-btn');
+        if (autoReplenishBtn) {
+            handleGenerateReplenishmentPO();
             return;
         }
 

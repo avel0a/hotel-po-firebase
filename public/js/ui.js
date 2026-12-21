@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.13.1';
-import { doc, getDoc } from './firebase.js?v=3.13.1';
+import state from './state.js?v=3.14.0';
+import { doc, getDoc } from './firebase.js?v=3.14.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -20,8 +20,10 @@ import {
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid,
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
-    isApTrackablePO, matchesPaymentStatusFilter, computeApPaymentAnalytics
-} from './config.js?v=3.13.1';
+    isApTrackablePO, matchesPaymentStatusFilter, computeApPaymentAnalytics,
+    getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
+    buildMailtoHref
+} from './config.js?v=3.14.0';
 
 function buildApBadgeHtml(paySummary, { compact = false } = {}) {
     if (!paySummary) return '';
@@ -81,6 +83,7 @@ export function applyHotelBranding() {
     const defaultTaxInput = document.getElementById('setting-default-tax');
     const priceToleranceInput = document.getElementById('setting-price-tolerance');
     const budgetReqsInput = document.getElementById('setting-budget-reqs');
+    const budgetCarryoverInput = document.getElementById('setting-budget-carryover');
     if (nameInput && !nameInput.matches(':focus')) nameInput.value = cfg.hotelName;
     if (currInput && !currInput.matches(':focus')) currInput.value = cfg.currency;
     if (addrInput && !addrInput.matches(':focus')) addrInput.value = cfg.hotelAddress || '';
@@ -89,6 +92,9 @@ export function applyHotelBranding() {
     if (defaultTaxInput && !defaultTaxInput.matches(':focus')) defaultTaxInput.value = Number(cfg.defaultTaxRate || 0);
     if (priceToleranceInput && !priceToleranceInput.matches(':focus')) priceToleranceInput.value = Number(cfg.priceAmendmentTolerancePct ?? 5);
     if (budgetReqsInput && !budgetReqsInput.matches(':focus')) budgetReqsInput.checked = cfg.budgetIncludeRequisitions !== false;
+    if (budgetCarryoverInput && !budgetCarryoverInput.matches(':focus')) budgetCarryoverInput.checked = cfg.budgetCarryoverEnabled === true;
+    renderAttachmentsConfigUI();
+    renderEmailConfigUI();
 
     const taxLabelText = document.getElementById('req-tax-label-text');
     if (taxLabelText) taxLabelText.textContent = cfg.taxLabel || 'VAT';
@@ -259,6 +265,21 @@ export function canApproveRequest(role, req) {
         : hasPermission(role, 'approve_requisitions');
 }
 
+/**
+ * Returns true if a request belongs in the signed-in user's Approvals queue and badge count
+ * (includes Pending, Amendment Pending, and Qty Consent Pending POs for roles with override_qty_consent).
+ */
+export function isRequestInApprovalsQueue(role, req) {
+    if (!req) return false;
+    if (req.status === 'Pending' || req.status === 'Amendment Pending') {
+        return canApproveRequest(role, req);
+    }
+    if (req.status === 'Qty Consent Pending' && isPurchaseRequest(req)) {
+        return hasPermission(role, 'override_qty_consent');
+    }
+    return false;
+}
+
 export function hasHotelWideStockVisibility(role = state.userRole) {
     return canUserViewAllRequests(role) ||
         INVENTORY_ACCESS_PERMISSIONS.some(p => hasPermission(role, p)) ||
@@ -421,7 +442,7 @@ export function updateUIVisibility() {
     // Permission map for primary navigation sections
     const sectionPermissionMap = {
         'new-request': 'create_request',
-        'approvals': ['approve_requests', 'approve_requisitions'],
+        'approvals': ['approve_requests', 'approve_requisitions', 'override_qty_consent'],
         'budgeting': ['view_budgets', 'manage_budgets'],
         'inventory': INVENTORY_ACCESS_PERMISSIONS,
         'vendors': ['view_vendors', 'manage_vendors'],
@@ -484,7 +505,7 @@ export function updateUIVisibility() {
     const mobileReportsBtn = document.getElementById('mobile-nav-reports');
     if (mobileStoreBtn && mobileApprovalsBtn && mobileReportsBtn) {
         const canStore = INVENTORY_ACCESS_PERMISSIONS.some(p => hasPermission(state.userRole, p));
-        const canApprove = hasAnyApprovalPermission(state.userRole);
+        const canApprove = hasAnyApprovalPermission(state.userRole) || hasPermission(state.userRole, 'override_qty_consent');
         const canReports = hasPermission(state.userRole, 'view_reports');
 
         mobileStoreBtn.classList.toggle('hidden', !canStore);
@@ -882,6 +903,11 @@ export function showSection(sectionId) {
         }
     }
 
+    if (sectionId === 'approvals') {
+        renderApprovals(state.allRequestsCache);
+        updateSidebarBadges();
+    }
+
     if (sectionId === 'settings') {
         applyHotelBranding();
         renderDepartmentsList();
@@ -1003,10 +1029,20 @@ export function showItemModal(item = null) {
                                 <input type="number" step="any" id="item-min" min="0" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm" required>
                             </div>
                         </div>
-                        <div>
-                            <label for="item-price" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Base Unit Price (${escapeHtml(getHotelSettings().currency)})</label>
-                            <input type="number" step="0.01" min="0" id="item-price" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm" required>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label for="item-price" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Base Unit Price (${escapeHtml(getHotelSettings().currency)})</label>
+                                <input type="number" step="0.01" min="0" id="item-price" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm" required>
+                            </div>
+                            <div>
+                                <label for="item-reorder-qty" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1" title="Default quantity suggested when auto-generating a low-stock restock PO (0 = auto 2x min - stock)">Reorder Qty</label>
+                                <input type="number" step="any" min="0" id="item-reorder-qty" value="${item ? (Number(item.reorderQty || 0)) : 0}" placeholder="Auto" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm">
+                            </div>
                         </div>
+                        <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                            <input type="checkbox" id="item-auto-replenish" class="rounded text-hotel-accent focus:ring-hotel-accent" ${item?.autoReplenish ? 'checked' : ''}>
+                            Flag for Auto-Replenishment Draft PO when stock &le; Min. Level
+                        </label>
                         <div id="item-adjustment-reason-container" class="${item ? '' : 'hidden'}">
                             <label for="item-adjustment-reason" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">
                                 <i class="fas fa-clipboard-check text-amber-500 mr-1"></i> Adjustment Reason / Audit Note
@@ -1065,7 +1101,7 @@ export function showItemModal(item = null) {
         modal.querySelector('#item-unit').value = item.unit || 'Each';
         modal.querySelector('#item-package-size').value = item.packageSize || 1;
         if (!canManageSku) {
-            ['#item-name', '#item-category', '#item-unit', '#item-unit-custom', '#item-package-size', '#item-min', '#item-price'].forEach(sel => {
+            ['#item-name', '#item-category', '#item-unit', '#item-unit-custom', '#item-package-size', '#item-min', '#item-price', '#item-reorder-qty', '#item-auto-replenish'].forEach(sel => {
                 const field = modal.querySelector(sel);
                 if (!field) return;
                 field.disabled = true;
@@ -2782,11 +2818,11 @@ export function showRequestDetailsModal(req) {
         <div class="bg-indigo-50/60 dark:bg-indigo-950/20 p-3 rounded-lg border border-indigo-200 dark:border-indigo-800/60 text-xs space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="font-bold text-indigo-900 dark:text-indigo-200"><i class="fas fa-paperclip mr-1.5"></i>Invoices, Receipts &amp; Quotes (${safeAttachments.length})</div>
-                ${canAddAttachment ? `<button type="button" class="modal-detail-action-attach-btn px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold"><i class="fas fa-plus mr-1"></i>Attach Link</button>` : ''}
+                ${canAddAttachment ? `<button type="button" class="modal-detail-action-attach-btn px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold"><i class="fas fa-cloud-upload-alt mr-1"></i>Upload / Attach</button>` : ''}
             </div>
-            ${safeAttachments.length === 0 ? `<p class="text-[11px] text-gray-500">No attachments added yet. Attach an https:// Drive, Cloudinary, or invoice link.</p>` : `
+            ${safeAttachments.length === 0 ? `<p class="text-[11px] text-gray-500">No attachments added yet. Upload a PDF/image to Cloudinary or paste an https:// link.</p>` : `
                 <ul class="space-y-1">
-                    ${safeAttachments.map(a => `<li class="flex items-center justify-between gap-2 text-[11px]"><a href="${escapeHtml(a.url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 dark:text-indigo-300 hover:underline font-semibold truncate"><i class="fas fa-external-link-alt mr-1 text-[10px]"></i>${escapeHtml(a.label || a.type || 'Document')}</a><span class="text-gray-400 shrink-0">${escapeHtml(a.type || 'Doc')}</span></li>`).join('')}
+                    ${safeAttachments.map(a => `<li class="flex items-center justify-between gap-2 text-[11px]"><a href="${escapeHtml(a.url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 dark:text-indigo-300 hover:underline font-semibold truncate"><i class="fas ${a.source === 'cloudinary' ? 'fa-file-pdf' : 'fa-external-link-alt'} mr-1 text-[10px]"></i>${escapeHtml(a.label || a.type || 'Document')}</a><span class="text-gray-400 shrink-0">${escapeHtml(a.type || 'Doc')}${a.source === 'cloudinary' ? ' &bull; Cloud' : ''}</span></li>`).join('')}
                 </ul>
             `}
         </div>` : '';
@@ -2818,8 +2854,9 @@ export function showRequestDetailsModal(req) {
         <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl transition-colors duration-300 relative overflow-hidden mx-4 max-h-[90vh] flex flex-col">
             <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750">
                 <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100">Request #${escapeHtml(req.id.substring(0, 8))}</h3>
+                    <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100">Request ${escapeHtml(getDisplayRequestRef(req))}</h3>
                     ${typeBadge}
+                    ${req.archived === true ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">ARCHIVED</span>' : ''}
                 </div>
                 <button id="close-request-details-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close details modal"><i class="fas fa-times"></i></button>
             </div>
@@ -2924,6 +2961,13 @@ export function showRequestDetailsModal(req) {
                     <button type="button" class="download-voucher-pdf-btn px-3.5 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
                         <i class="fas fa-print mr-1.5 text-slate-600 dark:text-slate-300"></i>${isPO ? 'Print / PDF PO' : 'Print / PDF Slip'}
                     </button>
+                    <a href="${escapeHtml(buildMailtoHref({ to: req.createdByEmail || '', subject: `${getHotelSettings().hotelName} — ${getDisplayRequestRef(req)} (${req.status})`, body: `Request ${getDisplayRequestRef(req)}\nDepartment: ${req.department || ''}\nStatus: ${req.status}\nTotal: ${money(effectiveTotal)}\n` }))}" class="px-3 py-2 border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 text-teal-800 dark:text-teal-200 rounded text-sm font-semibold transition-colors flex items-center" title="Send email via default mail app">
+                        <i class="fas fa-envelope mr-1.5"></i>Email
+                    </a>
+                    ${(hasPermission(state.userRole, 'manage_settings') || ['System Administrator', 'General Manager'].includes(normalizeRole(state.userRole))) && (isRequestArchivable(req) || req.archived === true) ? `
+                    <button type="button" class="toggle-archive-request-btn px-3 py-2 border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 rounded text-sm font-semibold transition-colors flex items-center" data-id="${escapeHtml(req.id)}" data-archive="${req.archived === true ? 'false' : 'true'}">
+                        <i class="fas ${req.archived === true ? 'fa-box-open' : 'fa-archive'} mr-1.5"></i>${req.archived === true ? 'Restore' : 'Archive'}
+                    </button>` : ''}
                     ${hasPermission(state.userRole, 'create_request') ? `
                     <button type="button" class="modal-detail-action-duplicate-btn px-3.5 py-2 border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
                         <i class="fas fa-copy mr-1.5"></i>${['Rejected', 'Cancelled'].includes(req.status) ? 'Resubmit' : 'Duplicate'}
@@ -3119,14 +3163,21 @@ export function hideReturnVendorModal() {
 export function showAttachmentsModal(req) {
     const modal = document.getElementById('attachments-modal');
     if (!modal || !req) return;
+    const cloudReady = Boolean(state.attachmentsConfig?.cloudName && state.attachmentsConfig?.uploadPreset);
+    const defaultMode = cloudReady ? 'upload' : 'link';
     modal.innerHTML = `
         <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto">
             <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-indigo-50 dark:bg-gray-750">
                 <h3 class="text-base font-bold text-gray-800 dark:text-gray-100"><i class="fas fa-paperclip text-indigo-600 mr-2"></i>Attach Invoice / Quote / Receipt</h3>
-                <button type="button" id="close-attachments-modal-btn" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
+                <button type="button" id="close-attachments-modal-btn" class="text-gray-400 hover:text-gray-600" aria-label="Close modal"><i class="fas fa-times"></i></button>
             </div>
             <form id="attachment-form" class="p-5 space-y-3 text-xs">
                 <input type="hidden" id="attach-req-id" value="${escapeHtml(req.id)}">
+                <input type="hidden" id="attach-mode" value="${defaultMode}">
+                <div class="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 dark:bg-gray-700 rounded-lg">
+                    <button type="button" data-attach-tab="upload" class="attach-tab-btn py-1.5 px-2 rounded font-semibold transition-colors ${defaultMode === 'upload' ? 'bg-white dark:bg-gray-800 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-gray-600 dark:text-gray-300'}"><i class="fas fa-cloud-upload-alt mr-1"></i>Upload File</button>
+                    <button type="button" data-attach-tab="link" class="attach-tab-btn py-1.5 px-2 rounded font-semibold transition-colors ${defaultMode === 'link' ? 'bg-white dark:bg-gray-800 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-gray-600 dark:text-gray-300'}"><i class="fas fa-link mr-1"></i>Paste HTTPS Link</button>
+                </div>
                 <div>
                     <label for="attach-label" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Label / Document Name *</label>
                     <input type="text" id="attach-label" placeholder="e.g. Supplier Invoice #1042" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
@@ -3141,9 +3192,19 @@ export function showAttachmentsModal(req) {
                         <option>RTV / Credit Note</option>
                     </select>
                 </div>
-                <div>
+                <div id="attach-upload-panel" class="${defaultMode === 'upload' ? '' : 'hidden'} space-y-2">
+                    ${cloudReady
+                        ? `<label for="attach-file-input" class="block font-semibold text-gray-700 dark:text-gray-200">Select PDF or Image (max 10 MB) *</label>
+                           <input type="file" id="attach-file-input" accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" class="w-full text-xs text-gray-700 dark:text-gray-200 file:mr-2 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-100 file:text-indigo-700 hover:file:bg-indigo-200">
+                           <p class="text-[11px] text-gray-500">Uploads securely to Cloudinary folder <code>${escapeHtml(state.attachmentsConfig.folder || 'hotel-po-attachments')}</code> (PDF, JPG, PNG, WebP).</p>`
+                        : `<div class="p-3 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-[11px]">
+                               <i class="fas fa-info-circle mr-1"></i>Cloudinary direct uploads aren't configured yet. Ask your System Admin to enter the <strong>Cloud Name</strong> and <strong>Unsigned Upload Preset</strong> under <strong>Settings &rarr; Cloudinary PO Attachments</strong>, or use the <strong>Paste HTTPS Link</strong> tab.
+                           </div>`
+                    }
+                </div>
+                <div id="attach-link-panel" class="${defaultMode === 'link' ? '' : 'hidden'}">
                     <label for="attach-url" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Secure Link (https://) *</label>
-                    <input type="url" id="attach-url" placeholder="https://drive.google.com/..." required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
+                    <input type="url" id="attach-url" placeholder="https://drive.google.com/..." class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
                     <p class="text-[11px] text-gray-500 mt-1">Only secure <code>https://</code> links (Google Drive, Dropbox, Cloudinary, etc.) are accepted.</p>
                 </div>
                 <div class="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
@@ -3156,6 +3217,21 @@ export function showAttachmentsModal(req) {
     modal.classList.remove('hidden', 'opacity-0', 'invisible');
     document.getElementById('close-attachments-modal-btn')?.addEventListener('click', hideAttachmentsModal);
     document.getElementById('cancel-attachments-modal-btn')?.addEventListener('click', hideAttachmentsModal);
+    const modeInput = modal.querySelector('#attach-mode');
+    const uploadPanel = modal.querySelector('#attach-upload-panel');
+    const linkPanel = modal.querySelector('#attach-link-panel');
+    modal.querySelectorAll('.attach-tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const tab = btn.dataset.attachTab;
+            if (modeInput) modeInput.value = tab;
+            uploadPanel?.classList.toggle('hidden', tab !== 'upload');
+            linkPanel?.classList.toggle('hidden', tab !== 'link');
+            modal.querySelectorAll('.attach-tab-btn').forEach(b => {
+                const active = b.dataset.attachTab === tab;
+                b.className = `attach-tab-btn py-1.5 px-2 rounded font-semibold transition-colors ${active ? 'bg-white dark:bg-gray-800 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-gray-600 dark:text-gray-300'}`;
+            });
+        });
+    });
 }
 
 export function hideAttachmentsModal() {
@@ -4020,7 +4096,9 @@ export function renderDashboardCharts(requests) {
 export function updateStats(requests, inventory) {
     if (requests) {
         const scopedRequests = getDashboardScopedRequests(requests);
-        document.getElementById('stats-pending').textContent = scopedRequests.filter(r => r.status === 'Pending').length;
+        document.getElementById('stats-pending').textContent = scopedRequests.filter(r =>
+            r.status === 'Pending' || r.status === 'Amendment Pending' || r.status === 'Qty Consent Pending'
+        ).length;
         document.getElementById('stats-approved').textContent = scopedRequests.filter(r => r.status === 'Approved').length;
         document.getElementById('stats-rejected').textContent = scopedRequests.filter(r => r.status === 'Rejected').length;
     }
@@ -4098,8 +4176,9 @@ export function renderMyRequests(requests, searchTerm = '') {
     if (reqCountEl) reqCountEl.textContent = reqCount;
     if (poCountEl) poCountEl.textContent = poCount;
 
-    // Filter by active flow
-    let displayRequests = baseRequests;
+    // Filter by active flow + archive toggle
+    const showArchived = document.getElementById('my-requests-show-archived')?.checked === true;
+    let displayRequests = showArchived ? baseRequests : baseRequests.filter(r => r.archived !== true);
     if (state.requestFlowFilter === 'requisition') {
         displayRequests = displayRequests.filter(r => !isPO(r));
     } else if (state.requestFlowFilter === 'purchase') {
@@ -4114,6 +4193,8 @@ export function renderMyRequests(requests, searchTerm = '') {
     if (searchTerm) {
         const lc = searchTerm.toLowerCase();
         displayRequests = displayRequests.filter(req =>
+            (req.requestNumber && req.requestNumber.toLowerCase().includes(lc)) ||
+            (req.id && req.id.toLowerCase().includes(lc)) ||
             (req.department && req.department.toLowerCase().includes(lc)) ||
             (req.items && req.items.some(item => item.name && item.name.toLowerCase().includes(lc))) ||
             (req.status && req.status.toLowerCase().includes(lc)) ||
@@ -4233,7 +4314,8 @@ export function renderMyRequests(requests, searchTerm = '') {
             return `
                 <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
                     <td class="px-4 py-3 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
-                        ${req.createdAt?.toDate ? escapeHtml(req.createdAt.toDate().toLocaleDateString()) : 'N/A'}
+                        <div>${req.createdAt?.toDate ? escapeHtml(req.createdAt.toDate().toLocaleDateString()) : 'N/A'}</div>
+                        <div class="font-mono text-[10px] text-gray-400">${escapeHtml(getDisplayRequestRef(req))}${req.archived === true ? ' &bull; ARC' : ''}</div>
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap">
                         ${typeBadge}
@@ -4283,22 +4365,83 @@ export function renderApprovals(requests) {
     const emptyState = document.getElementById('approvals-empty');
     if (!container || !emptyState) return;
 
-    const pending = (requests || []).filter(r =>
-        (r.status === 'Pending' || r.status === 'Amendment Pending') &&
-        canApproveRequest(state.userRole, r)
-    );
+    const pending = (requests || []).filter(r => isRequestInApprovalsQueue(state.userRole, r));
     if (pending.length === 0) {
         container.innerHTML = '';
         emptyState.classList.remove('hidden');
     } else {
         emptyState.classList.add('hidden');
         container.innerHTML = pending.map(req => {
+            try {
             const isPO = isPurchaseRequest(req);
+            const isQtyConsent = req.status === 'Qty Consent Pending';
             const isAmendment = req.status === 'Amendment Pending';
             const effectiveCost = getEffectiveRequestCost(req);
             const origCost = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
                 ? Number(req.estimatedTotalCost)
                 : effectiveCost;
+
+            if (isQtyConsent) {
+                const requestedByEmail = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
+                const canCancelShortage = req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request');
+                const qtyItemsHtml = (req.items || []).map(it => {
+                    const origQ = Number(it.originalRequestedQuantity ?? it.quantity ?? 0);
+                    const newQ = Number(it.quantity ?? 0);
+                    const changed = Math.abs(origQ - newQ) > 0.0001;
+                    return `<li class="flex flex-wrap justify-between gap-2 text-xs py-1 border-b border-orange-100 dark:border-orange-900/40 last:border-0">
+                        <span class="font-medium text-gray-800 dark:text-gray-200">${escapeHtml(it.name || 'Item')}</span>
+                        <span class="${changed ? 'font-bold text-orange-700 dark:text-orange-300' : 'text-gray-600 dark:text-gray-300'}">${changed ? `${newQ} / ${origQ}` : newQ} ${escapeHtml(formatUnitLabel(it.unit || 'Pcs'))} @ ${money(Number(it.price || 0))}</span>
+                    </li>`;
+                }).join('');
+                return `
+                    <div class="approval-card border-2 border-orange-300 dark:border-orange-700 rounded-lg overflow-hidden bg-white dark:bg-gray-800 hover:shadow-md transition-shadow duration-200" data-id="${escapeHtml(req.id)}">
+                        <div class="bg-orange-50 dark:bg-orange-950/30 px-4 py-3 flex flex-wrap justify-between items-center gap-2 border-b border-orange-200 dark:border-orange-800">
+                            <div class="flex flex-wrap items-center gap-2 min-w-0">
+                                <span class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(req.department)}</span>
+                                <span class="font-mono text-xs text-gray-500">${escapeHtml(getDisplayRequestRef(req))}</span>
+                                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-orange-100 text-orange-900 dark:bg-orange-900/60 dark:text-orange-200 border border-orange-400 dark:border-orange-600"><i class="fas fa-balance-scale-right mr-1"></i>Partial Qty / Cash Shortage Consent</span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-600 dark:text-gray-300 min-w-0">
+                                <span class="break-all">Requested by: <strong>${escapeHtml(requestedByEmail)}</strong></span>
+                                <span>•</span>
+                                <span>Required: <strong>${escapeHtml(req.requiredBy || 'N/A')}</strong></span>
+                                <span>•</span>
+                                <span class="px-2 py-0.5 text-xs rounded-full bg-orange-200 text-orange-900 dark:bg-orange-800 dark:text-orange-100 font-semibold">${escapeHtml(req.priority)}</span>
+                            </div>
+                        </div>
+                        <div class="p-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                            <div class="lg:col-span-5">
+                                <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Proposed Quantities vs Approved</h4>
+                                <ul class="bg-orange-50/40 dark:bg-gray-750/60 rounded-md px-3 py-1.5 border border-orange-200/70 dark:border-orange-900/40 max-h-56 overflow-y-auto">${qtyItemsHtml}</ul>
+                                <p class="font-extrabold text-sm text-gray-900 dark:text-gray-100 mt-2">
+                                    Proposed Total: <span>${money(effectiveCost)}</span>
+                                    ${req.originalApprovedTotalCost !== undefined && Math.abs(Number(req.originalApprovedTotalCost) - effectiveCost) > 0.01 ? `<span class="ml-1.5 text-xs font-normal text-gray-400 line-through">Approved: ${money(req.originalApprovedTotalCost)}</span>` : ''}
+                                </p>
+                            </div>
+                            <div class="lg:col-span-3 text-xs space-y-1 text-gray-700 dark:text-gray-300">
+                                <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Shortage Notice</h4>
+                                ${req.shortageSummary ? `<div><strong>Summary:</strong> ${escapeHtml(req.shortageSummary)}</div>` : ''}
+                                ${req.shortageReason ? `<div><strong>Reason:</strong> <em>${escapeHtml(req.shortageReason)}</em></div>` : ''}
+                                ${req.supplier ? `<div><strong>Vendor(s):</strong> ${escapeHtml(req.supplier)}</div>` : ''}
+                                ${req.shortageProposedByEmail ? `<div class="text-[11px] text-gray-500">Reported by ${escapeHtml(req.shortageProposedByEmail)}</div>` : ''}
+                                ${req.requiresPriceAmendmentAfterConsent ? `<div class="mt-1 p-1.5 rounded bg-amber-100 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] font-semibold"><i class="fas fa-exclamation-triangle mr-1"></i>After accepting qty, price increase also awaits GM quote approval.</div>` : ''}
+                            </div>
+                            <div class="lg:col-span-4 space-y-2">
+                                <h4 class="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">GM / Department Consent Decision</h4>
+                                <p class="text-[11px] text-gray-500 dark:text-gray-400">Accepting reduced qty immediately moves this PO to <strong>${req.requiresPriceAmendmentAfterConsent ? 'Amendment Pending' : 'Ordered'}</strong>.</p>
+                                <div class="flex flex-wrap gap-2">
+                                    <button type="button" data-id="${escapeHtml(req.id)}" class="accept-qty-shortage-btn flex-1 px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-md text-sm font-semibold transition-colors shadow-sm"><i class="fas fa-check mr-1"></i>Accept Qty</button>
+                                    <button type="button" data-id="${escapeHtml(req.id)}" class="decline-qty-shortage-btn flex-1 px-3 py-2 bg-amber-100 hover:bg-amber-200 text-amber-900 dark:bg-amber-900/50 dark:text-amber-100 rounded-md text-sm font-semibold transition-colors"><i class="fas fa-pause mr-1"></i>Hold (Full)</button>
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <button type="button" data-id="${escapeHtml(req.id)}" class="view-request-btn flex-1 px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-md text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700"><i class="fas fa-eye mr-1"></i>View Details</button>
+                                    ${canCancelShortage ? `<button type="button" data-id="${escapeHtml(req.id)}" class="cancel-request-btn px-3 py-1.5 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md text-xs font-semibold"><i class="fas fa-ban mr-1"></i>Cancel</button>` : ''}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
 
             const typeBanner = isAmendment
                 ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600"><i class="fas fa-file-invoice-dollar mr-1"></i>PO Price Amendment Approval</span>'
@@ -4430,6 +4573,18 @@ export function renderApprovals(requests) {
                     </div>
                 </div>
             `;
+            } catch (cardErr) {
+                console.error('Failed to render approval card for', req?.id, cardErr);
+                return `
+                    <div class="approval-card border border-amber-300 dark:border-amber-700 rounded-lg p-4 bg-amber-50/70 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-3" data-id="${escapeHtml(req?.id || '')}">
+                        <div class="text-xs text-amber-900 dark:text-amber-200">
+                            <strong>${escapeHtml(getDisplayRequestRef(req))}</strong> (${escapeHtml(req?.status || 'Pending')}) — ${escapeHtml(req?.department || 'Department')}
+                            <span class="block text-[11px] opacity-80">Could not expand full preview card; open View Details to review and act.</span>
+                        </div>
+                        <button type="button" class="view-request-btn px-3 py-1.5 bg-hotel-accent hover:bg-blue-600 text-white rounded text-xs font-semibold" data-id="${escapeHtml(req?.id || '')}"><i class="fas fa-eye mr-1"></i>View Details</button>
+                    </div>
+                `;
+            }
         }).join('');
 
         container.querySelectorAll('.approval-item-toggle').forEach(cb => {
@@ -4864,7 +5019,7 @@ export function renderReports(requestsToRender) {
                 <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/60 transition-colors">
                     <td class="px-3 py-2.5 align-top whitespace-nowrap">
                         <div class="font-medium">${escapeHtml(date)}</div>
-                        <div class="font-mono text-[11px] text-gray-500">#${escapeHtml(refId)}</div>
+                        <div class="font-mono text-[11px] text-gray-500">${escapeHtml(getDisplayRequestRef(req))}${req.archived === true ? ' <span class="text-slate-500">[ARC]</span>' : ''}</div>
                         ${req.invoiceNumber || req.deliveryNote ? `<div class="text-[10px] text-indigo-600 dark:text-indigo-400">Inv: ${escapeHtml(req.invoiceNumber || req.deliveryNote)}</div>` : ''}
                     </td>
                     <td class="px-3 py-2.5 align-top">
@@ -4918,7 +5073,11 @@ export function getFilteredReportRequests() {
     const vendorFilter = document.getElementById('report-vendor-filter')?.value || '';
     const searchQuery = (document.getElementById('report-search-filter')?.value || '').trim().toLowerCase();
 
+    const showArchived = document.getElementById('report-show-archived')?.checked === true;
     let filtered = [...(state.reportsRangeCache || [])];
+    if (!showArchived) {
+        filtered = filtered.filter(req => req.archived !== true);
+    }
     if (fromDate && toDate) {
         filtered = filterRequestsByDateRange(filtered, fromDate, toDate);
     } else if (fromDate) {
@@ -4957,6 +5116,7 @@ export function getFilteredReportRequests() {
             const haystack = [
                 req.id,
                 req.id?.slice(0, 8),
+                req.requestNumber,
                 req.department,
                 req.createdByEmail,
                 req.orderedByEmail,
@@ -5109,10 +5269,12 @@ export function renderBudgets(budgets, requests) {
                 spendSource = 'unsynced';
             }
         }
-        const amount = Number(budget.amount || 0);
-        const remaining = amount - spent;
+        const baseAmount = Number(budget.amount || 0);
+        const carryoverAmount = hotelCfg.budgetCarryoverEnabled === true ? Number(budget.carryoverAmount || 0) : 0;
+        const amount = roundQty(baseAmount + carryoverAmount, 2);
+        const remaining = roundQty(amount - spent, 2);
         const percentage = amount > 0 ? (spent / amount) * 100 : 0;
-        return { ...budget, amount, spent, remaining, percentage, spendSource };
+        return { ...budget, baseAmount, carryoverAmount, amount, spent, remaining, percentage, spendSource };
     });
 
     budgetData.sort((a, b) => a.month.localeCompare(b.month) || a.department.localeCompare(b.department));
@@ -5141,7 +5303,7 @@ export function renderBudgets(budgets, requests) {
             <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
                 <td class="px-6 py-4 whitespace-nowrap">${escapeHtml(b.month)}</td>
                 <td class="px-6 py-4 whitespace-nowrap">${escapeHtml(b.department)}</td>
-                <td class="px-6 py-4 whitespace-nowrap">${money(b.amount)}</td>
+                <td class="px-6 py-4 whitespace-nowrap">${money(b.amount)}${b.carryoverAmount > 0 ? `<div class="text-[10px] text-teal-700 dark:text-teal-300 font-semibold">+${money(b.carryoverAmount)} carryover</div>` : ''}</td>
                 <td class="px-6 py-4 whitespace-nowrap">${money(b.spent)}${sourceTag}</td>
                 <td class="px-6 py-4 whitespace-nowrap ${remainingColor}">${money(b.remaining)}</td>
                 <td class="px-6 py-4 whitespace-nowrap">
@@ -5923,11 +6085,8 @@ export function updateSidebarBadges() {
     const requests = state.allRequestsCache || [];
 
     if (approvalsBadge || mobileApprovalsBadge) {
-        const pendingApprovals = hasAnyApprovalPermission(state.userRole)
-            ? requests.filter(r =>
-                (r.status === 'Pending' || r.status === 'Amendment Pending') &&
-                canApproveRequest(state.userRole, r)
-            ).length
+        const pendingApprovals = (hasAnyApprovalPermission(state.userRole) || hasPermission(state.userRole, 'override_qty_consent'))
+            ? requests.filter(r => isRequestInApprovalsQueue(state.userRole, r)).length
             : 0;
         [approvalsBadge, mobileApprovalsBadge].forEach(badge => {
             if (!badge) return;
@@ -5965,7 +6124,85 @@ export function updateSidebarBadges() {
  * Renders the Storekeeper Action Center directly above the inventory table.
  * Shows pending requisitions/delivered dept POs to issue and POs to receive, matching the sidebar badge.
  */
+export function renderAttachmentsConfigUI() {
+    const cfg = state.attachmentsConfig || {};
+    const cloudEl = document.getElementById('attach-cloud-name');
+    const presetEl = document.getElementById('attach-upload-preset');
+    const folderEl = document.getElementById('attach-cloud-folder');
+    const statusEl = document.getElementById('attachments-config-status');
+    if (cloudEl && !cloudEl.matches(':focus')) cloudEl.value = cfg.cloudName || '';
+    if (presetEl && !presetEl.matches(':focus')) presetEl.value = cfg.uploadPreset || '';
+    if (folderEl && !folderEl.matches(':focus')) folderEl.value = cfg.folder || 'hotel-po-attachments';
+    if (statusEl) {
+        const ready = Boolean(cfg.cloudName && cfg.uploadPreset);
+        statusEl.textContent = ready ? `Ready (${cfg.cloudName})` : 'Not configured';
+        statusEl.className = ready
+            ? 'text-[11px] font-semibold text-emerald-600 dark:text-emerald-400'
+            : 'text-[11px] font-semibold text-gray-500 dark:text-gray-400';
+    }
+}
+
+export function renderEmailConfigUI() {
+    const cfg = state.emailConfig || {};
+    const enabledEl = document.getElementById('email-enabled');
+    const svcEl = document.getElementById('email-service-id');
+    const tplEl = document.getElementById('email-template-id');
+    const keyEl = document.getElementById('email-public-key');
+    const gmEl = document.getElementById('email-gm-address');
+    const finEl = document.getElementById('email-finance-address');
+    const statusEl = document.getElementById('email-config-status');
+    if (enabledEl && !enabledEl.matches(':focus')) enabledEl.checked = cfg.enabled === true;
+    if (svcEl && !svcEl.matches(':focus')) svcEl.value = cfg.serviceId || '';
+    if (tplEl && !tplEl.matches(':focus')) tplEl.value = cfg.templateId || '';
+    if (keyEl && !keyEl.matches(':focus')) keyEl.value = cfg.publicKey || '';
+    if (gmEl && !gmEl.matches(':focus')) gmEl.value = cfg.gmEmail || '';
+    if (finEl && !finEl.matches(':focus')) finEl.value = cfg.financeEmail || '';
+    if (statusEl) {
+        const ready = Boolean(cfg.enabled === true && cfg.serviceId && cfg.templateId && cfg.publicKey);
+        statusEl.textContent = ready ? 'EmailJS active' : 'Disabled (mailto fallback active)';
+        statusEl.className = ready
+            ? 'text-[11px] font-semibold text-emerald-600 dark:text-emerald-400'
+            : 'text-[11px] font-semibold text-gray-500 dark:text-gray-400';
+    }
+}
+
+export function renderReplenishmentBanner() {
+    const banner = document.getElementById('replenishment-banner');
+    if (!banner) return;
+    const canSee = hasPermission(state.userRole, 'create_request') &&
+        (hasPermission(state.userRole, 'manage_inventory') || hasPermission(state.userRole, 'place_purchase_orders') || ['General Manager', 'System Administrator', 'Storekeeper'].includes(normalizeRole(state.userRole)));
+    if (!canSee) {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+        return;
+    }
+    const { suggestions, skippedOpenCount } = computeReplenishmentSuggestions({
+        inventoryItems: state.inventoryItemsCache || [],
+        requests: state.allRequestsCache || []
+    });
+    if (suggestions.length === 0 && skippedOpenCount === 0) {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+        return;
+    }
+    const previewNames = suggestions.slice(0, 4).map(s => `${s.item.name} (${s.suggestedQty})`).join(', ');
+    banner.classList.remove('hidden');
+    banner.innerHTML = `
+        <div class="p-3 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+                <div class="font-bold text-sky-900 dark:text-sky-200 flex items-center gap-1.5">
+                    <i class="fas fa-boxes text-sky-600 dark:text-sky-400"></i>
+                    Auto-Replenishment Rule: ${suggestions.length} item(s) need a restock PO${skippedOpenCount > 0 ? ` (${skippedOpenCount} already on open PO)` : ''}
+                </div>
+                ${suggestions.length > 0 ? `<div class="text-[11px] text-sky-800/80 dark:text-sky-300/80 truncate max-w-xl mt-0.5">${escapeHtml(previewNames)}${suggestions.length > 4 ? ` +${suggestions.length - 4} more` : ''}</div>` : `<div class="text-[11px] text-sky-800/80 dark:text-sky-300/80 mt-0.5">All low-stock items are already covered by an open Purchase Order (duplicate protection active).</div>`}
+            </div>
+            ${suggestions.length > 0 ? `<button type="button" id="auto-replenish-po-btn" class="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-md font-semibold shadow-sm transition-colors shrink-0"><i class="fas fa-magic mr-1.5"></i>Create Draft Restock PO</button>` : ''}
+        </div>
+    `;
+}
+
 export function renderStoreOperations() {
+    renderReplenishmentBanner();
     const container = document.getElementById('store-operations-action-center');
     if (!container) return;
 

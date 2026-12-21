@@ -1,13 +1,13 @@
 {
   "name": "hotel-po-firebase-v2",
-  "version": "3.13.1",
+  "version": "3.14.0",
   "description": "A full-featured **Hotel Procurement, Inventory, & Requisition Management** web application built for hotel operations, powered by **Firebase** (Authentication, Firestore, Cloud Functions, Hosting).",
   "main": "index.js",
   "directories": {
     "test": "tests"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --experimental-vm-modules tests/verify.mjs"
   },
   "repository": {
     "type": "git",

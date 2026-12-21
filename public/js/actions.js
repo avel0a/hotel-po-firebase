@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.13.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.14.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -18,8 +18,11 @@ import {
     isNotificationVisibleToUser, buildNotificationAudience, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
     resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload,
     validateDateRangeBounds, getLocalDateIsoString,
-    computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl
-} from './config.js?v=3.13.1';
+    computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
+    validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
+    ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
+    computeReplenishmentSuggestions, buildEmailNotificationPayload
+} from './config.js?v=3.14.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -27,7 +30,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.13.1';
+} from './firebase.js?v=3.14.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -43,17 +46,18 @@ import {
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
     renderApprovals, renderBudgets, applyReportFilters, populateReportFilters, renderStockMovements,
     updateSidebarBadges, renderStoreOperations, renderBackupSectionUI,
+    renderAttachmentsConfigUI, renderEmailConfigUI, renderReplenishmentBanner,
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.13.1';
+} from './ui.js?v=3.14.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
-    uploadEncryptedBackupToCloudinary
-} from './backup.js?v=3.13.1';
+    uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
+} from './backup.js?v=3.14.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -564,22 +568,26 @@ export async function handleRequestFormSubmit(e) {
 
     showLoadingOverlay();
     try {
-        const docRef = await addDoc(collection(state.db, 'requests'), newRequest);
-        const optimisticRecord = { id: docRef.id, ...newRequest, createdAt: Timestamp.fromDate(new Date()) };
+        const isPO = requestType === 'Purchase Order' || requestType === 'purchase';
+        const { docRef, requestNumber } = await createRequestWithSequentialNumber(newRequest, isPO);
+        const optimisticRecord = { id: docRef.id, ...newRequest, requestNumber, createdAt: Timestamp.fromDate(new Date()) };
         state.monthRequestsCache = [optimisticRecord, ...(state.monthRequestsCache || []).filter(r => r.id !== docRef.id)];
         const todayIso = getLocalDateIsoString();
         if (state.myRequestsRangeLoaded && state.myRequestsRangeFrom && state.myRequestsRangeTo && todayIso >= state.myRequestsRangeFrom && todayIso <= state.myRequestsRangeTo) {
             state.myRequestsRangeCache = [optimisticRecord, ...(state.myRequestsRangeCache || []).filter(r => r.id !== docRef.id)];
         }
         state.allRequestsCache = rebuildMergedRequestsCache(state);
-        showNotification("Request submitted successfully!");
+        showNotification(`Request ${requestNumber} submitted successfully!`);
 
         // Emit notification to eligible approvers (PO -> GM; Store Requisition -> Finance Manager & GM)
-        const isPO = requestType === 'Purchase Order' || requestType === 'purchase';
+        const notifTitle = isPO ? `New Purchase Order ${requestNumber}` : `New Store Requisition ${requestNumber}`;
+        const notifMsg = isPO
+            ? `${department} (${state.auth.currentUser?.email || 'Staff'}) submitted ${requestNumber} for ${items.length} item(s) (${costNotifyLabel}). Awaiting GM approval.`
+            : `${department} (${state.auth.currentUser?.email || 'Staff'}) requested ${items.length} store item(s) (${requestNumber}, Est.: ${costNotifyLabel}). Ready for Finance / GM approval.`;
         await createInAppNotification(isPO ? {
             recipientRole: 'General Manager',
-            title: 'New Purchase Order Submitted',
-            message: `${department} (${state.auth.currentUser?.email || 'Staff'}) submitted PO #${docRef.id.substring(0, 8)} for ${items.length} item(s) (${costNotifyLabel}). Awaiting GM approval.`,
+            title: notifTitle,
+            message: notifMsg,
             type: 'new_request',
             requestId: docRef.id,
             requestType: requestType,
@@ -587,13 +595,25 @@ export async function handleRequestFormSubmit(e) {
         } : {
             recipientRole: 'Finance Manager',
             recipientRoles: ['Finance Manager', 'General Manager'],
-            title: 'New Store Requisition Submitted',
-            message: `${department} (${state.auth.currentUser?.email || 'Staff'}) requested ${items.length} store item(s) #${docRef.id.substring(0, 8)} (Est.: ${costNotifyLabel}). Ready for Finance / GM approval.`,
+            title: notifTitle,
+            message: notifMsg,
             type: 'new_request',
             requestId: docRef.id,
             requestType: requestType,
             department: department
         });
+        // Optional non-blocking EmailJS alert (Spark-compatible)
+        const targetEmail = isPO
+            ? (state.emailConfig?.gmEmail || '')
+            : (state.emailConfig?.financeEmail || state.emailConfig?.gmEmail || '');
+        if (targetEmail) {
+            sendEmailNotificationIfEnabled({
+                toEmail: targetEmail,
+                subject: `${cfg.hotelName} — ${notifTitle}`,
+                message: notifMsg,
+                requestRef: requestNumber
+            });
+        }
 
         showSection('dashboard');
         e.target.reset();
@@ -880,6 +900,8 @@ export function handleCancelPendingRequest(reqId) {
                 });
                 await setDoc(doc(state.db, 'requests', reqId), cancelPayload, { merge: true });
                 patchRequestInCaches(reqId, { ...cancelPayload, cancelledAt: new Date() });
+                renderApprovals(state.allRequestsCache);
+                updateSidebarBadges();
                 renderDashboard(state.allRequestsCache);
                 renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
                 updateStats(state.allRequestsCache, null);
@@ -898,11 +920,6 @@ export function handleCancelPendingRequest(reqId) {
                     });
                 }
                 hideRequestDetailsModal();
-            patchRequestInCaches(reqId, { status: txResult.nextStatus, shortagePending: false });
-            renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
-            renderDashboard(state.allRequestsCache);
-            updateStats(state.allRequestsCache, null);
-            applyReportFilters();
                 showNotification(wasQtyConsent ? "Purchase order cancelled." : "Pending request cancelled.");
             } catch (err) {
                 console.error("Error cancelling request:", err);
@@ -1291,6 +1308,8 @@ export async function handleMarkAsOrdered(e) {
         }
         hideOrderPOModal();
         patchRequestInCaches(reqId, { ...updateData, orderedAt: new Date() });
+        renderApprovals(state.allRequestsCache);
+        updateSidebarBadges();
         renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
         renderDashboard(state.allRequestsCache);
         updateStats(state.allRequestsCache, null);
@@ -1389,9 +1408,10 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
     }
 
     const isAccept = decision === 'accept';
+    const refLabel = getDisplayRequestRef(req);
     const confirmMsg = isAccept
-        ? `Accept reduced purchase (${req.shortageSummary || 'partial qty'}) for PO #${reqId.substring(0, 8)} and proceed with ordering?`
-        : `Decline partial purchase and hold PO #${reqId.substring(0, 8)} in "Approved" status until full quantity can be bought?`;
+        ? `Accept reduced purchase (${req.shortageSummary || 'partial qty'}) for ${refLabel} and proceed with ordering?`
+        : `Decline partial purchase and hold ${refLabel} in "Approved" status until full quantity can be bought?`;
 
     showConfirmModal(confirmMsg, async () => {
         showLoadingOverlay(isAccept ? "Confirming reduced quantity..." : "Restoring full approved quantity...");
@@ -1474,7 +1494,13 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
             }
 
             hideRequestDetailsModal();
-            patchRequestInCaches(reqId, { status: txResult.nextStatus, shortagePending: false });
+            patchRequestInCaches(reqId, {
+                status: txResult.nextStatus,
+                shortagePending: false,
+                shortageConsentDecision: isAccept ? 'Accepted Reduced Qty' : 'Declined — Hold for Full Qty'
+            });
+            renderApprovals(state.allRequestsCache);
+            updateSidebarBadges();
             renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
             renderDashboard(state.allRequestsCache);
             updateStats(state.allRequestsCache, null);
@@ -2213,6 +2239,8 @@ export async function handleItemFormSubmit(e) {
     const itemStock = roundQty(document.getElementById('item-stock').value);
     const itemMin = roundQty(document.getElementById('item-min').value);
     const itemPrice = Number(document.getElementById('item-price').value);
+    const itemReorderQty = Math.max(0, roundQty(document.getElementById('item-reorder-qty')?.value || 0));
+    const itemAutoReplenish = document.getElementById('item-auto-replenish')?.checked === true;
 
     if (canManageSku && (!itemName || isNaN(itemStock) || itemStock < 0 || isNaN(itemMin) || itemMin < 0 || isNaN(itemPrice) || itemPrice < 0)) {
         showNotification("Please ensure all fields are valid (name not empty, stock/min/price non-negative).", true);
@@ -2230,6 +2258,8 @@ export async function handleItemFormSubmit(e) {
         packageSize: itemPackageSize,
         stock: itemStock,
         min: itemMin,
+        reorderQty: itemReorderQty,
+        autoReplenish: itemAutoReplenish,
         price: itemPrice,
         updatedAt: serverTimestamp()
     };
@@ -3416,23 +3446,64 @@ export function downloadRtvPdf(reqId) {
 export async function handleAddAttachmentSubmit(e) {
     e.preventDefault();
     const reqId = document.getElementById('attach-req-id')?.value;
+    const mode = document.getElementById('attach-mode')?.value || 'link';
     const label = (document.getElementById('attach-label')?.value || '').trim();
     const type = document.getElementById('attach-type')?.value || 'Supplier Invoice';
-    const rawUrl = document.getElementById('attach-url')?.value || '';
-    const check = validateSafeAttachmentUrl(rawUrl);
-    if (!reqId || !label || !check.valid) {
-        showNotification(check.error || "Please provide a document label and valid https:// URL.", true);
+    if (!reqId || !label) {
+        showNotification("Please provide a document label.", true);
         return;
     }
-    const entry = {
-        label,
-        type,
-        url: check.url,
-        uploadedByEmail: state.auth?.currentUser?.email || normalizeRole(state.userRole),
-        uploadedAt: new Date().toISOString()
-    };
+
     showLoadingOverlay();
     try {
+        let entry = null;
+        if (mode === 'upload') {
+            const cfg = state.attachmentsConfig || {};
+            if (!cfg.cloudName || !cfg.uploadPreset) {
+                showNotification("Cloudinary attachments are not configured in Settings yet. Use Paste HTTPS Link or ask an Admin.", true);
+                return;
+            }
+            const fileInput = document.getElementById('attach-file-input');
+            const file = fileInput?.files?.[0] || null;
+            const fileCheck = validateAttachmentFile(file);
+            if (!fileCheck.valid) {
+                showNotification(fileCheck.error, true);
+                return;
+            }
+            const uploaded = await uploadAttachmentToCloudinary({
+                file,
+                cloudName: cfg.cloudName,
+                uploadPreset: cfg.uploadPreset,
+                folder: cfg.folder || 'hotel-po-attachments'
+            });
+            entry = {
+                label,
+                type,
+                url: uploaded.secureUrl,
+                publicId: uploaded.publicId,
+                bytes: uploaded.bytes,
+                format: uploaded.format || fileCheck.ext,
+                source: 'cloudinary',
+                uploadedByEmail: state.auth?.currentUser?.email || normalizeRole(state.userRole),
+                uploadedAt: new Date().toISOString()
+            };
+        } else {
+            const rawUrl = document.getElementById('attach-url')?.value || '';
+            const check = validateSafeAttachmentUrl(rawUrl);
+            if (!check.valid) {
+                showNotification(check.error || "Please provide a valid https:// URL.", true);
+                return;
+            }
+            entry = {
+                label,
+                type,
+                url: check.url,
+                source: 'link',
+                uploadedByEmail: state.auth?.currentUser?.email || normalizeRole(state.userRole),
+                uploadedAt: new Date().toISOString()
+            };
+        }
+
         await updateDoc(doc(state.db, 'requests', reqId), { attachments: arrayUnion(entry) });
         const cur = (state.allRequestsCache || []).find(r => r.id === reqId);
         const nextAttachments = [...(Array.isArray(cur?.attachments) ? cur.attachments : []), entry];
@@ -3440,10 +3511,10 @@ export async function handleAddAttachmentSubmit(e) {
         hideAttachmentsModal();
         const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
         if (updatedReq) showRequestDetailsModal(updatedReq);
-        showNotification("Attachment link added to purchase order.");
+        showNotification(entry.source === 'cloudinary' ? "File uploaded to Cloudinary & attached to PO!" : "Attachment link added to purchase order.");
     } catch (err) {
         console.error("Error adding attachment:", err);
-        showNotification("Failed to attach document link.", true);
+        showNotification(err.message || "Failed to attach document.", true);
     } finally {
         hideLoadingOverlay();
     }
@@ -3474,7 +3545,7 @@ export function downloadReportCsv() {
 
         const cfg = getHotelSettings();
         const headers = [
-            'Request ID', 'Date', 'Flow Type', 'Department', 'Status',
+            'Request Ref #', 'Request ID', 'Date', 'Flow Type', 'Department', 'Status', 'Archived',
             'Requested By', 'Approved By', 'Ordered By', 'Vendors', 'Invoice / Ref',
             'Item Count', 'Line Items Detail', 'Est. Total', 'Subtotal',
             'Tax / VAT', 'Discount', 'Actual / Effective Total', 'Variance vs Est.',
@@ -3506,11 +3577,13 @@ export function downloadReportCsv() {
                 : (req.shortageConsentDecision ? `${req.shortageConsentDecision}: ${req.shortageReason || ''}` : '');
 
             return [
+                getDisplayRequestRef(req),
                 req.id || '',
                 date,
                 typeLabel,
                 req.department || '',
                 req.status || '',
+                req.archived === true ? 'Yes' : 'No',
                 requestedBy,
                 req.processedByEmail ? `${req.processedByEmail} (${req.processedByRole || ''})` : '',
                 req.orderedByEmail || '',
@@ -3638,6 +3711,7 @@ export async function handleSaveHotelSettings(e) {
     const priceToleranceRaw = document.getElementById('setting-price-tolerance')?.value;
     const priceAmendmentTolerancePct = Math.max(0, Math.min(100, priceToleranceRaw === '' || priceToleranceRaw === undefined ? 5 : (parseFloat(priceToleranceRaw) || 0)));
     const budgetIncludeRequisitions = document.getElementById('setting-budget-reqs')?.checked !== false;
+    const budgetCarryoverEnabled = document.getElementById('setting-budget-carryover')?.checked === true;
 
     if (!hotelName || !currency) {
         showNotification("Hotel Name and Currency Label are required.", true);
@@ -3654,12 +3728,13 @@ export async function handleSaveHotelSettings(e) {
             defaultTaxRate,
             priceAmendmentTolerancePct,
             budgetIncludeRequisitions,
+            budgetCarryoverEnabled,
             footerNote: footerNote || DEFAULT_HOTEL_SETTINGS.footerNote,
             updatedAt: serverTimestamp(),
             updatedBy: state.userId || 'admin'
         };
         await setDoc(doc(state.db, 'settings', 'general'), payload, { merge: true });
-        state.hotelSettings = { ...DEFAULT_HOTEL_SETTINGS, hotelName, currency, hotelAddress, taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, footerNote: payload.footerNote };
+        state.hotelSettings = { ...DEFAULT_HOTEL_SETTINGS, hotelName, currency, hotelAddress, taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetCarryoverEnabled, footerNote: payload.footerNote };
         applyHotelBranding();
         syncReqTypeUI();
         renderBudgets(state.budgetsCache, state.allRequestsCache);
@@ -3667,6 +3742,367 @@ export async function handleSaveHotelSettings(e) {
     } catch (error) {
         console.error("Error saving hotel branding settings:", error);
         showNotification("Failed to save hotel settings.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Atomically reserves the next sequential PO-YYYY-NNNN / REQ-YYYY-NNNN number
+ * inside Firestore and writes the new request document in the same transaction.
+ */
+async function createRequestWithSequentialNumber(newRequest, isPO) {
+    const year = new Date().getFullYear();
+    const counterKey = isPO ? 'PO' : 'REQ';
+    const counterRef = doc(state.db, 'counters', `requests_${year}`);
+    const newReqRef = doc(collection(state.db, 'requests'));
+    const requestNumber = await runTransaction(state.db, async (tx) => {
+        const snap = await tx.get(counterRef);
+        const prevPO = snap.exists() ? Math.max(0, Math.floor(Number(snap.data()?.PO || 0))) : 0;
+        const prevREQ = snap.exists() ? Math.max(0, Math.floor(Number(snap.data()?.REQ || 0))) : 0;
+        const nextPO = counterKey === 'PO' ? prevPO + 1 : prevPO;
+        const nextREQ = counterKey === 'REQ' ? prevREQ + 1 : prevREQ;
+        const nextSeq = counterKey === 'PO' ? nextPO : nextREQ;
+        const formatted = formatRequestNumber(isPO, year, nextSeq);
+        tx.set(counterRef, {
+            PO: nextPO,
+            REQ: nextREQ,
+            year,
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        tx.set(newReqRef, {
+            ...newRequest,
+            requestNumber: formatted,
+            archived: false
+        });
+        return formatted;
+    });
+    return { docRef: newReqRef, requestNumber };
+}
+
+/**
+ * Optional fire-and-forget EmailJS alert (Spark-compatible; no backend SMTP needed).
+ */
+export async function sendEmailNotificationIfEnabled({ toEmail, subject, message, requestRef }) {
+    try {
+        const payload = buildEmailNotificationPayload({
+            config: state.emailConfig || {},
+            toEmail,
+            subject,
+            message,
+            requestRef
+        });
+        if (!payload) return false;
+        const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            console.warn('EmailJS notification returned HTTP', res.status);
+            return false;
+        }
+        return true;
+    } catch (err) {
+        console.warn('Optional EmailJS notification skipped:', err?.message || err);
+        return false;
+    }
+}
+
+/**
+ * Saves non-secret unsigned Cloudinary settings for direct PO attachment uploads (settings/attachments).
+ */
+export async function handleSaveAttachmentsConfig(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_settings')) {
+        showNotification("You don't have permission to configure attachments.", true);
+        return;
+    }
+    const cloudName = (document.getElementById('attach-cloud-name')?.value || '').trim();
+    const uploadPreset = (document.getElementById('attach-upload-preset')?.value || '').trim();
+    const folder = (document.getElementById('attach-cloud-folder')?.value || 'hotel-po-attachments').trim() || 'hotel-po-attachments';
+    if (!cloudName || !uploadPreset) {
+        showNotification("Both Cloudinary Cloud Name and Unsigned Upload Preset are required.", true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        await setDoc(doc(state.db, 'settings', 'attachments'), {
+            cloudName,
+            uploadPreset,
+            folder,
+            updatedAt: serverTimestamp(),
+            updatedBy: state.userId || 'admin'
+        }, { merge: true });
+        state.attachmentsConfig = { cloudName, uploadPreset, folder };
+        renderAttachmentsConfigUI();
+        showNotification("Cloudinary PO attachments configured!");
+    } catch (err) {
+        console.error("Error saving attachments config:", err);
+        showNotification("Failed to save Cloudinary attachments settings.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Saves optional EmailJS public configuration for Spark-free email alerts (settings/email).
+ */
+export async function handleSaveEmailConfig(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_settings')) {
+        showNotification("You don't have permission to configure email alerts.", true);
+        return;
+    }
+    const enabled = document.getElementById('email-enabled')?.checked === true;
+    const serviceId = (document.getElementById('email-service-id')?.value || '').trim();
+    const templateId = (document.getElementById('email-template-id')?.value || '').trim();
+    const publicKey = (document.getElementById('email-public-key')?.value || '').trim();
+    const gmEmail = (document.getElementById('email-gm-address')?.value || '').trim();
+    const financeEmail = (document.getElementById('email-finance-address')?.value || '').trim();
+    if (enabled && (!serviceId || !templateId || !publicKey)) {
+        showNotification("Enter EmailJS Service ID, Template ID, and Public Key before enabling alerts.", true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        await setDoc(doc(state.db, 'settings', 'email'), {
+            enabled,
+            serviceId,
+            templateId,
+            publicKey,
+            gmEmail,
+            financeEmail,
+            updatedAt: serverTimestamp(),
+            updatedBy: state.userId || 'admin'
+        }, { merge: true });
+        state.emailConfig = { enabled, serviceId, templateId, publicKey, gmEmail, financeEmail };
+        renderEmailConfigUI();
+        showNotification(enabled ? "EmailJS notifications enabled!" : "EmailJS settings saved (disabled).");
+    } catch (err) {
+        console.error("Error saving email config:", err);
+        showNotification("Failed to save EmailJS settings.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Applies positive unused balances from the previous month onto the current month's budgets.
+ */
+export async function handleApplyBudgetCarryover() {
+    if (!hasPermission(state.userRole, 'manage_budgets')) {
+        showNotification("You don't have permission to manage budgets.", true);
+        return;
+    }
+    const cfg = getHotelSettings();
+    if (cfg.budgetCarryoverEnabled !== true) {
+        showNotification("Enable 'Monthly Budget Carryover' in Settings first, then save settings.", true);
+        return;
+    }
+    const now = new Date();
+    const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const curMonthBudgets = (state.budgetsCache || []).filter(b => b.month === currentPeriod);
+    if (curMonthBudgets.length === 0) {
+        showNotification(`Set at least one department budget for ${currentPeriod} before applying carryover.`, true);
+        return;
+    }
+    const liveSpendMap = computeMonthlyBudgetSpendMap(state.allRequestsCache || [], cfg);
+    showLoadingOverlay();
+    try {
+        const batch = writeBatch(state.db);
+        let appliedCount = 0;
+        curMonthBudgets.forEach(b => {
+            const { amount, fromPeriod } = computeBudgetCarryoverAmount({
+                department: b.department,
+                period: currentPeriod,
+                budgets: state.budgetsCache || [],
+                liveSpendMap
+            });
+            batch.set(doc(state.db, 'budgets', b.id), {
+                carryoverAmount: amount,
+                carryoverFromPeriod: fromPeriod,
+                carryoverAppliedAt: serverTimestamp()
+            }, { merge: true });
+            if (amount > 0) appliedCount += 1;
+        });
+        await batch.commit();
+        showNotification(`Applied carryover for ${currentPeriod} (${appliedCount} department(s) had unused positive balance).`);
+    } catch (err) {
+        console.error("Error applying budget carryover:", err);
+        showNotification("Failed to apply monthly budget carryover.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Creates a single Pending Restock Purchase Order for low-stock items not already on an open PO.
+ * Always requires General Manager approval (never bypasses spend controls).
+ */
+export async function handleGenerateReplenishmentPO() {
+    if (!hasPermission(state.userRole, 'create_request')) {
+        showNotification("You don't have permission to create Purchase Orders.", true);
+        return;
+    }
+    const { suggestions, skippedOpenCount } = computeReplenishmentSuggestions({
+        inventoryItems: state.inventoryItemsCache || [],
+        requests: state.allRequestsCache || []
+    });
+    if (suggestions.length === 0) {
+        showNotification(skippedOpenCount > 0 ? "All low-stock items are already covered by an open Purchase Order." : "All stock levels are healthy!", false);
+        return;
+    }
+    const cfg = getHotelSettings();
+    const items = suggestions.map(s => ({
+        itemId: s.item.id || null,
+        name: s.item.name,
+        quantity: s.suggestedQty,
+        unit: s.item.unit || 'Pcs',
+        price: Number(s.item.price || 0),
+        estimatedPrice: Number(s.item.price || 0),
+        priceUnknown: Number(s.item.price || 0) <= 0
+    }));
+    const taxRate = Number(cfg.defaultTaxRate) > 0 ? Number(cfg.defaultTaxRate) : 15;
+    const totals = computeRequestTotals({ items, taxRate, discountAmount: 0, taxIncluded: true });
+    const requiredByDate = new Date();
+    requiredByDate.setDate(requiredByDate.getDate() + 3);
+    const newRequest = {
+        requestType: 'Purchase Order',
+        forDepartmentUse: false,
+        isRestockOrder: true,
+        department: 'Store',
+        priority: 'High',
+        requiredBy: getLocalDateIsoString(requiredByDate),
+        notes: `Auto-generated replenishment draft covering ${items.length} low-stock item(s)${skippedOpenCount > 0 ? ` (${skippedOpenCount} already on open PO)` : ''}.`,
+        items,
+        hasUnquotedItems: items.some(i => i.priceUnknown),
+        unquotedItemCount: items.filter(i => i.priceUnknown).length,
+        subtotalCost: totals.subtotal,
+        discountAmount: 0,
+        taxRate: totals.taxRate,
+        taxIncluded: true,
+        taxLabel: cfg.taxLabel || 'VAT',
+        taxAmount: totals.taxAmount,
+        totalCost: totals.totalCost,
+        status: 'Pending',
+        createdAt: serverTimestamp(),
+        createdBy: state.userId,
+        createdByEmail: state.auth.currentUser.email
+    };
+    showLoadingOverlay();
+    try {
+        const { docRef, requestNumber } = await createRequestWithSequentialNumber(newRequest, true);
+        const optimisticRecord = { id: docRef.id, ...newRequest, requestNumber, createdAt: Timestamp.fromDate(new Date()) };
+        state.activeRequestsCache = [optimisticRecord, ...(state.activeRequestsCache || []).filter(r => r.id !== docRef.id)];
+        state.monthRequestsCache = [optimisticRecord, ...(state.monthRequestsCache || []).filter(r => r.id !== docRef.id)];
+        state.allRequestsCache = rebuildMergedRequestsCache(state);
+        renderReplenishmentBanner();
+        await createInAppNotification({
+            recipientRole: 'General Manager',
+            title: `Auto-Replenishment Draft ${requestNumber}`,
+            message: `${state.auth.currentUser.email} generated ${requestNumber} for ${items.length} low-stock item(s). Awaiting GM approval.`,
+            type: 'new_request',
+            requestId: docRef.id,
+            requestType: 'Purchase Order',
+            department: 'Store'
+        });
+        showNotification(`Draft Restock PO ${requestNumber} created for ${items.length} item(s) — awaiting GM approval!`);
+    } catch (err) {
+        console.error("Error generating replenishment PO:", err);
+        showNotification("Failed to create replenishment PO draft.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Archives or restores a single terminal request (Issued, Received, Rejected, Cancelled).
+ */
+export async function handleToggleArchiveRequest(reqId, shouldArchive) {
+    const canArchive = hasPermission(state.userRole, 'manage_settings') || ['System Administrator', 'General Manager'].includes(normalizeRole(state.userRole));
+    if (!canArchive) {
+        showNotification("Only General Managers or Administrators can archive requests.", true);
+        return;
+    }
+    const existing = (state.allRequestsCache || []).find(r => r.id === reqId);
+    if (!existing || (shouldArchive && !isRequestArchivable(existing))) {
+        showNotification("Only completed, rejected, or cancelled requests can be archived.", true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const patch = {
+            archived: Boolean(shouldArchive),
+            archivedAt: shouldArchive ? serverTimestamp() : null,
+            archivedBy: shouldArchive ? state.userId : null,
+            archivedByEmail: shouldArchive ? (state.auth?.currentUser?.email || '') : null
+        };
+        await updateDoc(doc(state.db, 'requests', reqId), patch);
+        patchRequestInCaches(reqId, { ...patch, archivedAt: shouldArchive ? new Date().toISOString() : null });
+        hideRequestDetailsModal();
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        if (state.reportsRangeLoaded) applyReportFilters();
+        showNotification(shouldArchive ? `${getDisplayRequestRef(existing)} archived.` : `${getDisplayRequestRef(existing)} restored.`);
+    } catch (err) {
+        console.error("Error toggling archive status:", err);
+        showNotification("Failed to update archive state.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Bulk-archives up to 100 terminal requests created on or before the selected cutoff date (Spark-safe).
+ */
+export async function handleBulkArchiveRequests() {
+    const canArchive = hasPermission(state.userRole, 'manage_settings') || ['System Administrator', 'General Manager'].includes(normalizeRole(state.userRole));
+    if (!canArchive) {
+        showNotification("Only General Managers or Administrators can archive requests.", true);
+        return;
+    }
+    const cutoffStr = document.getElementById('archive-cutoff-date')?.value || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cutoffStr)) {
+        showNotification("Please choose a valid cutoff date first.", true);
+        return;
+    }
+    const [y, m, d] = cutoffStr.split('-').map(Number);
+    const cutoffEnd = new Date(y, m - 1, d, 23, 59, 59, 999);
+    showLoadingOverlay();
+    try {
+        const q = query(
+            collection(state.db, 'requests'),
+            where('createdAt', '<=', Timestamp.fromDate(cutoffEnd)),
+            orderBy('createdAt', 'asc'),
+            limit(100)
+        );
+        const snap = await getDocs(q);
+        const targets = snap.docs.filter(docSnap => {
+            const data = docSnap.data();
+            return ARCHIVABLE_STATUSES.includes(data.status) && data.archived !== true;
+        });
+        if (targets.length === 0) {
+            showNotification("No unarchived completed/rejected/cancelled requests found on or before that date.");
+            return;
+        }
+        const batch = writeBatch(state.db);
+        const userEmail = state.auth?.currentUser?.email || '';
+        targets.forEach(docSnap => {
+            batch.update(docSnap.ref, {
+                archived: true,
+                archivedAt: serverTimestamp(),
+                archivedBy: state.userId,
+                archivedByEmail: userEmail
+            });
+            patchRequestInCaches(docSnap.id, { archived: true, archivedByEmail: userEmail });
+        });
+        await batch.commit();
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        if (state.reportsRangeLoaded) applyReportFilters();
+        showNotification(`Archived ${targets.length} closed request(s). Use 'Show Archived' to view them anytime.`);
+    } catch (err) {
+        console.error("Error bulk archiving requests:", err);
+        showNotification("Failed to archive closed requests.", true);
     } finally {
         hideLoadingOverlay();
     }
@@ -3888,8 +4324,9 @@ export async function handleNotificationClick(notifId, requestId) {
                 return;
             }
 
-            // 4. If request is Pending or Amendment Pending and user can approve it -> Go to Approvals section!
-            if ((req.status === 'Pending' || req.status === 'Amendment Pending') && canApproveRequest(state.userRole, req)) {
+            // 4. If request is Pending, Amendment Pending, or Qty Consent Pending (GM/override) -> Go to Approvals section!
+            if (((req.status === 'Pending' || req.status === 'Amendment Pending') && canApproveRequest(state.userRole, req)) ||
+                (req.status === 'Qty Consent Pending' && isPO && hasPermission(state.userRole, 'override_qty_consent'))) {
                 showSection('approvals');
                 return;
             }
@@ -4060,6 +4497,8 @@ export async function loadMyRequestsByDateRange(fromDate, toDate) {
         state.myRequestsUiPage = 1;
         state.allRequestsCache = rebuildMergedRequestsCache(state);
         renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderApprovals(state.allRequestsCache);
+        updateSidebarBadges();
         showNotification(
             res.capped
                 ? `Loaded max ${res.rows.length} requests (${res.bounds.fromDate} to ${res.bounds.toDate}). Narrow dates to see all if needed.`
