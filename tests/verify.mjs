@@ -76,7 +76,8 @@ import {
     computeReplenishmentSuggestions,
     buildMailtoHref,
     buildEmailNotificationPayload,
-    evaluatePoOrderLineVariance
+    evaluatePoOrderLineVariance,
+    resolveFactorToBaseUnit
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -176,8 +177,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.15.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.15.0';
+// 5. Verify cache-buster consistency (?v=3.15.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.15.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -697,7 +698,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.15.0`), 'sw.js cache version must match 3.15.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.15.1`), 'sw.js cache version must match 3.15.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -880,6 +881,24 @@ assert.equal(poSameOver.isOverPurchase, true);
 assert.ok(uiSrc.includes('order-po-unit-select') && uiSrc.includes('order-po-factor-input'), 'Place Order modal must allow switching purchase unit & conversion factor');
 assert.ok(!actionsSrc.includes('cannot exceed approved qty'), 'handleMarkAsOrdered must no longer hard-block over-purchases');
 assert.ok(actionsSrc.includes('const requiresGmApproval = evalRes.requiresReapproval || hasOverPurchase;'), 'Over-purchases must route to GM Amendment Pending');
+
+// v3.15.1 Selectable measurement unit on the PO conversion target row
+const factorGramToKg = resolveFactorToBaseUnit(500, 'Gram', 'Kg');
+assert.equal(factorGramToKg.effectiveFactor, 0.5);
+assert.equal(factorGramToKg.factorValue, 500);
+assert.equal(factorGramToKg.factorUnit, 'Gram');
+assert.equal(factorGramToKg.converted, true);
+const factorMlToLiter = resolveFactorToBaseUnit(250, 'ml', 'Liter');
+assert.equal(factorMlToLiter.effectiveFactor, 0.25);
+assert.equal(factorMlToLiter.converted, true);
+const factorSameUnit = resolveFactorToBaseUnit(12, 'Liter', 'Liter');
+assert.equal(factorSameUnit.effectiveFactor, 12);
+assert.equal(factorSameUnit.converted, false);
+const factorKgToGram = resolveFactorToBaseUnit(2, 'Kg', 'Gram');
+assert.equal(factorKgToGram.effectiveFactor, 2000);
+assert.equal(factorKgToGram.converted, true);
+assert.ok(uiSrc.includes('order-po-factor-unit-select') && uiSrc.includes('order-po-factor-unit-custom'), 'Place Order conversion row must expose a selectable measurement unit dropdown and custom input');
+assert.ok(actionsSrc.includes('resolveFactorToBaseUnit('), 'handleMarkAsOrdered must resolve factorUnit into baseUnit before storing conversionFactor');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');

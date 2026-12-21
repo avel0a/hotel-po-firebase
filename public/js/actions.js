@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.15.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.15.1';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -22,8 +22,8 @@ import {
     validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
-    evaluatePoOrderLineVariance
-} from './config.js?v=3.15.0';
+    evaluatePoOrderLineVariance, resolveFactorToBaseUnit
+} from './config.js?v=3.15.1';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -31,7 +31,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.15.0';
+} from './firebase.js?v=3.15.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -51,14 +51,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.15.0';
+} from './ui.js?v=3.15.1';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.15.0';
+} from './backup.js?v=3.15.1';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -1128,6 +1128,13 @@ export async function handleMarkAsOrdered(e) {
             factorMap[parseInt(inp.dataset.index, 10)] = parseFloat(inp.value) || 1;
         });
 
+        const factorUnitMap = {};
+        document.querySelectorAll('#order-po-form .order-po-factor-unit-select').forEach(sel => {
+            const idx = parseInt(sel.dataset.index, 10);
+            const customInp = document.querySelector(`#order-po-form .order-po-factor-unit-custom[data-index="${idx}"]`);
+            factorUnitMap[idx] = sel.value === '__other__' ? ((customInp?.value || '').trim() || '') : (sel.value || '');
+        });
+
         const itemVendorMap = {};
         document.querySelectorAll('#order-po-form .order-po-item-vendor-select').forEach(sel => {
             const idx = parseInt(sel.dataset.index, 10);
@@ -1161,18 +1168,21 @@ export async function handleMarkAsOrdered(e) {
             const purchaseUnit = (unitMap[idx] && unitMap[idx].trim()) ? unitMap[idx].trim() : origUnit;
             const rawOrderedQty = qtyMap[idx] !== undefined ? qtyMap[idx] : approvedQty;
             const rawFactor = factorMap[idx] !== undefined ? factorMap[idx] : (Number(item.conversionFactor) || 1);
+            const chosenFactorUnit = (factorUnitMap[idx] && factorUnitMap[idx].trim()) ? factorUnitMap[idx].trim() : baseUnit;
 
             if (purchaseUnit.toLowerCase() !== baseUnit.toLowerCase() && (!Number.isFinite(rawFactor) || rawFactor <= 0)) {
-                showNotification(`Enter a valid conversion factor (how many ${baseUnit} in 1 ${purchaseUnit}) for "${item.name}".`, true);
+                showNotification(`Enter a valid conversion factor (how many ${chosenFactorUnit} in 1 ${purchaseUnit}) for "${item.name}".`, true);
                 return;
             }
+
+            const resolvedConv = resolveFactorToBaseUnit(rawFactor, chosenFactorUnit, baseUnit, Number(item.packageSize || 1));
 
             const lineEval = evaluatePoOrderLineVariance({
                 approvedQty,
                 approvedUnit: baseUnit,
                 orderedQty: rawOrderedQty,
                 purchaseUnit,
-                conversionFactor: rawFactor,
+                conversionFactor: resolvedConv.effectiveFactor,
                 approvedBaseFactor
             });
 
@@ -1182,7 +1192,10 @@ export async function handleMarkAsOrdered(e) {
             const isNullEst = (item.priceUnknown || item.wasPriceUnknown) && (item.estimatedPrice === null || item.estimatedPrice === undefined);
             if (lineEval.unitChanged) {
                 hasUnitChange = true;
-                unitChangeParts.push(`${item.name}: ${origUnit} → ${lineEval.purchaseUnit} (1=${lineEval.conversionFactor} ${baseUnit})`);
+                const factorDesc = resolvedConv.converted
+                    ? `${resolvedConv.factorValue} ${resolvedConv.factorUnit} (${lineEval.conversionFactor} ${baseUnit})`
+                    : `${lineEval.conversionFactor} ${baseUnit}`;
+                unitChangeParts.push(`${item.name}: ${origUnit} → ${lineEval.purchaseUnit} (1=${factorDesc})`);
             }
             if (lineEval.isShortage) {
                 hasQtyShortage = true;
@@ -1203,6 +1216,8 @@ export async function handleMarkAsOrdered(e) {
                 baseUnit,
                 approvedBaseFactor,
                 unit: lineEval.purchaseUnit,
+                factorValue: resolvedConv.factorValue,
+                factorUnit: resolvedConv.factorUnit,
                 conversionFactor: lineEval.conversionFactor,
                 quantity: lineEval.orderedQty,
                 equivalentBaseQuantity: lineEval.equivalentBaseQty,

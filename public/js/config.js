@@ -748,6 +748,29 @@ export function evaluatePoOrderLineVariance({
 }
 
 /**
+ * Converts a user-entered conversion quantity expressed in `factorUnit` (e.g. 500 Gram or 250 ml)
+ * into the item's base/inventory unit (e.g. 0.5 Kg or 0.25 Liter) for exact stock math.
+ */
+export function resolveFactorToBaseUnit(rawFactor, factorUnit, baseUnit, packageSize = 1) {
+    const cleanFactorUnit = String(factorUnit || baseUnit || 'Each').trim() || 'Each';
+    const cleanBaseUnit = String(baseUnit || cleanFactorUnit).trim() || cleanFactorUnit;
+    const val = Number.isFinite(Number(rawFactor)) && Number(rawFactor) > 0 ? Number(rawFactor) : 1;
+    const isSame = cleanFactorUnit.toLowerCase() === cleanBaseUnit.toLowerCase();
+    if (isSame) {
+        return { factorUnit: cleanFactorUnit, baseUnit: cleanBaseUnit, factorValue: roundQty(val, 4), effectiveFactor: roundQty(val, 4), converted: false };
+    }
+    const mult = getUnitConversionFactor(cleanFactorUnit, cleanBaseUnit, packageSize);
+    const effective = roundQty(val * (mult > 0 ? mult : 1), 6);
+    return {
+        factorUnit: cleanFactorUnit,
+        baseUnit: cleanBaseUnit,
+        factorValue: roundQty(val, 4),
+        effectiveFactor: effective > 0 ? effective : roundQty(val, 4),
+        converted: true
+    };
+}
+
+/**
  * Extracts distinct vendor assignments across a PO's line items (falling back to top-level PO supplier).
  */
 export function extractRequestVendors(req = {}) {

@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.15.0';
-import { doc, getDoc } from './firebase.js?v=3.15.0';
+import state from './state.js?v=3.15.1';
+import { doc, getDoc } from './firebase.js?v=3.15.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -22,8 +22,8 @@ import {
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
     isApTrackablePO, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
-    buildMailtoHref, evaluatePoOrderLineVariance
-} from './config.js?v=3.15.0';
+    buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit
+} from './config.js?v=3.15.1';
 
 function buildApBadgeHtml(paySummary, { compact = false } = {}) {
     if (!paySummary) return '';
@@ -1733,6 +1733,9 @@ export function showOrderPOModal(req) {
             `<option value="__custom__" ${isCustomVendor ? 'selected' : ''}>+ Enter Custom Vendor...</option>`
         ].join('');
 
+        const initialFactorUnit = String(item.factorUnit || baseUnit).trim() || baseUnit;
+        const initialFactorVal = Number(item.factorValue) > 0 ? Number(item.factorValue) : initialFactor;
+        const isCustomFactorUnit = Boolean(initialFactorUnit && !UNITS.includes(initialFactorUnit));
         return `
             <tr class="border-b border-gray-150 dark:border-gray-700/60 align-top">
                 <td class="py-2 px-2">
@@ -1749,11 +1752,14 @@ export function showOrderPOModal(req) {
                         </select>
                     </div>
                     <input type="text" class="order-po-unit-custom ${isCustomUnit ? '' : 'hidden'} mt-1 w-full p-1 text-[11px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomUnit ? escapeHtml(curUnit) : ''}" placeholder="Custom unit...">
-                    <div class="order-po-factor-wrap ${showFactor ? '' : 'hidden'} mt-1 flex items-center justify-end gap-1 text-[10px] text-purple-800 dark:text-purple-200" data-index="${idx}">
+                    <div class="order-po-factor-wrap ${showFactor ? '' : 'hidden'} mt-1 flex flex-wrap items-center justify-end gap-1 text-[10px] text-purple-800 dark:text-purple-200" data-index="${idx}">
                         <span>1 <strong class="order-po-unit-lbl">${escapeHtml(curUnit)}</strong> =</span>
-                        <input type="number" step="any" min="0.001" class="order-po-factor-input w-14 p-0.5 text-[11px] text-right font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" value="${initialFactor}" title="How many ${escapeHtml(baseUnit)} are in 1 purchased unit">
-                        <span>${escapeHtml(baseUnit)}</span>
+                        <input type="number" step="any" min="0.001" class="order-po-factor-input w-14 p-0.5 text-[11px] text-right font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" value="${initialFactorVal}" title="Amount per 1 purchased unit">
+                        <select class="order-po-factor-unit-select w-20 p-0.5 text-[10px] font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" title="Choose measurement unit (e.g. Kg, Gram, Liter, ml, Pcs, Box)">
+                            ${buildUnitOptionsHtml(initialFactorUnit)}
+                        </select>
                     </div>
+                    <input type="text" class="order-po-factor-unit-custom ${isCustomFactorUnit && showFactor ? '' : 'hidden'} mt-1 w-full p-1 text-[10px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomFactorUnit ? escapeHtml(initialFactorUnit) : ''}" placeholder="Custom measure unit...">
                     <div class="order-po-qty-delta text-[10px] mt-0.5" data-index="${idx}"></div>
                 </td>
                 <td class="py-2 px-2 text-right text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
@@ -1994,21 +2000,33 @@ export function showOrderPOModal(req) {
             const approvedUnit = qtyInp?.dataset.approvedUnit || qtyInp?.dataset.unit || 'Each';
             const baseUnit = qtyInp?.dataset.baseUnit || approvedUnit;
             const approvedFactor = parseFloat(qtyInp?.dataset.approvedFactor) || 1;
+            const pkgSize = parseFloat(qtyInp?.dataset.pkgSize) || 1;
             const purchaseUnit = resolveRowPurchaseUnit(idx);
             const rawQty = qtyInp ? parseFloat(qtyInp.value) : approvedQty;
             const qty = Math.max(0, Number.isFinite(rawQty) ? rawQty : approvedQty);
             const rawFactor = factorInp ? parseFloat(factorInp.value) : 1;
+            const factorUnitSel = modal.querySelector(`.order-po-factor-unit-select[data-index="${idx}"]`);
+            const factorUnitCustom = modal.querySelector(`.order-po-factor-unit-custom[data-index="${idx}"]`);
+            const chosenFactorUnit = !factorUnitSel
+                ? baseUnit
+                : (factorUnitSel.value === '__other__' ? ((factorUnitCustom?.value || '').trim() || baseUnit) : (factorUnitSel.value || baseUnit));
+            const resolvedConv = resolveFactorToBaseUnit(rawFactor, chosenFactorUnit, baseUnit, pkgSize);
 
             const lineEval = evaluatePoOrderLineVariance({
                 approvedQty,
                 approvedUnit: baseUnit,
                 orderedQty: qty,
                 purchaseUnit,
-                conversionFactor: rawFactor,
+                conversionFactor: resolvedConv.effectiveFactor,
                 approvedBaseFactor: approvedFactor
             });
 
             if (factorWrap) factorWrap.classList.toggle('hidden', !lineEval.unitChanged);
+            if (factorUnitCustom) {
+                const showCustomFactorUnit = lineEval.unitChanged && factorUnitSel?.value === '__other__';
+                factorUnitCustom.classList.toggle('hidden', !showCustomFactorUnit);
+                factorUnitCustom.required = showCustomFactorUnit;
+            }
             if (unitLbl) unitLbl.textContent = lineEval.purchaseUnit;
             if (priceUnitHint) priceUnitHint.textContent = `per ${lineEval.purchaseUnit}`;
 
@@ -2027,7 +2045,10 @@ export function showOrderPOModal(req) {
             const itemName = qtyInp?.dataset.name || 'Item';
             if (lineEval.unitChanged) {
                 hasUnitChange = true;
-                unitChangeDescriptions.push(`${itemName}: ${approvedUnit} → ${lineEval.purchaseUnit} (1 ${lineEval.purchaseUnit} = ${lineEval.conversionFactor} ${baseUnit})`);
+                const factorLabel = resolvedConv.converted
+                    ? `${resolvedConv.factorValue} ${resolvedConv.factorUnit} (${lineEval.conversionFactor} ${baseUnit})`
+                    : `${lineEval.conversionFactor} ${baseUnit}`;
+                unitChangeDescriptions.push(`${itemName}: ${approvedUnit} → ${lineEval.purchaseUnit} (1 ${lineEval.purchaseUnit} = ${factorLabel})`);
             }
             if (lineEval.isShortage) {
                 hasQtyShortage = true;
@@ -2205,12 +2226,26 @@ export function showOrderPOModal(req) {
 
     modal.querySelectorAll('.order-po-qty-input').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
     modal.querySelectorAll('.order-po-factor-input').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
+    modal.querySelectorAll('.order-po-factor-unit-custom').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
+    modal.querySelectorAll('.order-po-factor-unit-select').forEach(sel => {
+        sel.addEventListener('change', () => {
+            const idx = sel.dataset.index;
+            const customInp = modal.querySelector(`.order-po-factor-unit-custom[data-index="${idx}"]`);
+            if (customInp) {
+                const isOther = sel.value === '__other__';
+                customInp.classList.toggle('hidden', !isOther);
+                customInp.required = isOther;
+            }
+            refreshOrderTotals();
+        });
+    });
     modal.querySelectorAll('.order-po-unit-custom').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
     modal.querySelectorAll('.order-po-unit-select').forEach(sel => {
         sel.addEventListener('change', () => {
             const idx = sel.dataset.index;
             const customInp = modal.querySelector(`.order-po-unit-custom[data-index="${idx}"]`);
             const factorInp = modal.querySelector(`.order-po-factor-input[data-index="${idx}"]`);
+            const factorUnitSel = modal.querySelector(`.order-po-factor-unit-select[data-index="${idx}"]`);
             const qtyInp = modal.querySelector(`.order-po-qty-input[data-index="${idx}"]`);
             const isOther = sel.value === '__other__';
             if (customInp) {
@@ -2224,6 +2259,7 @@ export function showOrderPOModal(req) {
                     ? (parseFloat(qtyInp.dataset.approvedFactor) || 1)
                     : getUnitConversionFactor(sel.value, baseUnit, pkgSize);
                 factorInp.value = suggested > 0 ? suggested : 1;
+                if (factorUnitSel) factorUnitSel.value = UNITS.includes(baseUnit) ? baseUnit : factorUnitSel.value;
             }
             refreshOrderTotals();
         });
