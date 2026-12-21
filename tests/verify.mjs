@@ -175,8 +175,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.14.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.14.0';
+// 5. Verify cache-buster consistency (?v=3.14.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.14.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -696,7 +696,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.14.0`), 'sw.js cache version must match 3.14.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.14.1`), 'sw.js cache version must match 3.14.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -848,6 +848,8 @@ assert.ok(uiSrc.includes('export function isRequestInApprovalsQueue(') && uiSrc.
 assert.ok(uiSrc.includes("if (sectionId === 'approvals')") && uiSrc.includes("catch (cardErr)"), 'Approvals must re-render on tab switch and isolate per-card errors');
 assert.ok(authSrc.includes("runSafe('approvals'"), 'auth.js must isolate renderApprovals from earlier dashboard/budget errors');
 assert.ok(actionsSrc.includes("req.status === 'Qty Consent Pending' && isPO && hasPermission(state.userRole, 'override_qty_consent')"), 'actions.js notification click must route GM Qty Consent alerts to Approvals');
+assert.ok(indexHtml.includes('id="mobile-menu-open" class="hidden md:flex lg:hidden'), 'Top-left menu button must be hidden on phones (<768px) where bottom-right More exists');
+assert.ok(indexHtml.includes('md:pb-28') && indexHtml.includes('id="my-requests-pagination" class="mt-3 md:pr-20"'), 'Pagination and main footer must clear the floating + button');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');
