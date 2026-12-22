@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.15.2';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.16.0';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.15.2';
+} from './config.js?v=3.16.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.15.2';
+} from './firebase.js?v=3.16.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -24,8 +24,8 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
-    updateAdminBackupReminder, renderVendorsTable
-} from './ui.js?v=3.15.2';
+    updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner
+} from './ui.js?v=3.16.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -45,6 +45,7 @@ export async function initializeFirebase() {
 function resetDataCaches() {
     state.allRequestsCache = [];
     state.activeRequestsCache = [];
+    state.unpaidCreditsCache = [];
     state.monthRequestsCache = [];
     state.myRequestsRangeCache = [];
     state.myRequestsRangeLoaded = false;
@@ -238,6 +239,7 @@ function attachFirestoreListeners() {
     state.unsubscribers = [];
 
     state.activeRequestsCache = [];
+    state.unpaidCreditsCache = [];
     state.monthRequestsCache = [];
     state.myRequestsRangeCache = [];
     state.myRequestsRangeLoaded = false;
@@ -303,6 +305,8 @@ function attachFirestoreListeners() {
         runSafe('reports', () => applyReportFilters());
         runSafe('badges', () => updateSidebarBadges());
         runSafe('storeOps', () => renderStoreOperations());
+        runSafe('unpaidCredits', () => renderUnpaidCreditsBanner(state.allRequestsCache));
+        runSafe('vendors', () => renderVendorsTable(state.vendorsCache, document.getElementById('vendors-search')?.value || ''));
     };
 
     // Spark-safe bounded listener:
@@ -337,6 +341,20 @@ function attachFirestoreListeners() {
 
     // One-time bounded This Month read for Manager/Store Dashboard & Current Month Budgets (avoids re-reading completed docs on every snapshot)
     if (canViewAllRequests) {
+        // Spark-safe live listener for open Unpaid / Partially Paid POs (including Received/Issued credit POs from prior months)
+        const unpaidCreditsQ = query(
+            collection(state.db, 'requests'),
+            where('paymentStatus', 'in', ['Unpaid', 'Partially Paid']),
+            limit(SPARK_QUERY_LIMITS.UNPAID_CREDITS)
+        );
+        const unpaidUnsub = onSnapshot(unpaidCreditsQ, (snapshot) => {
+            state.unpaidCreditsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderAfterRequestsChange();
+        }, (err) => {
+            console.warn("Could not listen to unpaid credit POs:", err);
+        });
+        state.unsubscribers.push(unpaidUnsub);
+
         const monthPreset = getPresetDateRangeIso('month');
         const monthBounds = validateDateRangeBounds(monthPreset.fromDate, monthPreset.toDate);
         if (monthBounds.valid) {

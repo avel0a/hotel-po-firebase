@@ -49,7 +49,8 @@ export const SPARK_QUERY_LIMITS = {
     MY_REQUESTS_RANGE: 250,
     REPORTS_RANGE: 500,
     MOVEMENTS_RANGE: 300,
-    NOTIFICATIONS: 20
+    NOTIFICATIONS: 20,
+    UNPAID_CREDITS: 100
 };
 
 /** Flow A: Department Requisition lifecycle statuses */
@@ -103,10 +104,29 @@ export const PAYMENT_TERMS = [
 
 export const PAYMENT_STATUSES = ['Unpaid', 'Partially Paid', 'Paid'];
 
+/** Payment terms considered deferred / credit purchases (owed after order/delivery) */
+export const CREDIT_PAYMENT_TERMS = [
+    'Pay Within 7 Days',
+    'Pay Within 15 Days',
+    'Pay Within 30 Days',
+    'Monthly Credit (End of Month)',
+    'Bank Transfer on Invoice'
+];
+
 export function normalizePaymentTerm(term) {
     const clean = String(term || '').trim();
     if (!clean) return DEFAULT_PAYMENT_TERM;
     return LEGACY_PAYMENT_TERM_ALIASES[clean] || clean;
+}
+
+/**
+ * Returns true when a payment term represents a credit / deferred supplier payment.
+ */
+export function isCreditPaymentTerm(term) {
+    const norm = normalizePaymentTerm(term);
+    if (!norm) return false;
+    if (CREDIT_PAYMENT_TERMS.includes(norm)) return true;
+    return /\b(credit|pay within|on invoice|net\s*\d+)\b/i.test(norm);
 }
 
 /**
@@ -164,12 +184,97 @@ export function isApTrackablePO(req) {
 }
 
 /**
- * Evaluates a request against an AP payment status filter ('', 'Unpaid', 'Partially Paid', 'Paid', 'Overdue').
+ * Returns true when a request is an AP-trackable Credit Purchase Order with an unpaid balance.
+ */
+export function isUnpaidCreditPO(req, refDate = new Date()) {
+    if (!isApTrackablePO(req)) return false;
+    const isCredit = Boolean(req?.isCreditPurchase) || isCreditPaymentTerm(req?.paymentTerms);
+    if (!isCredit) return false;
+    const summary = computePaymentSummary(req, refDate);
+    return summary.paymentStatus !== 'Paid' && summary.balanceDue > 0.009;
+}
+
+/**
+ * Finds all unpaid credit POs across a request list, flagging matches for the selected vendor(s)
+ * and sorting overdue items first, then earliest due date.
+ */
+export function findUnpaidCreditPOs(requests = [], {
+    excludeRequestId = '',
+    vendorIds = [],
+    vendorNames = [],
+    refDate = new Date()
+} = {}) {
+    const targetIds = new Set((Array.isArray(vendorIds) ? vendorIds : [vendorIds]).map(v => String(v || '').trim()).filter(Boolean));
+    const targetNames = new Set((Array.isArray(vendorNames) ? vendorNames : [vendorNames]).map(v => String(v || '').trim().toLowerCase()).filter(Boolean));
+    const seen = new Set();
+    const allUnpaid = [];
+    const sameVendorUnpaid = [];
+    const otherVendorUnpaid = [];
+
+    for (const req of (Array.isArray(requests) ? requests : [])) {
+        if (!req || !req.id || req.id === excludeRequestId || seen.has(req.id)) continue;
+        if (!isUnpaidCreditPO(req, refDate)) continue;
+        seen.add(req.id);
+        const summary = computePaymentSummary(req, refDate);
+        const reqVendors = extractRequestVendors(req);
+        const entryIds = [req.vendorId, ...reqVendors.map(v => v.vendorId)].map(v => String(v || '').trim()).filter(Boolean);
+        const entryNames = [req.supplier, ...reqVendors.map(v => v.name)].map(v => String(v || '').trim().toLowerCase()).filter(Boolean);
+        const matchesVendor = (targetIds.size > 0 && entryIds.some(id => targetIds.has(id))) ||
+            (targetNames.size > 0 && entryNames.some(nm => targetNames.has(nm)));
+
+        const row = {
+            id: req.id,
+            ref: getDisplayRequestRef(req),
+            supplier: req.supplier || reqVendors.map(v => v.name).join(', ') || 'Vendor',
+            paymentTerms: normalizePaymentTerm(req.paymentTerms),
+            department: req.department || 'Hotel',
+            dueDate: summary.dueDate || '',
+            balanceDue: summary.balanceDue,
+            netPayable: summary.netPayable,
+            paidAmount: summary.paidAmount,
+            paymentStatus: summary.paymentStatus,
+            isOverdue: summary.isOverdue,
+            matchesVendor
+        };
+        allUnpaid.push(row);
+        if (matchesVendor) sameVendorUnpaid.push(row);
+        else otherVendorUnpaid.push(row);
+    }
+
+    const byUrgency = (a, b) => {
+        if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+        if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        return b.balanceDue - a.balanceDue;
+    };
+    allUnpaid.sort(byUrgency);
+    sameVendorUnpaid.sort(byUrgency);
+    otherVendorUnpaid.sort(byUrgency);
+
+    const totalUnpaidBalance = roundQty(allUnpaid.reduce((s, r) => s + r.balanceDue, 0), 2);
+    const sameVendorBalance = roundQty(sameVendorUnpaid.reduce((s, r) => s + r.balanceDue, 0), 2);
+    const overdueRows = allUnpaid.filter(r => r.isOverdue);
+    const overdueBalance = roundQty(overdueRows.reduce((s, r) => s + r.balanceDue, 0), 2);
+
+    return {
+        allUnpaid,
+        sameVendorUnpaid,
+        otherVendorUnpaid,
+        totalUnpaidBalance,
+        sameVendorBalance,
+        overdueCount: overdueRows.length,
+        overdueBalance
+    };
+}
+
+/**
+ * Evaluates a request against an AP payment status filter ('', 'Unpaid', 'Partially Paid', 'Paid', 'Overdue', 'Credit', 'CreditUnpaid').
  */
 export function matchesPaymentStatusFilter(req, paymentFilter = '', refDate = new Date()) {
     const clean = String(paymentFilter || '').trim();
     if (!clean) return true;
     if (!isApTrackablePO(req)) return false;
+    if (clean === 'Credit') return Boolean(req?.isCreditPurchase) || isCreditPaymentTerm(req?.paymentTerms);
+    if (clean === 'CreditUnpaid') return isUnpaidCreditPO(req, refDate);
     const summary = computePaymentSummary(req, refDate);
     if (clean === 'Overdue') return summary.isOverdue;
     return summary.paymentStatus === clean;
@@ -185,6 +290,9 @@ export function computeApPaymentAnalytics(requests = [], refDate = new Date()) {
     let partialCount = 0;
     let paidCount = 0;
     let overdueCount = 0;
+    let creditCount = 0;
+    let unpaidCreditCount = 0;
+    let unpaidCreditBalance = 0;
     let totalNetPayable = 0;
     let totalPaid = 0;
     let totalBalanceDue = 0;
@@ -193,10 +301,18 @@ export function computeApPaymentAnalytics(requests = [], refDate = new Date()) {
     for (const req of (Array.isArray(requests) ? requests : [])) {
         if (!isApTrackablePO(req)) continue;
         const s = computePaymentSummary(req, refDate);
+        const isCredit = Boolean(req?.isCreditPurchase) || isCreditPaymentTerm(req?.paymentTerms);
         trackedCount += 1;
         totalNetPayable += s.netPayable;
         totalPaid += s.paidAmount;
         totalBalanceDue += s.balanceDue;
+        if (isCredit) {
+            creditCount += 1;
+            if (s.paymentStatus !== 'Paid' && s.balanceDue > 0.009) {
+                unpaidCreditCount += 1;
+                unpaidCreditBalance += s.balanceDue;
+            }
+        }
         if (s.paymentStatus === 'Paid') paidCount += 1;
         else if (s.paymentStatus === 'Partially Paid') partialCount += 1;
         else unpaidCount += 1;
@@ -212,6 +328,9 @@ export function computeApPaymentAnalytics(requests = [], refDate = new Date()) {
         partialCount,
         paidCount,
         overdueCount,
+        creditCount,
+        unpaidCreditCount,
+        unpaidCreditBalance: roundQty(unpaidCreditBalance, 2),
         totalNetPayable: roundQty(totalNetPayable, 2),
         totalPaid: roundQty(totalPaid, 2),
         totalBalanceDue: roundQty(totalBalanceDue, 2),

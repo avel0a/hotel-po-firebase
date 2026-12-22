@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.15.2';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.16.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -18,12 +18,12 @@ import {
     isNotificationVisibleToUser, buildNotificationAudience, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
     resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload,
     validateDateRangeBounds, getLocalDateIsoString,
-    computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
+    computePaymentDueDateIso, computePaymentSummary, isCreditPaymentTerm, findUnpaidCreditPOs, validateSafeAttachmentUrl,
     validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
-} from './config.js?v=3.15.2';
+} from './config.js?v=3.16.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -31,7 +31,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.15.2';
+} from './firebase.js?v=3.16.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -47,18 +47,18 @@ import {
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
     renderApprovals, renderBudgets, applyReportFilters, populateReportFilters, renderStockMovements,
     updateSidebarBadges, renderStoreOperations, renderBackupSectionUI,
-    renderAttachmentsConfigUI, renderEmailConfigUI, renderReplenishmentBanner,
+    renderAttachmentsConfigUI, renderEmailConfigUI, renderReplenishmentBanner, renderUnpaidCreditsBanner,
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.15.2';
+} from './ui.js?v=3.16.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.15.2';
+} from './backup.js?v=3.16.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -1321,6 +1321,16 @@ export async function handleMarkAsOrdered(e) {
             }]
             : existingAmendments;
 
+        const isCreditTerm = isCreditPaymentTerm(paymentTerms);
+        const estimatedDueDate = computePaymentDueDateIso(new Date(), paymentTerms);
+        const existingCredits = isCreditTerm
+            ? findUnpaidCreditPOs(state.allRequestsCache, {
+                excludeRequestId: reqId,
+                vendorIds: [vendorId, ...vendorsList.map(v => v.vendorId)].filter(Boolean),
+                vendorNames: [supplier, ...vendorsList.map(v => v.name)].filter(Boolean)
+            })
+            : null;
+
         const updateData = {
             status: targetStatus,
             vendorId: vendorId || (vendorsList[0]?.vendorId || ''),
@@ -1328,6 +1338,7 @@ export async function handleMarkAsOrdered(e) {
             vendors: vendorsList,
             supplierTin: supplierTin || '',
             paymentTerms: paymentTerms || DEFAULT_PAYMENT_TERM,
+            isCreditPurchase: isCreditTerm,
             orderRef: orderRef || '',
             expectedDeliveryDate: deliveryDate,
             purchasingNotes: notes || '',
@@ -1379,97 +1390,165 @@ export async function handleMarkAsOrdered(e) {
             updateData.orderedAt = serverTimestamp();
             updateData.orderedBy = state.userId;
             updateData.orderedByEmail = userEmail;
+            updateData.paymentStatus = liveReq.paymentStatus || 'Unpaid';
+            updateData.paymentDueDate = liveReq.paymentDueDate || estimatedDueDate;
         }
 
-        await setDoc(reqDocRef, updateData, { merge: true });
-        if (targetStatus === 'Ordered') {
-            const vendorIdsToBump = [...new Set([vendorId, ...vendorsList.map(v => v.vendorId)].filter(Boolean))];
-            for (const vid of vendorIdsToBump) {
-                try {
-                    await updateDoc(doc(state.db, 'vendors', vid), {
-                        orderCount: increment(1),
-                        lastOrderAt: serverTimestamp()
-                    });
-                } catch (_) {
-                    // ignore optional vendor stats failure
+        const commitOrder = async () => {
+            showLoadingOverlay();
+            try {
+                await setDoc(reqDocRef, updateData, { merge: true });
+                if (targetStatus === 'Ordered') {
+                    const vendorIdsToBump = [...new Set([vendorId, ...vendorsList.map(v => v.vendorId)].filter(Boolean))];
+                    for (const vid of vendorIdsToBump) {
+                        try {
+                            await updateDoc(doc(state.db, 'vendors', vid), {
+                                orderCount: increment(1),
+                                lastOrderAt: serverTimestamp()
+                            });
+                        } catch (_) {
+                            // ignore optional vendor stats failure
+                        }
+                    }
                 }
-            }
-        }
-        hideOrderPOModal();
-        patchRequestInCaches(reqId, { ...updateData, orderedAt: new Date() });
-        renderApprovals(state.allRequestsCache);
-        updateSidebarBadges();
-        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
-        renderDashboard(state.allRequestsCache);
-        updateStats(state.allRequestsCache, null);
-        applyReportFilters();
+                hideOrderPOModal();
+                patchRequestInCaches(reqId, { ...updateData, orderedAt: new Date() });
+                if (targetStatus === 'Ordered' && isCreditTerm && Array.isArray(state.unpaidCreditsCache) && !state.unpaidCreditsCache.some(r => r.id === reqId)) {
+                    state.unpaidCreditsCache.push({ ...liveReq, ...updateData, orderedAt: new Date() });
+                    state.allRequestsCache = rebuildMergedRequestsCache(state);
+                }
+                renderApprovals(state.allRequestsCache);
+                updateSidebarBadges();
+                renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+                renderDashboard(state.allRequestsCache);
+                renderUnpaidCreditsBanner(state.allRequestsCache);
+                renderVendorsTable(state.vendorsCache, document.getElementById('vendors-search')?.value || '');
+                updateStats(state.allRequestsCache, null);
+                applyReportFilters();
 
-        if (targetStatus === 'Qty Consent Pending') {
-            showNotification(`Shortage permission requested from ${liveReq.department || 'requester'} (${shortageSummary}). GM & Finance notified.`);
-            if (liveReq.createdBy) {
-                await createInAppNotification({
-                    recipientRole: null,
-                    recipientUserId: liveReq.createdBy,
-                    title: 'Permission Needed: Cash / Stock Shortage',
-                    message: `Only ${shortageSummary} can be purchased for PO #${reqId.substring(0, 8)} (${shortageReason}). Open My Requests to Accept reduced qty or Hold/Cancel.`,
-                    type: 'shortage_consent',
-                    requestId: reqId,
-                    requestType: 'purchase',
-                    department: liveReq.department || 'Hotel'
-                });
+                if (targetStatus === 'Qty Consent Pending') {
+                    showNotification(`Shortage permission requested from ${liveReq.department || 'requester'} (${shortageSummary}). GM & Finance notified.`);
+                    if (liveReq.createdBy) {
+                        await createInAppNotification({
+                            recipientRole: null,
+                            recipientUserId: liveReq.createdBy,
+                            title: 'Permission Needed: Cash / Stock Shortage',
+                            message: `Only ${shortageSummary} can be purchased for PO #${reqId.substring(0, 8)} (${shortageReason}). Open My Requests to Accept reduced qty or Hold/Cancel.`,
+                            type: 'shortage_consent',
+                            requestId: reqId,
+                            requestType: 'purchase',
+                            department: liveReq.department || 'Hotel'
+                        });
+                    }
+                    await createInAppNotification({
+                        recipientRole: 'General Manager',
+                        recipientRoles: ['General Manager', 'Finance Manager'],
+                        title: `Partial Purchase Alert (${liveReq.department || 'PO'})`,
+                        message: `Purchasing reported only ${shortageSummary} purchased for PO #${reqId.substring(0, 8)} due to "${shortageReason}". Waiting on requester consent.`,
+                        type: 'shortage_alert',
+                        requestId: reqId,
+                        requestType: 'purchase',
+                        department: liveReq.department || 'Hotel'
+                    });
+                } else if (targetStatus === 'Amendment Pending') {
+                    const refLabel = getDisplayRequestRef(liveReq);
+                    const msgNote = hasOverPurchase
+                        ? `Over-purchase / unit change (${overPurchaseSummary}) submitted to General Manager for approval.`
+                        : (hadUnquotedItems
+                            ? `Vendor quote (${formatMoney(totals.totalCost, cfg.currency)}) for unpriced PO submitted to General Manager for sign-off.`
+                            : `Quote change (+${evalRes.deltaPct}%) exceeds the ${evalRes.tolerancePct}% limit. Submitted to General Manager for approval.`);
+                    showNotification(msgNote);
+                    await createInAppNotification({
+                        recipientRole: 'General Manager',
+                        title: hasOverPurchase ? `Over-Purchase Approval Needed (${refLabel})` : (hadUnquotedItems ? 'PO Vendor Quote Approval Needed' : 'PO Price Amendment Approval Needed'),
+                        message: `Purchasing updated ${refLabel} (${summarySupplier}) at ${formatMoney(totals.totalCost, cfg.currency)}${hasOverPurchase ? `. Over: ${overPurchaseSummary}` : ''}${hasUnitChange ? `. Unit: ${unitChangeSummary}` : ''}${isCreditTerm ? ` [CREDIT: ${paymentTerms}]` : ''}. Note: ${amendReason}`,
+                        type: 'amendment',
+                        requestId: reqId,
+                        requestType: 'purchase',
+                        department: liveReq.department || 'Store'
+                    });
+                } else {
+                    const creditNote = isCreditTerm ? ` (CREDIT — ${paymentTerms}, Due ${estimatedDueDate})` : '';
+                    showNotification(`Order placed with ${summarySupplier}${creditNote}! Storekeeper can receive goods upon delivery.`);
+                    await createInAppNotification({
+                        recipientRole: 'Storekeeper',
+                        title: isCreditTerm ? 'Credit PO Ordered with Supplier(s)' : 'PO Ordered with Supplier(s)',
+                        message: `PO #${reqId.substring(0, 8)} ordered from ${summarySupplier}${creditNote}. Expected delivery: ${deliveryDate}. Ready to receive upon arrival.`,
+                        type: 'ordered',
+                        requestId: reqId,
+                        requestType: 'purchase',
+                        department: 'Store'
+                    });
+                    if (isCreditTerm) {
+                        const prevCount = existingCredits ? existingCredits.allUnpaid.length : 0;
+                        const prevBal = existingCredits ? existingCredits.totalUnpaidBalance : 0;
+                        const sameVendorCnt = existingCredits ? existingCredits.sameVendorUnpaid.length : 0;
+                        const titlePrefix = prevCount > 0 ? 'Additional Unpaid Credit PO Placed' : 'Credit Purchase Placed';
+                        const priorMsg = prevCount > 0
+                            ? ` Note: ${prevCount} other unpaid credit PO(s) already open (${formatMoney(prevBal, cfg.currency)}${sameVendorCnt > 0 ? `, ${sameVendorCnt} with same vendor` : ''}).`
+                            : '';
+                        await createInAppNotification({
+                            recipientRole: 'General Manager',
+                            recipientRoles: ['General Manager', 'Finance Manager'],
+                            title: `${titlePrefix} (${getDisplayRequestRef(liveReq)})`,
+                            message: `Purchasing placed ${getDisplayRequestRef(liveReq)} on CREDIT (${paymentTerms}, Due ${estimatedDueDate}) with ${summarySupplier} for ${formatMoney(totals.totalCost, cfg.currency)}.${priorMsg}`,
+                            type: 'credit_alert',
+                            requestId: reqId,
+                            requestType: 'purchase',
+                            department: liveReq.department || 'Store'
+                        });
+                    }
+                    if (evalRes.isChanged) {
+                        const sign = evalRes.deltaAmount > 0 ? '+' : '';
+                        await createInAppNotification({
+                            recipientRole: 'General Manager',
+                            recipientRoles: ['General Manager', 'Finance Manager'],
+                            title: evalRes.isIncrease ? 'PO Ordered With Price Adjustment' : 'PO Ordered With Cost Savings',
+                            message: `PO #${reqId.substring(0, 8)} ordered (${summarySupplier}) at ${formatMoney(totals.totalCost, cfg.currency)} (${sign}${evalRes.deltaPct}% vs est. ${formatMoney(origEstimateTotal, cfg.currency)}). Reason: ${amendReason}`,
+                            type: 'amendment',
+                            requestId: reqId,
+                            requestType: 'purchase',
+                            department: liveReq.department || 'Store'
+                        });
+                    }
+                }
+            } catch (error) {
+                console.error("Error marking PO as ordered:", error);
+                showNotification("Failed to update purchase order.", true);
+            } finally {
+                hideLoadingOverlay();
             }
-            await createInAppNotification({
-                recipientRole: 'General Manager',
-                recipientRoles: ['General Manager', 'Finance Manager'],
-                title: `Partial Purchase Alert (${liveReq.department || 'PO'})`,
-                message: `Purchasing reported only ${shortageSummary} purchased for PO #${reqId.substring(0, 8)} due to "${shortageReason}". Waiting on requester consent.`,
-                type: 'shortage_alert',
-                requestId: reqId,
-                requestType: 'purchase',
-                department: liveReq.department || 'Hotel'
-            });
-        } else if (targetStatus === 'Amendment Pending') {
-            const refLabel = getDisplayRequestRef(liveReq);
-            const msgNote = hasOverPurchase
-                ? `Over-purchase / unit change (${overPurchaseSummary}) submitted to General Manager for approval.`
-                : (hadUnquotedItems
-                    ? `Vendor quote (${formatMoney(totals.totalCost, cfg.currency)}) for unpriced PO submitted to General Manager for sign-off.`
-                    : `Quote change (+${evalRes.deltaPct}%) exceeds the ${evalRes.tolerancePct}% limit. Submitted to General Manager for approval.`);
-            showNotification(msgNote);
-            await createInAppNotification({
-                recipientRole: 'General Manager',
-                title: hasOverPurchase ? `Over-Purchase Approval Needed (${refLabel})` : (hadUnquotedItems ? 'PO Vendor Quote Approval Needed' : 'PO Price Amendment Approval Needed'),
-                message: `Purchasing updated ${refLabel} (${summarySupplier}) at ${formatMoney(totals.totalCost, cfg.currency)}${hasOverPurchase ? `. Over: ${overPurchaseSummary}` : ''}${hasUnitChange ? `. Unit: ${unitChangeSummary}` : ''}. Note: ${amendReason}`,
-                type: 'amendment',
-                requestId: reqId,
-                requestType: 'purchase',
-                department: liveReq.department || 'Store'
-            });
-        } else {
-            showNotification(`Order placed with ${summarySupplier}! Storekeeper can receive goods upon delivery.`);
-            await createInAppNotification({
-                recipientRole: 'Storekeeper',
-                title: 'PO Ordered with Supplier(s)',
-                message: `PO #${reqId.substring(0, 8)} ordered from ${summarySupplier}. Expected delivery: ${deliveryDate}. Ready to receive upon arrival.`,
-                type: 'ordered',
-                requestId: reqId,
-                requestType: 'purchase',
-                department: 'Store'
-            });
-            if (evalRes.isChanged) {
-                const sign = evalRes.deltaAmount > 0 ? '+' : '';
-                await createInAppNotification({
-                    recipientRole: 'General Manager',
-                    recipientRoles: ['General Manager', 'Finance Manager'],
-                    title: evalRes.isIncrease ? 'PO Ordered With Price Adjustment' : 'PO Ordered With Cost Savings',
-                    message: `PO #${reqId.substring(0, 8)} ordered (${summarySupplier}) at ${formatMoney(totals.totalCost, cfg.currency)} (${sign}${evalRes.deltaPct}% vs est. ${formatMoney(origEstimateTotal, cfg.currency)}). Reason: ${amendReason}`,
-                    type: 'amendment',
-                    requestId: reqId,
-                    requestType: 'purchase',
-                    department: liveReq.department || 'Store'
+        };
+
+        if (isCreditTerm && existingCredits && existingCredits.allUnpaid.length > 0) {
+            hideLoadingOverlay();
+            const lines = [];
+            lines.push(`CREDIT PURCHASE WARNING (${paymentTerms})`);
+            lines.push('');
+            if (existingCredits.sameVendorUnpaid.length > 0) {
+                lines.push(`Same vendor already has ${existingCredits.sameVendorUnpaid.length} unpaid credit PO(s) (${formatMoney(existingCredits.sameVendorBalance, cfg.currency)}):`);
+                existingCredits.sameVendorUnpaid.slice(0, 4).forEach(r => {
+                    lines.push(`• ${r.ref} — ${r.supplier}: ${formatMoney(r.balanceDue, cfg.currency)} (Due ${r.dueDate || 'N/A'}${r.isOverdue ? ' • OVERDUE' : ''})`);
                 });
+                if (existingCredits.sameVendorUnpaid.length > 4) lines.push(`• +${existingCredits.sameVendorUnpaid.length - 4} more`);
+                lines.push('');
             }
+            if (existingCredits.otherVendorUnpaid.length > 0) {
+                lines.push(`Other unpaid credit POs open: ${existingCredits.otherVendorUnpaid.length} (${formatMoney(roundQty(existingCredits.totalUnpaidBalance - existingCredits.sameVendorBalance, 2), cfg.currency)}${existingCredits.overdueCount > 0 ? ` • ${existingCredits.overdueCount} overdue hotel-wide` : ''})`);
+                existingCredits.otherVendorUnpaid.slice(0, 3).forEach(r => {
+                    lines.push(`• ${r.ref} — ${r.supplier}: ${formatMoney(r.balanceDue, cfg.currency)}`);
+                });
+                if (existingCredits.otherVendorUnpaid.length > 3) lines.push(`• +${existingCredits.otherVendorUnpaid.length - 3} more`);
+                lines.push('');
+            }
+            lines.push('Do you still want to proceed and place this credit purchase?');
+            showConfirmModal(lines.join('\n'), () => {
+                commitOrder();
+            });
+            return;
         }
+
+        await commitOrder();
     } catch (error) {
         console.error("Error marking PO as ordered:", error);
         showNotification("Failed to update purchase order.", true);
@@ -1534,6 +1613,9 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
                         patch.orderedAt = serverTimestamp();
                         patch.orderedBy = live.shortageProposedBy || state.userId || '';
                         patch.orderedByEmail = live.shortageProposedByEmail || userEmail;
+                        patch.isCreditPurchase = Boolean(live.isCreditPurchase) || isCreditPaymentTerm(live.paymentTerms);
+                        patch.paymentStatus = live.paymentStatus || 'Unpaid';
+                        patch.paymentDueDate = live.paymentDueDate || computePaymentDueDateIso(new Date(), live.paymentTerms);
                     }
                     tx.update(reqDocRef, patch);
                     return { live, nextStatus };
@@ -2177,7 +2259,10 @@ export async function handleReceiveGoodsSubmit(e) {
                 lastReceivedByEmail: state.auth?.currentUser?.email || 'Storekeeper',
                 deliveryNote: invoice || '',
                 receiveNotes: receiveNotes || '',
-                received: allFulfilled
+                received: allFulfilled,
+                isCreditPurchase: Boolean(reqData.isCreditPurchase) || isCreditPaymentTerm(reqData.paymentTerms),
+                paymentStatus: reqData.paymentStatus || 'Unpaid',
+                paymentDueDate: reqData.paymentDueDate || computePaymentDueDateIso(reqData.orderedAt || new Date(), reqData.paymentTerms)
             };
             if (directIssue) {
                 reqUpdatePayload.lastIssuedAt = serverTimestamp();
@@ -3033,7 +3118,9 @@ export function downloadRequestVoucherPdf(requestId) {
             ['Required By:', req.requiredBy || 'N/A', isPO ? (vendorsList.length > 1 ? 'Vendors:' : 'Supplier:') : 'Issued To:', supplierLabel]
         ];
         if (isPO && (req.supplierTin || req.paymentTerms)) {
-            metaRows.push(['Supplier TIN:', req.supplierTin || 'N/A', 'Payment Terms:', normalizePaymentTerm(req.paymentTerms)]);
+            const normTerms = normalizePaymentTerm(req.paymentTerms);
+            const termsLabel = (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(normTerms)) ? `${normTerms} [CREDIT]` : normTerms;
+            metaRows.push(['Supplier TIN:', req.supplierTin || 'N/A', 'Payment Terms:', termsLabel]);
         }
         if (isPO && (req.orderRef || req.deliveryNote || req.lastIssuedRecipient)) {
             metaRows.push(['Order Ref:', req.orderRef || 'N/A', req.lastIssuedRecipient ? 'Issued To:' : 'Delivery Inv #:', req.lastIssuedRecipient || req.deliveryNote || 'Pending']);
@@ -3228,10 +3315,12 @@ export function downloadGrnPdf(requestId) {
         }
 
         const receivedDate = req.lastReceivedAt?.toDate ? req.lastReceivedAt.toDate().toLocaleString() : new Date().toLocaleString();
+        const grnNormTerms = normalizePaymentTerm(req.paymentTerms);
+        const grnTermsLabel = (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(grnNormTerms)) ? `${grnNormTerms} [CREDIT]` : grnNormTerms;
         const metaRows = [
             ['PO Reference:', `#${req.id.substring(0, 8).toUpperCase()}`, 'Date Received:', receivedDate],
             ['Supplier:', req.supplier || 'Vendor', 'Supplier TIN:', req.supplierTin || 'N/A'],
-            ['Delivery Note / Inv #:', req.deliveryNote || 'N/A', 'Payment Terms:', normalizePaymentTerm(req.paymentTerms)],
+            ['Delivery Note / Inv #:', req.deliveryNote || 'N/A', 'Payment Terms:', grnTermsLabel],
             ['Received By:', req.lastReceivedByEmail || 'Storekeeper', 'Ordered By:', req.orderedByEmail || req.createdByEmail || 'N/A']
         ];
 
@@ -3364,6 +3453,14 @@ export async function handleRecordPaymentSubmit(e) {
         });
         hideRecordPaymentModal();
         patchRequestInCaches(reqId, patch);
+        if (patch.paymentStatus === 'Paid' && Array.isArray(state.unpaidCreditsCache)) {
+            state.unpaidCreditsCache = state.unpaidCreditsCache.filter(r => r.id !== reqId);
+            state.allRequestsCache = rebuildMergedRequestsCache(state);
+        }
+        renderUnpaidCreditsBanner(state.allRequestsCache);
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderVendorsTable(state.vendorsCache, document.getElementById('vendors-search')?.value || '');
+        applyReportFilters();
         const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
         if (updatedReq) showRequestDetailsModal(updatedReq);
         showNotification(`Payment of ${formatMoney(amount, getHotelSettings().currency)} recorded (${patch.paymentStatus}).`);

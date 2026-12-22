@@ -63,6 +63,9 @@ import {
     validateSafeAttachmentUrl,
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
+    isCreditPaymentTerm,
+    isUnpaidCreditPO,
+    findUnpaidCreditPOs,
     matchesPaymentStatusFilter,
     computeApPaymentAnalytics,
     ATTACHMENT_MAX_BYTES,
@@ -178,8 +181,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.15.2) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.15.2';
+// 5. Verify cache-buster consistency (?v=3.16.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.16.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -699,7 +702,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.15.2`), 'sw.js cache version must match 3.15.2');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.16.0`), 'sw.js cache version must match 3.16.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -768,6 +771,9 @@ assert.deepEqual(apStats, {
     partialCount: 1,
     paidCount: 1,
     overdueCount: 2,
+    creditCount: 0,
+    unpaidCreditCount: 0,
+    unpaidCreditBalance: 0,
     totalNetPayable: 2500,
     totalPaid: 1300,
     totalBalanceDue: 1200,
@@ -951,6 +957,74 @@ assert.equal(boughtLine.lineTotal, 420);
 assert.ok(uiSrc.includes('order-po-bought-cb') && uiSrc.includes('order-po-toggle-all-bought'), 'Place Order modal must expose Bought / Not Bought checkboxes');
 assert.ok(uiSrc.includes('data-not-bought='), 'Receive Goods modal must visually skip Not Bought lines');
 assert.ok(actionsSrc.includes('resolvePoLineSelection(') && actionsSrc.includes('notPurchased: false'), 'actions.js must persist notPurchased and clear it on Hold (Full Qty)');
+
+// v3.16.0 Credit Purchase Visibility & Unpaid Credit Alerts
+assert.equal(isCreditPaymentTerm('Cash on Delivery'), false);
+assert.equal(isCreditPaymentTerm('Advance Payment'), false);
+assert.equal(isCreditPaymentTerm('Petty Cash Reimbursement'), false);
+assert.equal(isCreditPaymentTerm('Pay Within 7 Days'), true);
+assert.equal(isCreditPaymentTerm('Pay Within 30 Days'), true);
+assert.equal(isCreditPaymentTerm('Monthly Credit (End of Month)'), true);
+assert.equal(isCreditPaymentTerm('Bank Transfer on Invoice'), true);
+assert.equal(isCreditPaymentTerm('Net 30'), true);
+
+const refToday = new Date(2026, 11, 22); // 2026-12-22
+const sampleCredits = [
+    {
+        id: 'po-cr-1', requestNumber: 'PO-2026-0010', requestType: 'Purchase Order', status: 'Received',
+        vendorId: 'v-a', supplier: 'Bole Foods', paymentTerms: 'Pay Within 15 Days', paymentDueDate: '2026-12-10',
+        totalCost: 5000, paidAmount: 0, isCreditPurchase: true
+    },
+    {
+        id: 'po-cr-2', requestNumber: 'PO-2026-0015', requestType: 'Purchase Order', status: 'Ordered',
+        vendorId: 'v-b', supplier: 'Abyssinia Dairy', paymentTerms: 'Monthly Credit (End of Month)', paymentDueDate: '2026-12-31',
+        totalCost: 3000, paidAmount: 1000, isCreditPurchase: true
+    },
+    {
+        id: 'po-cr-paid', requestNumber: 'PO-2026-0008', requestType: 'Purchase Order', status: 'Received',
+        vendorId: 'v-a', supplier: 'Bole Foods', paymentTerms: 'Pay Within 30 Days',
+        totalCost: 2000, paidAmount: 2000, isCreditPurchase: true
+    },
+    {
+        id: 'po-cash', requestNumber: 'PO-2026-0016', requestType: 'Purchase Order', status: 'Ordered',
+        vendorId: 'v-a', supplier: 'Bole Foods', paymentTerms: 'Cash on Delivery',
+        totalCost: 1500, paidAmount: 0
+    }
+];
+assert.equal(isUnpaidCreditPO(sampleCredits[0], refToday), true);
+assert.equal(isUnpaidCreditPO(sampleCredits[1], refToday), true);
+assert.equal(isUnpaidCreditPO(sampleCredits[2], refToday), false);
+assert.equal(isUnpaidCreditPO(sampleCredits[3], refToday), false);
+assert.equal(matchesPaymentStatusFilter(sampleCredits[0], 'CreditUnpaid', refToday), true);
+assert.equal(matchesPaymentStatusFilter(sampleCredits[2], 'CreditUnpaid', refToday), false);
+assert.equal(matchesPaymentStatusFilter(sampleCredits[2], 'Credit', refToday), true);
+assert.equal(matchesPaymentStatusFilter(sampleCredits[3], 'Credit', refToday), false);
+
+const creditSearch = findUnpaidCreditPOs(sampleCredits, {
+    excludeRequestId: 'po-new',
+    vendorIds: ['v-a'],
+    vendorNames: ['Bole Foods'],
+    refDate: refToday
+});
+assert.equal(creditSearch.allUnpaid.length, 2);
+assert.equal(creditSearch.sameVendorUnpaid.length, 1);
+assert.equal(creditSearch.sameVendorUnpaid[0].ref, 'PO-2026-0010');
+assert.equal(creditSearch.sameVendorBalance, 5000);
+assert.equal(creditSearch.otherVendorUnpaid.length, 1);
+assert.equal(creditSearch.totalUnpaidBalance, 7000);
+assert.equal(creditSearch.overdueCount, 1);
+assert.equal(creditSearch.overdueBalance, 5000);
+assert.equal(creditSearch.allUnpaid[0].isOverdue, true, 'Overdue credit PO must sort first');
+
+const creditAnalytics = computeApPaymentAnalytics(sampleCredits, refToday);
+assert.equal(creditAnalytics.creditCount, 3);
+assert.equal(creditAnalytics.unpaidCreditCount, 2);
+assert.equal(creditAnalytics.unpaidCreditBalance, 7000);
+
+assert.ok(uiSrc.includes('order-po-credit-warning') && uiSrc.includes('renderUnpaidCreditsBanner'), 'ui.js must render live credit warnings and unpaid credits banner');
+assert.ok(actionsSrc.includes('findUnpaidCreditPOs(') && actionsSrc.includes("type: 'credit_alert'"), 'actions.js must warn/confirm and alert GM & Finance on credit purchases');
+assert.ok(authSrc.includes('unpaidCreditsCache') && authSrc.includes("where('paymentStatus', 'in', ['Unpaid', 'Partially Paid'])"), 'auth.js must keep a bounded live listener for open unpaid credits');
+assert.ok(indexHtml.includes('id="unpaid-credits-banner"') && indexHtml.includes('value="CreditUnpaid"'), 'index.html must expose unpaid credits banner and filter option');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');

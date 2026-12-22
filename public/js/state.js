@@ -39,6 +39,7 @@ const state = {
     // Firestore bounded live queues + user-selected Date Range caches (Spark Plan read guard)
     requestsPageSize: 150,
     activeRequestsCache: [],
+    unpaidCreditsCache: [],
     monthRequestsCache: [],
     myRequestsRangeCache: [],
     myRequestsRangeLoaded: false,
@@ -142,6 +143,7 @@ export function mergePaginatedCache(liveRows = [], olderRows = []) {
 export function rebuildMergedRequestsCache(s = state) {
     const sets = [
         s.activeRequestsCache || [],
+        s.unpaidCreditsCache || [],
         s.monthRequestsCache || [],
         s.myRequestsRangeCache || [],
         s.reportsRangeCache || [],
@@ -175,6 +177,7 @@ export function patchRequestInCaches(reqId, patch = {}, s = state) {
         }
     };
     applyPatch(s.activeRequestsCache);
+    applyPatch(s.unpaidCreditsCache);
     applyPatch(s.monthRequestsCache);
     applyPatch(s.myRequestsRangeCache);
     applyPatch(s.reportsRangeCache);

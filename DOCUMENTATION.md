@@ -1,15 +1,15 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.15.2`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.16.0`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.15.2`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.16.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
 
 ---
 
 ## 1. System Architecture & Technology Stack
 
 ### Frontend & Mobile Shell
-* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.15.2`) and live RBAC listener re-scoping in `auth.js`.
+* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.16.0`) and live RBAC listener re-scoping in `auth.js`.
 * **Accessible Responsive UI:**
   * Desktop (`>= 1024px`): Persistent collapsible `#app-sidebar` rail (`256px` expanded / `76px` compact icon rail, saved in `localStorage`) with semantic `<aside>` / `<nav>`, grouped links (`Workspace`, `Operations`, `Administration`), `.nav-label` spans, `aria-current="page"`, and `:focus-visible` outlines.
   * Tablet/Phone (`< 1024px`): Accessible slide-over drawer with interactive `#sidebar-backdrop`, `Escape` key handler + focus restoration, body scroll lock, and `< 768px` quick bottom navigation bar.
@@ -92,7 +92,8 @@ Centralized constants and shared pure business logic reside in `public/js/config
 * **Spark Date-Range & Read Guard Helpers:** `ACTIVE_WORKFLOW_STATUSES`, `SPARK_QUERY_LIMITS`, `getPresetDateRangeIso`, `validateDateRangeBounds`, `filterRequestsByDateRange` (bounds Dashboard, Orders, Reports, Stock Log & Reconciliation reads within Spark free quota)
 * **Strict Unit, Catalog Price, Date & Cancel Helpers:** `getLockedStoreUnit`, `isUnitValidForStoreItem`, `resolveRequestItemUnitPrice`, `getLocalDateIsoString`, `isRequiredByDateValid`, `buildCancelRequestPayload`
 * **DB-Level Notification Privacy & Hosting Hygiene:** `buildNotificationAudience` (`visibleTo` tags enforced in `firestore.rules` + composite index `(visibleTo CONTAINS, createdAt DESC)`); `firebase.json` excludes `**/*.log`.
-* **Budget Rollups, Request Cloning & App Shell SW:** `computeMonthlyBudgetSpendMap`, `buildDuplicateRequestDraft`, `duplicateRequestToForm`, `handleSyncBudgetYearSpend`, network-first `public/sw.js` (`hotel-po-shell-v3.15.2`), and optional `android/key.properties` release signing in `android/app/build.gradle`.
+* **Budget Rollups, Request Cloning & App Shell SW:** `computeMonthlyBudgetSpendMap`, `buildDuplicateRequestDraft`, `duplicateRequestToForm`, `handleSyncBudgetYearSpend`, network-first `public/sw.js` (`hotel-po-shell-v3.16.0`), and optional `android/key.properties` release signing in `android/app/build.gradle`.
+* **Credit Purchase Visibility & Unpaid Credit Alerts (`v3.16.0`):** `CREDIT_PAYMENT_TERMS`, `isCreditPaymentTerm`, `isUnpaidCreditPO`, `findUnpaidCreditPOs`, `Credit` / `CreditUnpaid` filters in `matchesPaymentStatusFilter`, `creditCount` / `unpaidCreditCount` / `unpaidCreditBalance` in `computeApPaymentAnalytics`, Spark-safe `unpaidCreditsCache` live listener (`where('paymentStatus', 'in', ['Unpaid', 'Partially Paid'])`, `limit(100)`), `renderUnpaidCreditsBanner`, `buildCreditBadgeHtml`, `#order-po-credit-warning` live vendor/hotel alert, `showConfirmModal` safeguard in `handleMarkAsOrdered`, GM & Finance `credit_alert` notifications, and `[CREDIT]` markers on PO/GRN PDFs.
 * **Mark Unbought PO Items (`v3.15.2`):** `resolvePoLineSelection`, `.order-po-bought-cb` / `#order-po-toggle-all-bought` inside `showOrderPOModal`, preserving reference prices while setting `notPurchased: true` & `quantity: 0` (routing to `Qty Consent Pending` for dept/GM review; cleared on **Hold (Full Qty)**; skipped cleanly in `showReceiveGoodsModal`, `handleReceiveGoodsSubmit`, `renderApprovals`, `showRequestDetailsModal`, PO/GRN PDFs, and CSV exports).
 * **Flexible PO Purchase Units, Selectable Conversion Measure & Over-Purchase (`v3.15.1`):** `evaluatePoOrderLineVariance`, `resolveFactorToBaseUnit`, `.order-po-unit-select` / `.order-po-factor-input` / `.order-po-factor-unit-select` / `.order-po-factor-unit-custom` inside `showOrderPOModal` (converting e.g. `500 Gram → 0.5 Kg`, `250 ml → 0.25 Liter`, persisting `factorValue` & `factorUnit`), over-purchase escalation to `Amendment Pending` (with `hasOverPurchase`, `overPurchaseSummary`, `hasUnitChange`, `unitChangeSummary` shown inside GM Approvals), and automatic `conversionFactor` propagation through `handleReceiveGoodsSubmit` and `handleIssueRequisitionSubmit`.
 * **v3.14.0 Enterprise Gap Closure:** `.github/workflows/ci.yml` + `npm test`, pinned SHA-384 SRI hashes on static CDNs (Font Awesome `6.4.0`, Chart.js `4.4.8`, jsPDF `2.5.1`, AutoTable `3.8.2`), sequential monotonic `counters/requests_<year>` (`PO-YYYY-NNNN` / `REQ-YYYY-NNNN`), Cloudinary direct attachments (`settings/attachments`, `uploadAttachmentToCloudinary`, `validateAttachmentFile`), optional Budget Carryover (`computeBudgetCarryoverAmount`, `handleApplyBudgetCarryover`), Auto-Replenishment Draft PO (`computeReplenishmentSuggestions`, `handleGenerateReplenishmentPO`), terminal Request Archival (`isRequestArchivable`, `handleToggleArchiveRequest`, `handleBulkArchiveRequests`), and optional EmailJS + `mailto:` alerts (`settings/email`, `buildEmailNotificationPayload`, `buildMailtoHref`).
@@ -106,4 +107,4 @@ firebase deploy --only "hosting,firestore:rules,firestore:indexes"
 
 ---
 
-*Technical Documentation updated for v3.15.2 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.16.0 — Hotel PO System (`purchase-70a3f`).*

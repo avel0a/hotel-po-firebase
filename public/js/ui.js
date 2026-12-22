@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.15.2';
-import { doc, getDoc } from './firebase.js?v=3.15.2';
+import state from './state.js?v=3.16.0';
+import { doc, getDoc } from './firebase.js?v=3.16.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -20,10 +20,120 @@ import {
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid,
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
-    isApTrackablePO, matchesPaymentStatusFilter, computeApPaymentAnalytics,
+    isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
-} from './config.js?v=3.15.2';
+} from './config.js?v=3.16.0';
+
+function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
+    if (!req || !isPurchaseRequest(req)) return '';
+    const isCredit = Boolean(req.isCreditPurchase) || isCreditPaymentTerm(req.paymentTerms);
+    if (!isCredit) return '';
+    const summary = paySummary || (isApTrackablePO(req) ? computePaymentSummary(req) : null);
+    const termsLabel = normalizePaymentTerm(req.paymentTerms);
+    let label = 'CREDIT';
+    let cls = 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700';
+    let icon = 'fa-credit-card';
+    if (summary) {
+        if (summary.paymentStatus === 'Paid') {
+            label = compact ? 'CREDIT PAID' : 'CREDIT • PAID';
+            cls = 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700';
+            icon = 'fa-check-circle';
+        } else if (summary.isOverdue) {
+            label = compact ? 'CREDIT LATE' : 'CREDIT • OVERDUE';
+            cls = 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200 border-rose-400 dark:border-rose-700';
+            icon = 'fa-exclamation-triangle';
+        } else if (summary.paymentStatus === 'Partially Paid') {
+            label = compact ? 'CREDIT PART' : 'CREDIT • PARTIAL';
+            cls = 'bg-orange-100 text-orange-900 dark:bg-orange-900/50 dark:text-orange-200 border-orange-300 dark:border-orange-700';
+        } else {
+            label = compact ? 'CREDIT DUE' : 'CREDIT • UNPAID';
+            cls = 'bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border-amber-400 dark:border-amber-600';
+        }
+    }
+    const sizeCls = compact ? 'px-1.5 py-0.5 text-[9px]' : 'px-2 py-0.5 text-[10px]';
+    const titleParts = [`Credit Purchase: ${termsLabel}`];
+    if (summary) {
+        titleParts.push(`Balance: ${money(summary.balanceDue)}`);
+        if (summary.dueDate) titleParts.push(`Due: ${summary.dueDate}`);
+    }
+    return `<span class="inline-flex items-center gap-1 rounded-full border font-bold whitespace-nowrap ${sizeCls} ${cls}" title="${escapeHtml(titleParts.join(' | '))}"><i class="fas ${icon} text-[9px]" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
+}
+
+/**
+ * Renders the hotel-wide open unpaid credits alert banner on Dashboard and Orders.
+ * Uses only in-memory caches (populated by the bounded live unpaid-credits listener).
+ */
+export function renderUnpaidCreditsBanner(requests = state.allRequestsCache || []) {
+    const dashEl = document.getElementById('unpaid-credits-banner');
+    const ordersEl = document.getElementById('my-requests-credits-banner');
+    if (!dashEl && !ordersEl) return;
+
+    const canSeeCredits = canUserViewAllRequests(state.userRole) ||
+        hasPermission(state.userRole, 'manage_payments') ||
+        hasPermission(state.userRole, 'place_purchase_orders');
+
+    if (!canSeeCredits) {
+        if (dashEl) { dashEl.classList.add('hidden'); dashEl.innerHTML = ''; }
+        if (ordersEl) { ordersEl.classList.add('hidden'); ordersEl.innerHTML = ''; }
+        return;
+    }
+
+    const info = findUnpaidCreditPOs(requests);
+    if (info.allUnpaid.length === 0) {
+        if (dashEl) { dashEl.classList.add('hidden'); dashEl.innerHTML = ''; }
+        if (ordersEl) { ordersEl.classList.add('hidden'); ordersEl.innerHTML = ''; }
+        return;
+    }
+
+    const hasOverdue = info.overdueCount > 0;
+    const wrapCls = hasOverdue
+        ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
+        : 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100';
+    const iconCls = hasOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400';
+    const countLabel = `${info.allUnpaid.length} Unpaid Credit Purchase${info.allUnpaid.length === 1 ? '' : 's'}`;
+    const overdueChip = hasOverdue
+        ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">${info.overdueCount} OVERDUE (${money(info.overdueBalance)})</span>`
+        : '';
+
+    const renderChip = (row) => {
+        const chipCls = row.isOverdue
+            ? 'bg-white/90 dark:bg-gray-800 border-rose-300 dark:border-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/40'
+            : 'bg-white/90 dark:bg-gray-800 border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/40';
+        return `<button type="button" class="view-request-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors shadow-sm ${chipCls}" data-id="${escapeHtml(row.id)}" title="Open PO details and record payment">
+            <span class="font-mono">${escapeHtml(row.ref)}</span>
+            <span class="text-gray-600 dark:text-gray-300 truncate max-w-[130px]">${escapeHtml(row.supplier)}</span>
+            <strong class="${row.isOverdue ? 'text-rose-700 dark:text-rose-300' : 'text-amber-800 dark:text-amber-200'}">${money(row.balanceDue)}</strong>
+            ${row.dueDate ? `<span class="text-[10px] ${row.isOverdue ? 'text-rose-600 font-bold' : 'text-gray-500 dark:text-gray-400'}">${row.isOverdue ? 'LATE ' : 'Due '}${escapeHtml(row.dueDate)}</span>` : ''}
+        </button>`;
+    };
+
+    const topChips = info.allUnpaid.slice(0, 4).map(renderChip).join('');
+    const extraChips = info.allUnpaid.slice(4).map(renderChip).join('');
+    const moreBlock = info.allUnpaid.length > 4
+        ? `<details class="mt-2">
+               <summary class="text-[11px] font-semibold cursor-pointer underline">Show all ${info.allUnpaid.length} unpaid credit POs</summary>
+               <div class="flex flex-wrap gap-1.5 mt-2">${extraChips}</div>
+           </details>`
+        : '';
+
+    const html = `
+        <div class="rounded-xl border-2 p-3.5 sm:p-4 shadow-sm ${wrapCls}">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-bold">
+                    <i class="fas fa-credit-card ${iconCls}" aria-hidden="true"></i>
+                    <span>${escapeHtml(countLabel)} — Total Balance: ${money(info.totalUnpaidBalance)}</span>
+                    ${overdueChip}
+                </div>
+                <span class="text-[11px] opacity-80">Click any PO below to view details or record payment</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 mt-2.5">${topChips}</div>
+            ${moreBlock}
+        </div>
+    `;
+    if (dashEl) { dashEl.innerHTML = html; dashEl.classList.remove('hidden'); }
+    if (ordersEl) { ordersEl.innerHTML = html; ordersEl.classList.remove('hidden'); }
+}
 
 function buildApBadgeHtml(paySummary, { compact = false } = {}) {
     if (!paySummary) return '';
@@ -1941,6 +2051,8 @@ export function showOrderPOModal(req) {
                     </div>
                 </div>
 
+                <div id="order-po-credit-warning" class="hidden p-3 rounded-lg border text-xs space-y-1.5"></div>
+
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
@@ -2330,6 +2442,68 @@ export function showOrderPOModal(req) {
                 submitBtn.className = 'px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold rounded-md transition-colors shadow';
             }
         }
+
+        const creditWarnEl = document.getElementById('order-po-credit-warning');
+        if (creditWarnEl) {
+            const selTerms = normalizePaymentTerm(document.getElementById('order-po-payment-terms')?.value);
+            const isCreditTerm = isCreditPaymentTerm(selTerms);
+            const selVendorIds = [];
+            const selVendorNames = [];
+            const hdrVid = (document.getElementById('order-po-vendor-id')?.value || '').trim();
+            const hdrName = (document.getElementById('order-po-supplier')?.value || '').trim();
+            if (hdrVid) selVendorIds.push(hdrVid);
+            if (hdrName) selVendorNames.push(hdrName);
+            modal.querySelectorAll('.order-po-item-vendor-select').forEach(sel => {
+                const idx = sel.dataset.index;
+                const rowCb = modal.querySelector(`.order-po-bought-cb[data-index="${idx}"]`);
+                if (rowCb && !rowCb.checked) return;
+                if (sel.value === '__custom__') {
+                    const cName = (modal.querySelector(`.order-po-item-custom-vendor[data-index="${idx}"]`)?.value || '').trim();
+                    if (cName) selVendorNames.push(cName);
+                } else if (sel.value) {
+                    selVendorIds.push(sel.value);
+                    const optName = (sel.options[sel.selectedIndex]?.dataset?.name || '').trim();
+                    if (optName) selVendorNames.push(optName);
+                }
+            });
+            const creditInfo = findUnpaidCreditPOs(state.allRequestsCache, {
+                excludeRequestId: req.id,
+                vendorIds: selVendorIds,
+                vendorNames: selVendorNames
+            });
+            const dueIso = computePaymentDueDateIso(new Date(), selTerms);
+            const formatList = (rows) => rows.slice(0, 4).map(r =>
+                `<li><span class="font-mono font-bold">${escapeHtml(r.ref)}</span> — ${escapeHtml(r.supplier)}: <strong>${money(r.balanceDue)}</strong> (${escapeHtml(r.paymentTerms)}${r.dueDate ? `, due ${escapeHtml(r.dueDate)}` : ''})${r.isOverdue ? ' <span class="px-1 rounded bg-rose-600 text-white text-[9px] font-bold">OVERDUE</span>' : ''}</li>`
+            ).join('') + (rows.length > 4 ? `<li class="italic">+${rows.length - 4} more unpaid credit PO(s)</li>` : '');
+
+            if (isCreditTerm) {
+                const hasSame = creditInfo.sameVendorUnpaid.length > 0;
+                const hasAny = creditInfo.allUnpaid.length > 0;
+                creditWarnEl.className = hasSame
+                    ? 'p-3 rounded-lg border-2 border-rose-400 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-950 dark:text-rose-100 space-y-1.5'
+                    : (hasAny
+                        ? 'p-3 rounded-lg border-2 border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-950 dark:text-amber-100 space-y-1.5'
+                        : 'p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 space-y-1');
+                creditWarnEl.innerHTML = `
+                    <div class="font-bold flex flex-wrap items-center gap-1.5">
+                        <i class="fas fa-credit-card ${hasSame ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}"></i>
+                        <span>CREDIT PURCHASE — ${escapeHtml(selTerms)} (Est. Due: ${escapeHtml(dueIso)})</span>
+                    </div>
+                    <div class="text-[11px] opacity-90">This order will be flagged visibly as <strong>CREDIT</strong>, and <strong>GM &amp; Finance</strong> will be alerted when placed.</div>
+                    ${hasSame ? `<div class="pt-1 border-t border-rose-300/70 dark:border-rose-800"><div class="font-bold text-rose-800 dark:text-rose-200"><i class="fas fa-exclamation-triangle mr-1"></i>Warning: Same vendor already has ${creditInfo.sameVendorUnpaid.length} unpaid credit PO(s) (${money(creditInfo.sameVendorBalance)}):</div><ul class="list-disc pl-4 mt-0.5 space-y-0.5 text-[11px]">${formatList(creditInfo.sameVendorUnpaid)}</ul></div>` : ''}
+                    ${creditInfo.otherVendorUnpaid.length > 0 ? `<div class="pt-1 border-t ${hasSame ? 'border-rose-200/70 dark:border-rose-800/70' : 'border-amber-300/70 dark:border-amber-800'}"><div class="font-semibold"><i class="fas fa-info-circle mr-1"></i>${hasSame ? 'Other vendors also have' : 'Notice: There are already'} ${creditInfo.otherVendorUnpaid.length} unpaid credit PO(s) open (${money(roundQty(creditInfo.totalUnpaidBalance - creditInfo.sameVendorBalance, 2))}${creditInfo.overdueCount > 0 ? ` • ${creditInfo.overdueCount} overdue hotel-wide` : ''}):</div><ul class="list-disc pl-4 mt-0.5 space-y-0.5 text-[11px]">${formatList(creditInfo.otherVendorUnpaid)}</ul></div>` : ''}
+                    ${!hasAny ? `<div class="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold"><i class="fas fa-check-circle mr-1"></i>No other unpaid credit POs currently open.</div>` : ''}
+                `;
+                creditWarnEl.classList.remove('hidden');
+            } else if (creditInfo.sameVendorUnpaid.length > 0) {
+                creditWarnEl.className = 'p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 space-y-1';
+                creditWarnEl.innerHTML = `<div class="font-semibold"><i class="fas fa-info-circle mr-1"></i>Selected vendor has ${creditInfo.sameVendorUnpaid.length} existing unpaid credit PO(s) totaling <strong>${money(creditInfo.sameVendorBalance)}</strong>.</div>`;
+                creditWarnEl.classList.remove('hidden');
+            } else {
+                creditWarnEl.classList.add('hidden');
+                creditWarnEl.innerHTML = '';
+            }
+        }
     };
 
     modal.querySelectorAll('.order-po-bought-cb').forEach(cb => {
@@ -2425,6 +2599,7 @@ export function showOrderPOModal(req) {
     document.getElementById('order-po-discount')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-tax-rate')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-tax-included')?.addEventListener('change', refreshOrderTotals);
+    document.getElementById('order-po-payment-terms')?.addEventListener('change', refreshOrderTotals);
     document.getElementById('apply-header-vendor-all-btn')?.addEventListener('click', () => {
         modal.querySelectorAll('.order-po-item-vendor-select').forEach(sel => {
             sel.value = '';
@@ -2974,7 +3149,7 @@ export function showConfirmModal(message, onConfirm) {
     modal.innerHTML = `
         <div class="bg-white dark:bg-gray-800 dark:text-gray-100 rounded-xl shadow-xl w-full max-w-sm mx-4 max-h-[92vh] overflow-y-auto transition-colors duration-300">
             <div class="p-5 sm:p-6 text-center">
-                <p id="confirm-message" class="mb-4 text-base sm:text-lg">${escapeHtml(message)}</p>
+                <p id="confirm-message" class="mb-4 text-sm sm:text-base whitespace-pre-line text-left">${escapeHtml(message)}</p>
                 <div class="flex flex-wrap justify-center gap-3">
                     <button id="confirm-cancel-btn" class="px-5 py-2 border rounded-md text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors">Cancel</button>
                     <button id="confirm-ok-btn" class="px-5 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors">Confirm</button>
@@ -3096,6 +3271,7 @@ export function showRequestDetailsModal(req) {
                 <div class="flex items-center gap-2 font-bold text-slate-800 dark:text-gray-100">
                     <i class="fas fa-wallet text-teal-600 dark:text-teal-400"></i>
                     <span>Accounts Payable / Supplier Payment</span>
+                    ${buildCreditBadgeHtml(req, paySummary)}
                     ${buildApBadgeHtml(paySummary)}
                 </div>
                 ${canManagePayments && paySummary.balanceDue > 0.009 ? `<button type="button" class="modal-detail-action-payment-btn px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-[11px] font-semibold transition-colors"><i class="fas fa-money-bill-wave mr-1"></i>Record Payment</button>` : ''}
@@ -3167,6 +3343,7 @@ export function showRequestDetailsModal(req) {
                 <div class="flex flex-wrap items-center gap-2">
                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100">Request ${escapeHtml(getDisplayRequestRef(req))}</h3>
                     ${typeBadge}
+                    ${buildCreditBadgeHtml(req, paySummary)}
                     ${req.archived === true ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">ARCHIVED</span>' : ''}
                 </div>
                 <button id="close-request-details-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close details modal"><i class="fas fa-times"></i></button>
@@ -4562,7 +4739,8 @@ export function renderMyRequests(requests, searchTerm = '') {
             const apBalanceNote = apSummary && apSummary.balanceDue > 0.009
                 ? `<div class="text-[10px] font-semibold ${apSummary.isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-700 dark:text-amber-300'}">Due: ${money(apSummary.balanceDue)}</div>`
                 : '';
-            const apBadgeRow = apSummary ? `<div class="mt-1">${buildApBadgeHtml(apSummary, { compact: true })}</div>` : '';
+            const creditBadgeRow = buildCreditBadgeHtml(req, apSummary, { compact: true });
+            const apBadgeRow = (apSummary || creditBadgeRow) ? `<div class="mt-1 flex flex-wrap gap-1">${creditBadgeRow}${apSummary ? buildApBadgeHtml(apSummary, { compact: true }) : ''}</div>` : '';
 
             const viewBtn = `<button class="view-request-btn px-2.5 py-1 bg-hotel-accent hover:bg-blue-600 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1.5" data-id="${escapeHtml(req.id)}"><i class="fas fa-eye mr-1"></i>View</button>`;
 
@@ -4857,6 +5035,7 @@ export function renderApprovals(requests) {
                         <div class="flex flex-wrap items-center gap-2 min-w-0">
                             <span class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(req.department)}</span>
                             ${typeBanner}
+                            ${buildCreditBadgeHtml(req, null, { compact: true })}
                         </div>
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400 min-w-0">
                             <span class="break-all">Requested by: <strong class="text-gray-700 dark:text-gray-300">${escapeHtml(requestedByEmail)}</strong></span>
@@ -5145,7 +5324,7 @@ export function renderReports(requestsToRender) {
                             <i class="fas fa-wallet text-teal-600 dark:text-teal-400" aria-hidden="true"></i>
                             Accounts Payable (Supplier Payments)
                         </h3>
-                        <span class="text-[11px] font-semibold text-teal-800 dark:text-teal-300">${ap.paidCount} Paid &bull; ${ap.partialCount} Partial &bull; ${ap.unpaidCount} Unpaid${ap.overdueCount > 0 ? ` &bull; <span class="text-rose-600 dark:text-rose-400 font-bold">${ap.overdueCount} Overdue</span>` : ''}</span>
+                        <span class="text-[11px] font-semibold text-teal-800 dark:text-teal-300">${ap.paidCount} Paid &bull; ${ap.partialCount} Partial &bull; ${ap.unpaidCount} Unpaid${ap.unpaidCreditCount > 0 ? ` &bull; <span class="text-amber-700 dark:text-amber-300 font-bold">${ap.unpaidCreditCount} Open Credit (${money(ap.unpaidCreditBalance)})</span>` : ''}${ap.overdueCount > 0 ? ` &bull; <span class="text-rose-600 dark:text-rose-400 font-bold">${ap.overdueCount} Overdue</span>` : ''}</span>
                     </div>
                     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
                         <div class="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40">
@@ -5328,7 +5507,8 @@ export function renderReports(requestsToRender) {
             const apFinancialNote = apSummary
                 ? `<div class="text-[10px] mt-0.5 ${apSummary.balanceDue > 0.009 ? (apSummary.isOverdue ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-amber-700 dark:text-amber-300 font-semibold') : 'text-emerald-700 dark:text-emerald-400 font-semibold'}">${apSummary.balanceDue > 0.009 ? `Bal: ${money(apSummary.balanceDue)}` : 'Settled'}${apSummary.paidAmount > 0.009 && apSummary.balanceDue > 0.009 ? ` (Paid ${money(apSummary.paidAmount)})` : ''}</div>${apSummary.creditNoteTotal > 0.009 ? `<div class="text-[10px] text-rose-500">RTV -${money(apSummary.creditNoteTotal)}</div>` : ''}`
                 : '';
-            const apBadgeHtml = apSummary ? `<div class="mt-1">${buildApBadgeHtml(apSummary, { compact: true })}</div>` : '';
+            const creditBadgeHtml = buildCreditBadgeHtml(req, apSummary, { compact: true });
+            const apBadgeHtml = (apSummary || creditBadgeHtml) ? `<div class="mt-1 flex flex-wrap gap-1 justify-end">${creditBadgeHtml}${apSummary ? buildApBadgeHtml(apSummary, { compact: true }) : ''}</div>` : '';
             const auditTrailParts = [];
             if (req.processedByEmail) auditTrailParts.push(`Apr: ${req.processedByEmail}`);
             if (req.orderedByEmail) auditTrailParts.push(`Ord: ${req.orderedByEmail}`);
@@ -6969,8 +7149,9 @@ export function renderVendorsTable(vendors, searchTerm = '') {
     const startIdx = (state.vendorsUiPage - 1) * pageSize;
     const pageRows = list.slice(startIdx, startIdx + pageSize);
 
-    // Pre-compute PO counts by vendorId or supplier name
+    // Pre-compute PO counts & unpaid credit balances by vendorId or supplier name
     const poCountsByVendor = new Map();
+    const unpaidCreditsByVendor = new Map();
     (state.allRequestsCache || []).forEach(r => {
         if (!isPurchaseRequest(r)) return;
         if (r.vendorId) poCountsByVendor.set(r.vendorId, (poCountsByVendor.get(r.vendorId) || 0) + 1);
@@ -6978,11 +7159,35 @@ export function renderVendorsTable(vendors, searchTerm = '') {
             const k = `name:${r.supplier.trim().toLowerCase()}`;
             poCountsByVendor.set(k, (poCountsByVendor.get(k) || 0) + 1);
         }
+        if (isUnpaidCreditPO(r)) {
+            const s = computePaymentSummary(r);
+            const rVendors = extractRequestVendors(r);
+            const keys = new Set();
+            if (r.vendorId) keys.add(r.vendorId);
+            rVendors.forEach(rv => {
+                if (rv.vendorId) keys.add(rv.vendorId);
+                else if (rv.name) keys.add(`name:${rv.name.trim().toLowerCase()}`);
+            });
+            if (keys.size === 0 && r.supplier) keys.add(`name:${r.supplier.trim().toLowerCase()}`);
+            keys.forEach(k => {
+                const cur = unpaidCreditsByVendor.get(k) || { count: 0, balance: 0, overdue: false };
+                cur.count += 1;
+                cur.balance = roundQty(cur.balance + s.balanceDue, 2);
+                if (s.isOverdue) cur.overdue = true;
+                unpaidCreditsByVendor.set(k, cur);
+            });
+        }
     });
 
     tbody.innerHTML = pageRows.map(v => {
         const isActive = (v.status || 'Active') !== 'Inactive';
-        const poCount = poCountsByVendor.get(v.id) ?? poCountsByVendor.get(`name:${(v.name || '').trim().toLowerCase()}`) ?? Number(v.orderCount || 0);
+        const vNameKey = `name:${(v.name || '').trim().toLowerCase()}`;
+        const poCount = poCountsByVendor.get(v.id) ?? poCountsByVendor.get(vNameKey) ?? Number(v.orderCount || 0);
+        const normTerms = normalizePaymentTerm(v.paymentTerms);
+        const vCredit = unpaidCreditsByVendor.get(v.id) || unpaidCreditsByVendor.get(vNameKey) || null;
+        const vCreditBadge = vCredit
+            ? `<div class="mt-0.5"><span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${vCredit.overdue ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200 border border-rose-300 dark:border-rose-700' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-300 dark:border-amber-700'}"><i class="fas fa-credit-card text-[8px]"></i>${vCredit.count} Unpaid: ${money(vCredit.balance)}${vCredit.overdue ? ' LATE' : ''}</span></div>`
+            : (isCreditPaymentTerm(normTerms) ? `<div class="mt-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300">Credit Terms</div>` : '');
         const safeId = escapeHtml(v.id);
         const normRole = normalizeRole(state.userRole);
         const canDeleteVendor = normRole === 'System Administrator' || normRole === 'General Manager';
@@ -7006,7 +7211,7 @@ export function renderVendorsTable(vendors, searchTerm = '') {
                     <div class="text-gray-500 dark:text-gray-400">${escapeHtml(v.phone || '')}</div>
                 </td>
                 <td class="px-4 py-3 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300">${escapeHtml(v.category || 'General')}</td>
-                <td class="px-4 py-3 whitespace-nowrap text-xs font-semibold text-indigo-700 dark:text-indigo-300">${escapeHtml(normalizePaymentTerm(v.paymentTerms))}</td>
+                <td class="px-4 py-3 whitespace-nowrap text-xs font-semibold text-indigo-700 dark:text-indigo-300">${escapeHtml(normTerms)}${vCreditBadge}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-center text-xs font-bold text-gray-800 dark:text-gray-200">${poCount}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-xs">
                     <span class="px-2 py-0.5 rounded-full font-semibold ${isActive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200' : 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300'}">${isActive ? 'Active' : 'Inactive'}</span>
