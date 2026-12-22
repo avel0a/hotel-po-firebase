@@ -40,6 +40,7 @@ const state = {
     requestsPageSize: 150,
     activeRequestsCache: [],
     unpaidCreditsCache: [],
+    legacyCreditsCache: [],
     monthRequestsCache: [],
     myRequestsRangeCache: [],
     myRequestsRangeLoaded: false,
@@ -144,6 +145,7 @@ export function rebuildMergedRequestsCache(s = state) {
     const sets = [
         s.activeRequestsCache || [],
         s.unpaidCreditsCache || [],
+        s.legacyCreditsCache || [],
         s.monthRequestsCache || [],
         s.myRequestsRangeCache || [],
         s.reportsRangeCache || [],
@@ -178,6 +180,7 @@ export function patchRequestInCaches(reqId, patch = {}, s = state) {
     };
     applyPatch(s.activeRequestsCache);
     applyPatch(s.unpaidCreditsCache);
+    applyPatch(s.legacyCreditsCache);
     applyPatch(s.monthRequestsCache);
     applyPatch(s.myRequestsRangeCache);
     applyPatch(s.reportsRangeCache);

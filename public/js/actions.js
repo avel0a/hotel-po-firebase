@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.16.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.16.1';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -23,7 +23,7 @@ import {
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
-} from './config.js?v=3.16.0';
+} from './config.js?v=3.16.1';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -31,7 +31,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.16.0';
+} from './firebase.js?v=3.16.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -51,14 +51,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.16.0';
+} from './ui.js?v=3.16.1';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.16.0';
+} from './backup.js?v=3.16.1';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -3453,8 +3453,13 @@ export async function handleRecordPaymentSubmit(e) {
         });
         hideRecordPaymentModal();
         patchRequestInCaches(reqId, patch);
-        if (patch.paymentStatus === 'Paid' && Array.isArray(state.unpaidCreditsCache)) {
-            state.unpaidCreditsCache = state.unpaidCreditsCache.filter(r => r.id !== reqId);
+        if (patch.paymentStatus === 'Paid') {
+            if (Array.isArray(state.unpaidCreditsCache)) {
+                state.unpaidCreditsCache = state.unpaidCreditsCache.filter(r => r.id !== reqId);
+            }
+            if (Array.isArray(state.legacyCreditsCache)) {
+                state.legacyCreditsCache = state.legacyCreditsCache.filter(r => r.id !== reqId);
+            }
             state.allRequestsCache = rebuildMergedRequestsCache(state);
         }
         renderUnpaidCreditsBanner(state.allRequestsCache);

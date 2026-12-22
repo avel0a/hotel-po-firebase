@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.16.0';
-import { doc, getDoc } from './firebase.js?v=3.16.0';
+import state from './state.js?v=3.16.1';
+import { doc, getDoc } from './firebase.js?v=3.16.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -23,7 +23,7 @@ import {
     isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
-} from './config.js?v=3.16.0';
+} from './config.js?v=3.16.1';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isPurchaseRequest(req)) return '';
@@ -2043,7 +2043,7 @@ export function showOrderPOModal(req) {
                     </div>
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
-                            Payment Terms
+                            Payment Terms <span class="font-normal normal-case text-[10px] text-amber-700 dark:text-amber-300">(Credit terms warn &amp; alert GM)</span>
                         </label>
                         <select id="order-po-payment-terms" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors">
                             ${termsOptionsHtml}
@@ -2497,7 +2497,11 @@ export function showOrderPOModal(req) {
                 creditWarnEl.classList.remove('hidden');
             } else if (creditInfo.sameVendorUnpaid.length > 0) {
                 creditWarnEl.className = 'p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 space-y-1';
-                creditWarnEl.innerHTML = `<div class="font-semibold"><i class="fas fa-info-circle mr-1"></i>Selected vendor has ${creditInfo.sameVendorUnpaid.length} existing unpaid credit PO(s) totaling <strong>${money(creditInfo.sameVendorBalance)}</strong>.</div>`;
+                creditWarnEl.innerHTML = `<div class="font-semibold"><i class="fas fa-info-circle mr-1"></i>Selected vendor has ${creditInfo.sameVendorUnpaid.length} existing unpaid credit PO(s) totaling <strong>${money(creditInfo.sameVendorBalance)}</strong>.</div><ul class="list-disc pl-4 text-[11px] space-y-0.5">${formatList(creditInfo.sameVendorUnpaid)}</ul>`;
+                creditWarnEl.classList.remove('hidden');
+            } else if (creditInfo.allUnpaid.length > 0) {
+                creditWarnEl.className = 'p-2.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20 text-[11px] text-amber-900 dark:text-amber-200';
+                creditWarnEl.innerHTML = `<i class="fas fa-credit-card mr-1 text-amber-600 dark:text-amber-400"></i><strong>${creditInfo.allUnpaid.length} unpaid credit PO(s)</strong> currently open (${money(creditInfo.totalUnpaidBalance)}${creditInfo.overdueCount > 0 ? ` • <span class="text-rose-600 dark:text-rose-400 font-bold">${creditInfo.overdueCount} overdue</span>` : ''}). Choosing a <strong>(Credit)</strong> payment term above will trigger a warning and alert GM &amp; Finance.`;
                 creditWarnEl.classList.remove('hidden');
             } else {
                 creditWarnEl.classList.add('hidden');
@@ -7108,7 +7112,10 @@ export function renderRestorePreview() {
 function buildPaymentTermsOptions(selectedValue = DEFAULT_PAYMENT_TERM) {
     const normalized = normalizePaymentTerm(selectedValue);
     const options = PAYMENT_TERMS.includes(normalized) ? PAYMENT_TERMS : [normalized, ...PAYMENT_TERMS];
-    return options.map(t => `<option value="${escapeHtml(t)}" ${t === normalized ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
+    return options.map(t => {
+        const label = isCreditPaymentTerm(t) && !/\bcredit\b/i.test(t) ? `${t} (Credit)` : t;
+        return `<option value="${escapeHtml(t)}" ${t === normalized ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    }).join('');
 }
 
 export function renderVendorsTable(vendors, searchTerm = '') {

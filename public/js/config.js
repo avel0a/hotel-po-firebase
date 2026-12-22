@@ -113,6 +113,12 @@ export const CREDIT_PAYMENT_TERMS = [
     'Bank Transfer on Invoice'
 ];
 
+/** Exact Firestore query list (<= 10 items) covering current + legacy credit terms */
+export const CREDIT_PAYMENT_TERMS_QUERY = [
+    ...CREDIT_PAYMENT_TERMS,
+    ...Object.keys(LEGACY_PAYMENT_TERM_ALIASES)
+];
+
 export function normalizePaymentTerm(term) {
     const clean = String(term || '').trim();
     if (!clean) return DEFAULT_PAYMENT_TERM;

@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.16.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.16.1';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS,
-    ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
+    ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS, CREDIT_PAYMENT_TERMS_QUERY,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.16.0';
+} from './config.js?v=3.16.1';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.16.0';
+} from './firebase.js?v=3.16.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -25,7 +25,7 @@ import {
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
     updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner
-} from './ui.js?v=3.16.0';
+} from './ui.js?v=3.16.1';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -46,6 +46,7 @@ function resetDataCaches() {
     state.allRequestsCache = [];
     state.activeRequestsCache = [];
     state.unpaidCreditsCache = [];
+    state.legacyCreditsCache = [];
     state.monthRequestsCache = [];
     state.myRequestsRangeCache = [];
     state.myRequestsRangeLoaded = false;
@@ -240,6 +241,7 @@ function attachFirestoreListeners() {
 
     state.activeRequestsCache = [];
     state.unpaidCreditsCache = [];
+    state.legacyCreditsCache = [];
     state.monthRequestsCache = [];
     state.myRequestsRangeCache = [];
     state.myRequestsRangeLoaded = false;
@@ -354,6 +356,19 @@ function attachFirestoreListeners() {
             console.warn("Could not listen to unpaid credit POs:", err);
         });
         state.unsubscribers.push(unpaidUnsub);
+
+        // One-time bounded backfill read for pre-v3.16.0 credit POs that lack a stored paymentStatus field yet
+        const legacyCreditsQ = query(
+            collection(state.db, 'requests'),
+            where('paymentTerms', 'in', CREDIT_PAYMENT_TERMS_QUERY),
+            limit(SPARK_QUERY_LIMITS.UNPAID_CREDITS)
+        );
+        getDocs(legacyCreditsQ).then((snap) => {
+            state.legacyCreditsCache = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderAfterRequestsChange();
+        }).catch((err) => {
+            console.warn("Could not load historical credit POs:", err);
+        });
 
         const monthPreset = getPresetDateRangeIso('month');
         const monthBounds = validateDateRangeBounds(monthPreset.fromDate, monthPreset.toDate);

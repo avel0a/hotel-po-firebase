@@ -64,6 +64,7 @@ import {
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
     isCreditPaymentTerm,
+    CREDIT_PAYMENT_TERMS_QUERY,
     isUnpaidCreditPO,
     findUnpaidCreditPOs,
     matchesPaymentStatusFilter,
@@ -181,8 +182,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.16.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.16.0';
+// 5. Verify cache-buster consistency (?v=3.16.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.16.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -702,7 +703,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.16.0`), 'sw.js cache version must match 3.16.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.16.1`), 'sw.js cache version must match 3.16.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1024,6 +1025,9 @@ assert.equal(creditAnalytics.unpaidCreditBalance, 7000);
 assert.ok(uiSrc.includes('order-po-credit-warning') && uiSrc.includes('renderUnpaidCreditsBanner'), 'ui.js must render live credit warnings and unpaid credits banner');
 assert.ok(actionsSrc.includes('findUnpaidCreditPOs(') && actionsSrc.includes("type: 'credit_alert'"), 'actions.js must warn/confirm and alert GM & Finance on credit purchases');
 assert.ok(authSrc.includes('unpaidCreditsCache') && authSrc.includes("where('paymentStatus', 'in', ['Unpaid', 'Partially Paid'])"), 'auth.js must keep a bounded live listener for open unpaid credits');
+assert.ok(authSrc.includes('legacyCreditsCache') && authSrc.includes('CREDIT_PAYMENT_TERMS_QUERY'), 'auth.js must backfill pre-v3.16.0 credit POs lacking paymentStatus');
+assert.ok(Array.isArray(CREDIT_PAYMENT_TERMS_QUERY) && CREDIT_PAYMENT_TERMS_QUERY.length <= 10 && CREDIT_PAYMENT_TERMS_QUERY.includes('Pay Within 30 Days') && CREDIT_PAYMENT_TERMS_QUERY.includes('Net 30'), 'CREDIT_PAYMENT_TERMS_QUERY must stay <= 10 items and include current + legacy credit terms');
+assert.ok(uiSrc.includes('(Credit)'), 'Payment terms dropdown must visibly label credit terms');
 assert.ok(indexHtml.includes('id="unpaid-credits-banner"') && indexHtml.includes('value="CreditUnpaid"'), 'index.html must expose unpaid credits banner and filter option');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
