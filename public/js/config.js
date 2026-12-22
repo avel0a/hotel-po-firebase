@@ -771,6 +771,90 @@ export function resolveFactorToBaseUnit(rawFactor, factorUnit, baseUnit, package
 }
 
 /**
+ * Resolves a single PO line item during Place Purchase Order, separating
+ * "Not Bought" (skipped) rows from active purchased rows while preserving reference prices.
+ */
+export function resolvePoLineSelection({
+    item = {},
+    isBought = true,
+    rawOrderedQty = null,
+    purchaseUnit = '',
+    rawFactor = 1,
+    factorUnit = '',
+    quotedPrice = null
+} = {}) {
+    const approvedQty = Number(item.quantity || 0);
+    const origUnit = String(item.originalUnit || item.unit || 'Each').trim() || 'Each';
+    const baseUnit = String(item.baseUnit || origUnit).trim() || origUnit;
+    const approvedBaseFactor = Number(item.approvedBaseFactor) > 0 ? Number(item.approvedBaseFactor) : 1;
+    const pkgSize = Number(item.packageSize || 1);
+    const parsedQty = rawOrderedQty === null || rawOrderedQty === undefined || rawOrderedQty === ''
+        ? null
+        : Number(rawOrderedQty);
+    const effectiveBought = Boolean(isBought) && (parsedQty === null || !Number.isFinite(parsedQty) || parsedQty > 0.0001);
+    const prevRefPrice = Math.max(0, Number(item.price || 0));
+
+    if (!effectiveBought) {
+        const lineEval = evaluatePoOrderLineVariance({
+            approvedQty,
+            approvedUnit: baseUnit,
+            orderedQty: 0,
+            purchaseUnit: origUnit,
+            conversionFactor: approvedBaseFactor,
+            approvedBaseFactor
+        });
+        return {
+            notPurchased: true,
+            origUnit,
+            baseUnit,
+            approvedBaseFactor,
+            resolvedConv: {
+                factorUnit: baseUnit,
+                baseUnit,
+                factorValue: approvedBaseFactor,
+                effectiveFactor: approvedBaseFactor,
+                converted: false
+            },
+            lineEval: { ...lineEval, unitChanged: false, isOverPurchase: false },
+            unitPrice: prevRefPrice,
+            lineTotal: 0
+        };
+    }
+
+    const cleanPurchaseUnit = (purchaseUnit && String(purchaseUnit).trim()) ? String(purchaseUnit).trim() : origUnit;
+    const chosenFactorUnit = (factorUnit && String(factorUnit).trim()) ? String(factorUnit).trim() : baseUnit;
+    const resolvedConv = resolveFactorToBaseUnit(rawFactor, chosenFactorUnit, baseUnit, pkgSize);
+    const orderedQty = parsedQty !== null && Number.isFinite(parsedQty)
+        ? Math.max(0, parsedQty)
+        : approvedQty;
+    const lineEval = evaluatePoOrderLineVariance({
+        approvedQty,
+        approvedUnit: baseUnit,
+        orderedQty,
+        purchaseUnit: cleanPurchaseUnit,
+        conversionFactor: resolvedConv.effectiveFactor,
+        approvedBaseFactor
+    });
+    const parsedPrice = quotedPrice === null || quotedPrice === undefined || quotedPrice === ''
+        ? null
+        : Number(quotedPrice);
+    const unitPrice = parsedPrice !== null && Number.isFinite(parsedPrice)
+        ? Math.max(0, parsedPrice)
+        : prevRefPrice;
+
+    return {
+        notPurchased: false,
+        origUnit,
+        baseUnit,
+        approvedBaseFactor,
+        resolvedConv,
+        lineEval,
+        unitPrice,
+        lineTotal: roundQty(lineEval.orderedQty * unitPrice, 2)
+    };
+}
+
+/**
  * Extracts distinct vendor assignments across a PO's line items (falling back to top-level PO supplier).
  */
 export function extractRequestVendors(req = {}) {

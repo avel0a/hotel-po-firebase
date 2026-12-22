@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.15.1';
-import { doc, getDoc } from './firebase.js?v=3.15.1';
+import state from './state.js?v=3.15.2';
+import { doc, getDoc } from './firebase.js?v=3.15.2';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -22,8 +22,8 @@ import {
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
     isApTrackablePO, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
-    buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit
-} from './config.js?v=3.15.1';
+    buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
+} from './config.js?v=3.15.2';
 
 function buildApBadgeHtml(paySummary, { compact = false } = {}) {
     if (!paySummary) return '';
@@ -1736,30 +1736,42 @@ export function showOrderPOModal(req) {
         const initialFactorUnit = String(item.factorUnit || baseUnit).trim() || baseUnit;
         const initialFactorVal = Number(item.factorValue) > 0 ? Number(item.factorValue) : initialFactor;
         const isCustomFactorUnit = Boolean(initialFactorUnit && !UNITS.includes(initialFactorUnit));
+        const isInitiallyBought = !item.notPurchased;
         return `
-            <tr class="border-b border-gray-150 dark:border-gray-700/60 align-top">
+            <tr class="order-po-item-row border-b border-gray-150 dark:border-gray-700/60 align-top transition-opacity ${isInitiallyBought ? '' : 'opacity-60 bg-gray-50 dark:bg-gray-800/50'}" data-index="${idx}">
+                <td class="py-2 px-1.5 text-center align-top">
+                    <input type="checkbox"
+                        class="order-po-bought-cb mt-1 h-4 w-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+                        data-index="${idx}"
+                        aria-label="Mark ${escapeHtml(item.name)} as bought"
+                        title="Uncheck if not bought (no need to set price to 0)"
+                        ${isInitiallyBought ? 'checked' : ''}>
+                </td>
                 <td class="py-2 px-2">
-                    <div class="font-medium text-gray-900 dark:text-gray-100">${escapeHtml(item.name)}</div>
+                    <div class="font-medium text-gray-900 dark:text-gray-100">
+                        <span class="order-po-item-name ${isInitiallyBought ? '' : 'line-through text-gray-500 dark:text-gray-400'}">${escapeHtml(item.name)}</span>
+                        <span class="order-po-not-bought-badge ${isInitiallyBought ? 'hidden' : ''} ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase align-middle">Not Bought</span>
+                    </div>
                     <div class="text-[11px] text-gray-500 dark:text-gray-400">Approved: ${approvedQty} ${escapeHtml(formatUnitLabel(origUnit))}</div>
                 </td>
                 <td class="py-2 px-2 text-right whitespace-nowrap">
                     <div class="flex items-center justify-end gap-1">
                         <input type="number" step="any" data-step-hint="${qtyStep}" min="0"
-                            class="order-po-qty-input w-16 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500"
-                            data-index="${idx}" data-approved="${approvedQty}" data-approved-unit="${escapeHtml(origUnit)}" data-base-unit="${escapeHtml(baseUnit)}" data-approved-factor="${approvedBaseFactor}" data-pkg-size="${Number(invItem?.packageSize || 1)}" data-name="${escapeHtml(item.name)}" data-unit="${escapeHtml(curUnit)}" value="${approvedQty}">
-                        <select class="order-po-unit-select w-24 p-1.5 text-[11px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" title="Switch purchase unit (e.g. Box, Pcs, Carton)">
+                            class="order-po-qty-input w-16 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500 disabled:opacity-50"
+                            data-index="${idx}" data-approved="${approvedQty}" data-prev-qty="${approvedQty}" data-approved-unit="${escapeHtml(origUnit)}" data-base-unit="${escapeHtml(baseUnit)}" data-approved-factor="${approvedBaseFactor}" data-pkg-size="${Number(invItem?.packageSize || 1)}" data-name="${escapeHtml(item.name)}" data-unit="${escapeHtml(curUnit)}" value="${isInitiallyBought ? approvedQty : 0}" ${isInitiallyBought ? '' : 'disabled'}>
+                        <select class="order-po-unit-select w-24 p-1.5 text-[11px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 disabled:opacity-50" data-index="${idx}" title="Switch purchase unit (e.g. Box, Pcs, Carton)" ${isInitiallyBought ? '' : 'disabled'}>
                             ${buildUnitOptionsHtml(curUnit)}
                         </select>
                     </div>
-                    <input type="text" class="order-po-unit-custom ${isCustomUnit ? '' : 'hidden'} mt-1 w-full p-1 text-[11px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomUnit ? escapeHtml(curUnit) : ''}" placeholder="Custom unit...">
-                    <div class="order-po-factor-wrap ${showFactor ? '' : 'hidden'} mt-1 flex flex-wrap items-center justify-end gap-1 text-[10px] text-purple-800 dark:text-purple-200" data-index="${idx}">
+                    <input type="text" class="order-po-unit-custom ${isCustomUnit && isInitiallyBought ? '' : 'hidden'} mt-1 w-full p-1 text-[11px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomUnit ? escapeHtml(curUnit) : ''}" placeholder="Custom unit..." ${isInitiallyBought ? '' : 'disabled'}>
+                    <div class="order-po-factor-wrap ${showFactor && isInitiallyBought ? '' : 'hidden'} mt-1 flex flex-wrap items-center justify-end gap-1 text-[10px] text-purple-800 dark:text-purple-200" data-index="${idx}">
                         <span>1 <strong class="order-po-unit-lbl">${escapeHtml(curUnit)}</strong> =</span>
-                        <input type="number" step="any" min="0.001" class="order-po-factor-input w-14 p-0.5 text-[11px] text-right font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" value="${initialFactorVal}" title="Amount per 1 purchased unit">
-                        <select class="order-po-factor-unit-select w-20 p-0.5 text-[10px] font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" title="Choose measurement unit (e.g. Kg, Gram, Liter, ml, Pcs, Box)">
+                        <input type="number" step="any" min="0.001" class="order-po-factor-input w-14 p-0.5 text-[11px] text-right font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" value="${initialFactorVal}" title="Amount per 1 purchased unit" ${isInitiallyBought ? '' : 'disabled'}>
+                        <select class="order-po-factor-unit-select w-20 p-0.5 text-[10px] font-semibold border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-800 text-gray-900 dark:text-white" data-index="${idx}" title="Choose measurement unit (e.g. Kg, Gram, Liter, ml, Pcs, Box)" ${isInitiallyBought ? '' : 'disabled'}>
                             ${buildUnitOptionsHtml(initialFactorUnit)}
                         </select>
                     </div>
-                    <input type="text" class="order-po-factor-unit-custom ${isCustomFactorUnit && showFactor ? '' : 'hidden'} mt-1 w-full p-1 text-[10px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomFactorUnit ? escapeHtml(initialFactorUnit) : ''}" placeholder="Custom measure unit...">
+                    <input type="text" class="order-po-factor-unit-custom ${isCustomFactorUnit && showFactor && isInitiallyBought ? '' : 'hidden'} mt-1 w-full p-1 text-[10px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomFactorUnit ? escapeHtml(initialFactorUnit) : ''}" placeholder="Custom measure unit..." ${isInitiallyBought ? '' : 'disabled'}>
                     <div class="order-po-qty-delta text-[10px] mt-0.5" data-index="${idx}"></div>
                 </td>
                 <td class="py-2 px-2 text-right text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
@@ -1768,23 +1780,23 @@ export function showOrderPOModal(req) {
                         : `${money(estPrice)}<div class="text-[9px] text-gray-400">/${escapeHtml(origUnit)}</div>`}
                 </td>
                 <td class="py-2 px-2 min-w-[140px]">
-                    <select class="order-po-item-vendor-select w-full p-1 text-[11px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}">
+                    <select class="order-po-item-vendor-select w-full p-1 text-[11px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 disabled:opacity-50" data-index="${idx}" ${isInitiallyBought ? '' : 'disabled'}>
                         ${itemVendorOpts}
                     </select>
                     <input type="text"
-                        class="order-po-item-custom-vendor ${isCustomVendor ? '' : 'hidden'} w-full mt-1 p-1 text-[11px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"
+                        class="order-po-item-custom-vendor ${isCustomVendor && isInitiallyBought ? '' : 'hidden'} w-full mt-1 p-1 text-[11px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"
                         data-index="${idx}"
                         value="${isCustomVendor ? escapeHtml(itemSupplier) : ''}"
-                        placeholder="Vendor name for item...">
+                        placeholder="Vendor name for item..." ${isInitiallyBought ? '' : 'disabled'}>
                 </td>
                 <td class="py-2 px-2 text-right">
                     <input type="number" step="0.01" min="0"
-                        class="order-po-price-input w-24 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500"
-                        data-index="${idx}" data-qty="${approvedQty}" data-est="${estPrice}" data-prev="${curPrice}" data-unknown="${item.priceUnknown ? '1' : '0'}" value="${curPrice.toFixed(2)}">
+                        class="order-po-price-input w-24 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500 disabled:opacity-50"
+                        data-index="${idx}" data-qty="${approvedQty}" data-est="${estPrice}" data-prev="${curPrice}" data-unknown="${item.priceUnknown ? '1' : '0'}" value="${curPrice.toFixed(2)}" ${isInitiallyBought ? '' : 'disabled'}>
                     <div class="order-po-price-unit-hint text-[9px] text-gray-400 mt-0.5" data-index="${idx}">per ${escapeHtml(curUnit)}</div>
                 </td>
                 <td class="py-2 px-2 text-right text-xs font-bold text-gray-800 dark:text-gray-200 whitespace-nowrap">
-                    <span class="order-po-line-total" data-index="${idx}">${money(lineTotal)}</span>
+                    <span class="order-po-line-total" data-index="${idx}">${money(isInitiallyBought ? lineTotal : 0)}</span>
                     <div class="order-po-line-delta text-[10px]" data-index="${idx}"></div>
                 </td>
             </tr>
@@ -1802,7 +1814,7 @@ export function showOrderPOModal(req) {
                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                         <i class="fas fa-shopping-cart mr-2 text-purple-600"></i> Place Purchase Order / Assign Vendors
                     </h3>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Assign one or multiple vendors per item and enter actual supplier prices, VAT, or discounts.</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Uncheck any item not bought (no need to set price to 0). Assign one or multiple vendors and enter actual supplier prices, VAT, or discounts.</p>
                 </div>
                 <button id="close-order-po-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal">
                     <i class="fas fa-times"></i>
@@ -1838,13 +1850,22 @@ export function showOrderPOModal(req) {
 
                 <div class="bg-purple-50/50 dark:bg-purple-950/20 p-3 rounded-lg border border-purple-200/70 dark:border-purple-900/40 space-y-2.5">
                     <div class="flex flex-wrap justify-between items-center gap-2 text-xs">
-                        <span class="font-bold text-gray-800 dark:text-gray-200">PO #${escapeHtml(req.id.substring(0, 8))} — ${escapeHtml(req.department || 'Hotel')}</span>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-bold text-gray-800 dark:text-gray-200">PO #${escapeHtml(req.id.substring(0, 8))} — ${escapeHtml(req.department || 'Hotel')}</span>
+                            <span id="order-po-selection-summary" class="text-[11px] text-gray-500 dark:text-gray-400"></span>
+                        </div>
                         <span class="text-gray-600 dark:text-gray-300">Orig. Est.: <strong>${hasUnquotedPending && origEstimateTotal <= 0 ? 'Quote TBD' : money(origEstimateTotal)}</strong>${req.amendmentApprovedAt ? ` &nbsp;|&nbsp; Approved Quote: <strong>${money(approvedCeiling)}</strong>` : ''}</span>
                     </div>
                     <div class="overflow-x-auto rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
                         <table class="min-w-full text-xs">
                             <thead class="bg-gray-50 dark:bg-gray-750 text-[11px] uppercase text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
                                 <tr>
+                                    <th class="py-2 px-1.5 text-center w-12" title="Check items bought; uncheck items not bought">
+                                        <label class="inline-flex flex-col items-center gap-0.5 cursor-pointer select-none">
+                                            <input type="checkbox" id="order-po-toggle-all-bought" class="rounded text-purple-600 focus:ring-purple-500" ${items.some(it => !it.notPurchased) ? 'checked' : ''} title="Check or uncheck all items">
+                                            <span class="text-[9px] leading-none">Buy</span>
+                                        </label>
+                                    </th>
                                     <th class="py-2 px-2 text-left">Item</th>
                                     <th class="py-2 px-2 text-right">Order Qty</th>
                                     <th class="py-2 px-2 text-right">Est.</th>
@@ -1887,7 +1908,7 @@ export function showOrderPOModal(req) {
                         <label for="order-po-shortage-reason" class="block text-xs font-semibold uppercase tracking-wider text-orange-900 dark:text-orange-200 mb-1">
                             Shortage / Partial Purchase Reason (Required) *
                         </label>
-                        <input type="text" id="order-po-shortage-reason" value="${escapeHtml(req.shortageReason || '')}" placeholder="e.g. Cash shortage — only 5 of 10 units available for today's purchase" class="w-full p-2.5 text-sm border border-orange-300 dark:border-orange-700 rounded-md bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:ring-orange-500 focus:border-orange-500">
+                        <input type="text" id="order-po-shortage-reason" value="${escapeHtml(req.shortageReason || '')}" placeholder="e.g. Only 2 of 5 items bought — remaining items out of stock / cash shortage" class="w-full p-2.5 text-sm border border-orange-300 dark:border-orange-700 rounded-md bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 focus:ring-orange-500 focus:border-orange-500">
                     </div>
                 </div>
 
@@ -1984,18 +2005,33 @@ export function showOrderPOModal(req) {
         let hasQtyShortage = false;
         let hasOverPurchase = false;
         let hasUnitChange = false;
+        let hasUnquotedBoughtPending = false;
+        let boughtCount = 0;
+        let notBoughtCount = 0;
+        const totalRowCount = items.length;
         const shortageDescriptions = [];
         const overPurchaseDescriptions = [];
         const unitChangeDescriptions = [];
 
         modal.querySelectorAll('.order-po-price-input').forEach(inp => {
             const idx = inp.dataset.index;
+            const row = modal.querySelector(`.order-po-item-row[data-index="${idx}"]`);
+            const boughtCb = modal.querySelector(`.order-po-bought-cb[data-index="${idx}"]`);
+            const nameSpan = row?.querySelector('.order-po-item-name');
+            const notBoughtBadge = row?.querySelector('.order-po-not-bought-badge');
             const qtyInp = modal.querySelector(`.order-po-qty-input[data-index="${idx}"]`);
+            const unitSel = modal.querySelector(`.order-po-unit-select[data-index="${idx}"]`);
+            const unitCustom = modal.querySelector(`.order-po-unit-custom[data-index="${idx}"]`);
             const factorWrap = modal.querySelector(`.order-po-factor-wrap[data-index="${idx}"]`);
             const factorInp = modal.querySelector(`.order-po-factor-input[data-index="${idx}"]`);
+            const factorUnitSel = modal.querySelector(`.order-po-factor-unit-select[data-index="${idx}"]`);
+            const factorUnitCustom = modal.querySelector(`.order-po-factor-unit-custom[data-index="${idx}"]`);
+            const vendorSel = modal.querySelector(`.order-po-item-vendor-select[data-index="${idx}"]`);
+            const vendorCustom = modal.querySelector(`.order-po-item-custom-vendor[data-index="${idx}"]`);
             const unitLbl = factorWrap?.querySelector('.order-po-unit-lbl');
             const priceUnitHint = modal.querySelector(`.order-po-price-unit-hint[data-index="${idx}"]`);
 
+            const isChecked = boughtCb ? boughtCb.checked : true;
             const approvedQty = parseFloat(qtyInp?.dataset.approved ?? inp.dataset.qty) || 0;
             const approvedUnit = qtyInp?.dataset.approvedUnit || qtyInp?.dataset.unit || 'Each';
             const baseUnit = qtyInp?.dataset.baseUnit || approvedUnit;
@@ -2003,38 +2039,79 @@ export function showOrderPOModal(req) {
             const pkgSize = parseFloat(qtyInp?.dataset.pkgSize) || 1;
             const purchaseUnit = resolveRowPurchaseUnit(idx);
             const rawQty = qtyInp ? parseFloat(qtyInp.value) : approvedQty;
-            const qty = Math.max(0, Number.isFinite(rawQty) ? rawQty : approvedQty);
             const rawFactor = factorInp ? parseFloat(factorInp.value) : 1;
-            const factorUnitSel = modal.querySelector(`.order-po-factor-unit-select[data-index="${idx}"]`);
-            const factorUnitCustom = modal.querySelector(`.order-po-factor-unit-custom[data-index="${idx}"]`);
             const chosenFactorUnit = !factorUnitSel
                 ? baseUnit
                 : (factorUnitSel.value === '__other__' ? ((factorUnitCustom?.value || '').trim() || baseUnit) : (factorUnitSel.value || baseUnit));
-            const resolvedConv = resolveFactorToBaseUnit(rawFactor, chosenFactorUnit, baseUnit, pkgSize);
+            const rawPrice = parseFloat(inp.value);
 
-            const lineEval = evaluatePoOrderLineVariance({
-                approvedQty,
-                approvedUnit: baseUnit,
-                orderedQty: qty,
+            const selRes = resolvePoLineSelection({
+                item: {
+                    quantity: approvedQty,
+                    originalUnit: approvedUnit,
+                    baseUnit,
+                    approvedBaseFactor: approvedFactor,
+                    packageSize: pkgSize,
+                    price: parseFloat(inp.dataset.prev) || parseFloat(inp.dataset.est) || 0
+                },
+                isBought: isChecked,
+                rawOrderedQty: isChecked ? (Number.isFinite(rawQty) ? rawQty : approvedQty) : 0,
                 purchaseUnit,
-                conversionFactor: resolvedConv.effectiveFactor,
-                approvedBaseFactor: approvedFactor
+                rawFactor,
+                factorUnit: chosenFactorUnit,
+                quotedPrice: Number.isFinite(rawPrice) ? rawPrice : 0
             });
+            const { lineEval, resolvedConv } = selRes;
 
-            if (factorWrap) factorWrap.classList.toggle('hidden', !lineEval.unitChanged);
+            if (row) {
+                row.classList.toggle('opacity-60', !isChecked);
+                row.classList.toggle('bg-gray-50', !isChecked);
+                row.classList.toggle('dark:bg-gray-800/50', !isChecked);
+            }
+            if (nameSpan) {
+                nameSpan.classList.toggle('line-through', !isChecked);
+                nameSpan.classList.toggle('text-gray-500', !isChecked);
+                nameSpan.classList.toggle('dark:text-gray-400', !isChecked);
+            }
+            if (notBoughtBadge) notBoughtBadge.classList.toggle('hidden', isChecked);
+            [qtyInp, unitSel, unitCustom, factorInp, factorUnitSel, factorUnitCustom, vendorSel, vendorCustom, inp].forEach(el => {
+                if (el) el.disabled = !isChecked;
+            });
+            if (!isChecked) {
+                if (unitCustom) unitCustom.required = false;
+                if (factorUnitCustom) factorUnitCustom.required = false;
+                if (vendorCustom) vendorCustom.required = false;
+            } else if (vendorCustom) {
+                vendorCustom.required = vendorSel?.value === '__custom__';
+            }
+
+            if (factorWrap) factorWrap.classList.toggle('hidden', !isChecked || !lineEval.unitChanged);
             if (factorUnitCustom) {
-                const showCustomFactorUnit = lineEval.unitChanged && factorUnitSel?.value === '__other__';
+                const showCustomFactorUnit = isChecked && lineEval.unitChanged && factorUnitSel?.value === '__other__';
                 factorUnitCustom.classList.toggle('hidden', !showCustomFactorUnit);
                 factorUnitCustom.required = showCustomFactorUnit;
             }
+            if (unitCustom) {
+                const showCustomUnit = isChecked && unitSel?.value === '__other__';
+                unitCustom.classList.toggle('hidden', !showCustomUnit);
+                unitCustom.required = showCustomUnit;
+            }
             if (unitLbl) unitLbl.textContent = lineEval.purchaseUnit;
-            if (priceUnitHint) priceUnitHint.textContent = `per ${lineEval.purchaseUnit}`;
+            if (priceUnitHint) priceUnitHint.textContent = selRes.notPurchased ? 'reference price kept' : `per ${lineEval.purchaseUnit}`;
 
             const est = parseFloat(inp.dataset.est) || 0;
             const prevUnit = parseFloat(inp.dataset.prev) || est;
             const wasUnknown = inp.dataset.unknown === '1';
-            const price = Math.max(0, parseFloat(inp.value) || 0);
-            const lineTotal = roundQty(lineEval.orderedQty * price, 2);
+            const price = selRes.unitPrice;
+            const lineTotal = selRes.lineTotal;
+
+            if (selRes.notPurchased) {
+                notBoughtCount += 1;
+            } else {
+                boughtCount += 1;
+                if (!req.amendmentApprovedAt && wasUnknown) hasUnquotedBoughtPending = true;
+            }
+
             lineItems.push({ qty: lineEval.orderedQty, quantity: lineEval.orderedQty, price });
             baselineLineItems.push({
                 qty: lineEval.equivalentBaseQty,
@@ -2043,24 +2120,32 @@ export function showOrderPOModal(req) {
             });
 
             const itemName = qtyInp?.dataset.name || 'Item';
-            if (lineEval.unitChanged) {
-                hasUnitChange = true;
-                const factorLabel = resolvedConv.converted
-                    ? `${resolvedConv.factorValue} ${resolvedConv.factorUnit} (${lineEval.conversionFactor} ${baseUnit})`
-                    : `${lineEval.conversionFactor} ${baseUnit}`;
-                unitChangeDescriptions.push(`${itemName}: ${approvedUnit} → ${lineEval.purchaseUnit} (1 ${lineEval.purchaseUnit} = ${factorLabel})`);
-            }
-            if (lineEval.isShortage) {
+            if (selRes.notPurchased) {
                 hasQtyShortage = true;
-                shortageDescriptions.push(`${itemName}: ${lineEval.equivalentBaseQty} of ${lineEval.approvedBaseQty} ${baseUnit}`);
-            } else if (lineEval.isOverPurchase) {
-                hasOverPurchase = true;
-                overPurchaseDescriptions.push(`${itemName}: ${lineEval.equivalentBaseQty} vs ${lineEval.approvedBaseQty} ${baseUnit} (+${lineEval.deltaBaseQty})`);
+                shortageDescriptions.push(`${itemName}: Not bought (0 of ${lineEval.approvedBaseQty} ${baseUnit})`);
+            } else {
+                if (lineEval.unitChanged) {
+                    hasUnitChange = true;
+                    const factorLabel = resolvedConv.converted
+                        ? `${resolvedConv.factorValue} ${resolvedConv.factorUnit} (${lineEval.conversionFactor} ${baseUnit})`
+                        : `${lineEval.conversionFactor} ${baseUnit}`;
+                    unitChangeDescriptions.push(`${itemName}: ${approvedUnit} → ${lineEval.purchaseUnit} (1 ${lineEval.purchaseUnit} = ${factorLabel})`);
+                }
+                if (lineEval.isShortage) {
+                    hasQtyShortage = true;
+                    shortageDescriptions.push(`${itemName}: ${lineEval.equivalentBaseQty} of ${lineEval.approvedBaseQty} ${baseUnit}`);
+                } else if (lineEval.isOverPurchase) {
+                    hasOverPurchase = true;
+                    overPurchaseDescriptions.push(`${itemName}: ${lineEval.equivalentBaseQty} vs ${lineEval.approvedBaseQty} ${baseUnit} (+${lineEval.deltaBaseQty})`);
+                }
             }
 
             const qtyDeltaEl = modal.querySelector(`.order-po-qty-delta[data-index="${idx}"]`);
             if (qtyDeltaEl) {
-                if (lineEval.isShortage) {
+                if (selRes.notPurchased) {
+                    qtyDeltaEl.textContent = isChecked ? 'Qty is 0 (marked Not Bought)' : 'Skipped — will ask Dept consent';
+                    qtyDeltaEl.className = 'order-po-qty-delta text-[10px] mt-0.5 font-semibold text-rose-600 dark:text-rose-400';
+                } else if (lineEval.isShortage) {
                     qtyDeltaEl.textContent = `= ${lineEval.equivalentBaseQty} ${baseUnit} (Short -${roundQty(Math.abs(lineEval.deltaBaseQty), 3)})`;
                     qtyDeltaEl.className = 'order-po-qty-delta text-[10px] mt-0.5 font-bold text-orange-600 dark:text-orange-400';
                 } else if (lineEval.isOverPurchase) {
@@ -2075,19 +2160,24 @@ export function showOrderPOModal(req) {
                 }
             }
 
-            const vName = resolveRowVendorName(idx);
-            if (vName) {
-                const cur = vendorMap.get(vName) || { count: 0, total: 0 };
-                cur.count += 1;
-                cur.total = roundQty(cur.total + lineTotal, 2);
-                vendorMap.set(vName, cur);
+            if (!selRes.notPurchased) {
+                const vName = resolveRowVendorName(idx);
+                if (vName) {
+                    const cur = vendorMap.get(vName) || { count: 0, total: 0 };
+                    cur.count += 1;
+                    cur.total = roundQty(cur.total + lineTotal, 2);
+                    vendorMap.set(vName, cur);
+                }
             }
 
             const lineEl = modal.querySelector(`.order-po-line-total[data-index="${idx}"]`);
             if (lineEl) lineEl.textContent = money(lineTotal);
             const deltaEl = modal.querySelector(`.order-po-line-delta[data-index="${idx}"]`);
             if (deltaEl) {
-                if (wasUnknown && price > 0) {
+                if (selRes.notPurchased) {
+                    deltaEl.className = 'order-po-line-delta text-[10px] font-semibold text-rose-600 dark:text-rose-400';
+                    deltaEl.textContent = 'Excluded';
+                } else if (wasUnknown && price > 0) {
                     deltaEl.className = 'order-po-line-delta text-[10px] font-semibold text-blue-600 dark:text-blue-400';
                     deltaEl.textContent = 'Quoted';
                 } else if (!wasUnknown) {
@@ -2105,6 +2195,21 @@ export function showOrderPOModal(req) {
                 }
             }
         });
+
+        const toggleAllCb = document.getElementById('order-po-toggle-all-bought');
+        if (toggleAllCb) {
+            const checkedBoxCount = Array.from(modal.querySelectorAll('.order-po-bought-cb')).filter(cb => cb.checked).length;
+            toggleAllCb.checked = totalRowCount > 0 && checkedBoxCount === totalRowCount;
+            toggleAllCb.indeterminate = checkedBoxCount > 0 && checkedBoxCount < totalRowCount;
+        }
+        const selSumEl = document.getElementById('order-po-selection-summary');
+        if (selSumEl) {
+            if (notBoughtCount > 0) {
+                selSumEl.innerHTML = `<span class="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 dark:bg-orange-900/50 dark:text-orange-200 font-bold">${boughtCount} of ${totalRowCount} bought &bull; ${notBoughtCount} not bought</span>`;
+            } else {
+                selSumEl.textContent = `${totalRowCount} of ${totalRowCount} items selected`;
+            }
+        }
 
         const vSumEl = document.getElementById('order-po-vendor-summary');
         if (vSumEl) {
@@ -2140,7 +2245,7 @@ export function showOrderPOModal(req) {
             amendedTotal: totals.totalCost,
             tolerancePct: Number(cfg.priceAmendmentTolerancePct ?? 5),
             budgetImpact,
-            hasUnquotedItems: hasUnquotedPending
+            hasUnquotedItems: hasUnquotedBoughtPending
         });
 
         const requiresGmApproval = evalRes.requiresReapproval || hasOverPurchase;
@@ -2165,7 +2270,10 @@ export function showOrderPOModal(req) {
         }
 
         if (varEl) {
-            if (hasUnquotedPending && totals.totalCost > 0) {
+            if (boughtCount === 0) {
+                varEl.className = 'text-[11px] font-bold text-rose-600 dark:text-rose-400';
+                varEl.textContent = 'Check at least 1 bought item to submit';
+            } else if (hasUnquotedBoughtPending && totals.totalCost > 0) {
                 varEl.className = 'text-[11px] font-bold text-amber-700 dark:text-amber-300';
                 varEl.textContent = 'First-time quote entered for unpriced item(s)';
             } else if (hasOverPurchase) {
@@ -2224,6 +2332,41 @@ export function showOrderPOModal(req) {
         }
     };
 
+    modal.querySelectorAll('.order-po-bought-cb').forEach(cb => {
+        cb.addEventListener('change', () => {
+            const idx = cb.dataset.index;
+            const qtyInp = modal.querySelector(`.order-po-qty-input[data-index="${idx}"]`);
+            if (qtyInp) {
+                if (!cb.checked) {
+                    const curVal = parseFloat(qtyInp.value);
+                    if (Number.isFinite(curVal) && curVal > 0) qtyInp.dataset.prevQty = String(curVal);
+                    qtyInp.value = 0;
+                } else {
+                    qtyInp.value = qtyInp.dataset.prevQty || qtyInp.dataset.approved || 1;
+                }
+            }
+            refreshOrderTotals();
+        });
+    });
+    document.getElementById('order-po-toggle-all-bought')?.addEventListener('change', (ev) => {
+        const nextChecked = Boolean(ev.target.checked);
+        modal.querySelectorAll('.order-po-bought-cb').forEach(cb => {
+            if (cb.checked === nextChecked) return;
+            cb.checked = nextChecked;
+            const idx = cb.dataset.index;
+            const qtyInp = modal.querySelector(`.order-po-qty-input[data-index="${idx}"]`);
+            if (qtyInp) {
+                if (!nextChecked) {
+                    const curVal = parseFloat(qtyInp.value);
+                    if (Number.isFinite(curVal) && curVal > 0) qtyInp.dataset.prevQty = String(curVal);
+                    qtyInp.value = 0;
+                } else {
+                    qtyInp.value = qtyInp.dataset.prevQty || qtyInp.dataset.approved || 1;
+                }
+            }
+        });
+        refreshOrderTotals();
+    });
     modal.querySelectorAll('.order-po-qty-input').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
     modal.querySelectorAll('.order-po-factor-input').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
     modal.querySelectorAll('.order-po-factor-unit-custom').forEach(inp => inp.addEventListener('input', refreshOrderTotals));
@@ -2342,8 +2485,9 @@ export function showReceiveGoodsModal(req) {
 
     const itemsRowsHtml = (req.items || []).map((item, idx) => {
         const orderedQty = Number(item.quantity || 0);
+        const isNotBought = Boolean(item.notPurchased);
         const receivedQty = Number(item.receivedQuantity || 0);
-        const remainingQty = Math.max(0, roundQty(orderedQty - receivedQty));
+        const remainingQty = isNotBought ? 0 : Math.max(0, roundQty(orderedQty - receivedQty));
         const currentPrice = Number(item.price || 0);
         const invItem = findInventoryItem(item);
         const conversionFactor = Number(item.conversionFactor) || (invItem ? getUnitConversionFactor(item.unit, invItem.unit, invItem.packageSize) : (DEFAULT_UNIT_MULTIPLIERS[item.unit] || 1));
@@ -2353,68 +2497,68 @@ export function showReceiveGoodsModal(req) {
         const actualBaseNow = conversionFactor > 0 ? (currentPrice / conversionFactor) : currentPrice;
         const pctDelta = computePriceChangePct(prevBasePrice, actualBaseNow);
         const itemVendorName = (item.supplier || req.supplier || '').trim();
-        const packageNote = conversionFactor !== 1
+        const packageNote = !isNotBought && conversionFactor !== 1
             ? `<div class="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">1 ${safeUnit} = ${conversionFactor} ${safeBaseUnit}</div>`
             : '';
-        const vendorNote = itemVendorName
+        const vendorNote = !isNotBought && itemVendorName
             ? `<div class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold mt-0.5"><i class="fas fa-store mr-0.5"></i>${escapeHtml(itemVendorName)}</div>`
             : '';
-        const baseCostNote = conversionFactor !== 1 && currentPrice > 0
+        const baseCostNote = !isNotBought && conversionFactor !== 1 && currentPrice > 0
             ? `<div class="text-[10px] text-gray-400 text-right mt-0.5">≈ ${(currentPrice / conversionFactor).toFixed(2)} ${curr} / ${safeBaseUnit}</div>`
             : '';
         let varianceBadge = '';
-        if (pctDelta !== null && Math.abs(pctDelta) >= 5) {
+        if (!isNotBought && pctDelta !== null && Math.abs(pctDelta) >= 5) {
             const cls = pctDelta > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400';
             varianceBadge = `<div class="text-[10px] font-bold ${cls} text-right mt-0.5">${pctDelta > 0 ? `+${pctDelta}% vs last` : `${pctDelta}% vs last`}</div>`;
         }
 
         return `
-            <tr class="receive-goods-item-row border-b border-gray-150 dark:border-gray-700/60 hover:bg-gray-50/50 dark:hover:bg-gray-755" data-vendor="${escapeHtml(itemVendorName.toLowerCase())}">
+            <tr class="receive-goods-item-row border-b border-gray-150 dark:border-gray-700/60 ${isNotBought ? 'opacity-55 bg-gray-50 dark:bg-gray-800/50' : 'hover:bg-gray-50/50 dark:hover:bg-gray-755'}" data-vendor="${escapeHtml(itemVendorName.toLowerCase())}" data-not-bought="${isNotBought ? '1' : '0'}">
                 <td class="py-3 px-2.5">
-                    <div class="font-medium text-gray-900 dark:text-gray-100">${escapeHtml(item.name)}</div>
+                    <div class="font-medium text-gray-900 dark:text-gray-100">${isNotBought ? `<span class="line-through text-gray-500">${escapeHtml(item.name)}</span> <span class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase">Not Bought</span>` : escapeHtml(item.name)}</div>
                     <div class="text-xs text-gray-500 dark:text-gray-400">${safeUnit}</div>
                     ${packageNote}
                     ${vendorNote}
                 </td>
                 <td class="py-3 px-2 text-center font-semibold text-gray-700 dark:text-gray-300">
                     ${orderedQty}
-                    ${conversionFactor !== 1 ? `<div class="text-[10px] text-gray-400">(${roundQty(orderedQty * conversionFactor)} base)</div>` : ''}
+                    ${!isNotBought && conversionFactor !== 1 ? `<div class="text-[10px] text-gray-400">(${roundQty(orderedQty * conversionFactor)} base)</div>` : ''}
                 </td>
                 <td class="py-3 px-2 text-center text-xs text-gray-500 dark:text-gray-400">
                     ${receivedQty}
                 </td>
-                <td class="py-3 px-2 text-center font-bold text-amber-600 dark:text-amber-400">
+                <td class="py-3 px-2 text-center font-bold ${isNotBought ? 'text-gray-400' : 'text-amber-600 dark:text-amber-400'}">
                     ${remainingQty}
                 </td>
                 <td class="py-3 px-2 text-center">
                     <input type="number"
                         step="any"
-                        class="receive-goods-qty-input w-20 p-1.5 text-sm font-bold border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-center focus:ring-emerald-500 focus:border-emerald-500"
+                        class="receive-goods-qty-input w-20 p-1.5 text-sm font-bold border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-center focus:ring-emerald-500 focus:border-emerald-500 disabled:opacity-50"
                         data-index="${idx}"
                         data-remaining="${remainingQty}"
                         min="0"
                         max="${remainingQty}"
-                        value="${remainingQty}">
+                        value="${remainingQty}" ${isNotBought ? 'disabled' : ''}>
                 </td>
                 <td class="py-3 px-2 text-center">
                     <input type="number"
                         step="any"
-                        class="receive-goods-damaged-input w-20 p-1.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-rose-700 dark:text-rose-300 text-center focus:ring-rose-500 focus:border-rose-500"
+                        class="receive-goods-damaged-input w-20 p-1.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-rose-700 dark:text-rose-300 text-center focus:ring-rose-500 focus:border-rose-500 disabled:opacity-50"
                         data-index="${idx}"
                         min="0"
                         max="${remainingQty}"
                         value="0"
-                        title="Damaged, rejected, or short units">
+                        title="Damaged, rejected, or short units" ${isNotBought ? 'disabled' : ''}>
                 </td>
                 <td class="py-3 px-2.5 text-right">
                     <input type="number"
                         step="0.01"
-                        class="receive-goods-price-input w-24 p-1.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-right focus:ring-emerald-500 focus:border-emerald-500"
+                        class="receive-goods-price-input w-24 p-1.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-right focus:ring-emerald-500 focus:border-emerald-500 disabled:opacity-50"
                         data-index="${idx}"
                         data-prev-base-price="${prevBasePrice}"
                         data-factor="${conversionFactor}"
                         min="0"
-                        value="${currentPrice.toFixed(2)}">
+                        value="${currentPrice.toFixed(2)}" ${isNotBought ? 'disabled' : ''}>
                     ${baseCostNote}
                     <div class="receive-price-delta-hint" data-index="${idx}">${varianceBadge}</div>
                 </td>
@@ -2548,6 +2692,10 @@ export function showReceiveGoodsModal(req) {
                 const match = !target || row.dataset.vendor === target;
                 row.classList.toggle('hidden', !match);
                 const qtyInp = row.querySelector('.receive-goods-qty-input');
+                if (row.dataset.notBought === '1') {
+                    if (qtyInp) qtyInp.value = 0;
+                    return;
+                }
                 if (qtyInp && !match) qtyInp.value = 0;
                 else if (qtyInp && match) qtyInp.value = qtyInp.dataset.remaining || 0;
             });
@@ -2869,27 +3017,31 @@ export function showRequestDetailsModal(req) {
         : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Department Requisition (Stock Out)</span>';
 
     const itemsRows = (req.items || []).map(i => {
+        const isNotBought = Boolean(i.notPurchased);
+        const origQty = Number(i.originalRequestedQuantity ?? i.quantity ?? 0);
         const dmgNote = Number(i.damagedQuantity || 0) > 0 ? ` (${i.damagedQuantity} dmg)` : '';
         const issuedNote = isPO && Number(i.issuedQuantity || 0) > 0 ? ` • Issued: ${i.issuedQuantity}` : '';
-        const progressText = isPO
-            ? `Recv: ${i.receivedQuantity || 0} / ${i.quantity}${dmgNote}${issuedNote}`
-            : `Issued: ${i.issuedQuantity || 0} / ${i.quantity}`;
+        const progressText = isNotBought
+            ? 'Not Bought (Skipped)'
+            : (isPO
+                ? `Recv: ${i.receivedQuantity || 0} / ${i.quantity}${dmgNote}${issuedNote}`
+                : `Issued: ${i.issuedQuantity || 0} / ${i.quantity}`);
         const activePrice = Number((isPO && i.actualPrice > 0) ? i.actualPrice : (i.price || 0));
         const isUnknownPrice = Boolean(i.priceUnknown) && activePrice <= 0;
         const estPrice = i.estimatedPrice !== undefined && i.estimatedPrice !== null ? Number(i.estimatedPrice) : null;
-        const estSubHtml = (estPrice !== null && Math.abs(estPrice - activePrice) > 0.01)
+        const estSubHtml = (!isNotBought && estPrice !== null && Math.abs(estPrice - activePrice) > 0.01)
             ? `<div class="text-[10px] text-gray-400 line-through">${money(estPrice)}</div>`
             : '';
-        const vendorLine = isPO && i.supplier
+        const vendorLine = !isNotBought && isPO && i.supplier
             ? `<div class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">${escapeHtml(i.supplier)}</div>`
             : '';
         return `
-            <tr class="border-b border-gray-150 dark:border-gray-700/60 text-xs">
-                <td class="py-2 px-3 font-medium text-gray-900 dark:text-gray-100">${escapeHtml(i.name)}${vendorLine}</td>
-                <td class="py-2 px-3 text-center text-gray-700 dark:text-gray-300">${Number(i.quantity || 0)} ${escapeHtml(i.unit || '')}</td>
-                <td class="py-2 px-3 text-right text-gray-600 dark:text-gray-400">${isUnknownPrice ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>' : `${estSubHtml}${money(activePrice)}`}</td>
-                <td class="py-2 px-3 text-right font-semibold text-gray-800 dark:text-gray-200">${isUnknownPrice ? '<span class="text-amber-700 dark:text-amber-300">TBD</span>' : money(activePrice * (i.quantity || 1))}</td>
-                <td class="py-2 px-3 text-center font-semibold text-slate-700 dark:text-slate-300">${escapeHtml(progressText)}</td>
+            <tr class="border-b border-gray-150 dark:border-gray-700/60 text-xs ${isNotBought ? 'opacity-60 bg-gray-50 dark:bg-gray-800/50' : ''}">
+                <td class="py-2 px-3 font-medium text-gray-900 dark:text-gray-100">${isNotBought ? `<span class="line-through text-gray-500">${escapeHtml(i.name)}</span> <span class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase">Not Bought</span>` : escapeHtml(i.name)}${vendorLine}</td>
+                <td class="py-2 px-3 text-center text-gray-700 dark:text-gray-300">${isNotBought ? `0 / ${origQty} ${escapeHtml(i.originalUnit || i.unit || '')}` : `${Number(i.quantity || 0)} ${escapeHtml(i.unit || '')}`}</td>
+                <td class="py-2 px-3 text-right text-gray-600 dark:text-gray-400">${isUnknownPrice ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>' : (isNotBought ? `<span class="text-gray-400">${money(activePrice)}</span>` : `${estSubHtml}${money(activePrice)}`)}</td>
+                <td class="py-2 px-3 text-right font-semibold text-gray-800 dark:text-gray-200">${isNotBought ? money(0) : (isUnknownPrice ? '<span class="text-amber-700 dark:text-amber-300">TBD</span>' : money(activePrice * (i.quantity || 0)))}</td>
+                <td class="py-2 px-3 text-center font-semibold ${isNotBought ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-300'}">${escapeHtml(progressText)}</td>
             </tr>
         `;
     }).join('');
@@ -4546,10 +4698,11 @@ export function renderApprovals(requests) {
                 const qtyItemsHtml = (req.items || []).map(it => {
                     const origQ = Number(it.originalRequestedQuantity ?? it.quantity ?? 0);
                     const newQ = Number(it.quantity ?? 0);
-                    const changed = Math.abs(origQ - newQ) > 0.0001;
-                    return `<li class="flex flex-wrap justify-between gap-2 text-xs py-1 border-b border-orange-100 dark:border-orange-900/40 last:border-0">
-                        <span class="font-medium text-gray-800 dark:text-gray-200">${escapeHtml(it.name || 'Item')}</span>
-                        <span class="${changed ? 'font-bold text-orange-700 dark:text-orange-300' : 'text-gray-600 dark:text-gray-300'}">${changed ? `${newQ} / ${origQ}` : newQ} ${escapeHtml(formatUnitLabel(it.unit || 'Pcs'))} @ ${money(Number(it.price || 0))}</span>
+                    const isNotBought = Boolean(it.notPurchased);
+                    const changed = isNotBought || Math.abs(origQ - newQ) > 0.0001;
+                    return `<li class="flex flex-wrap justify-between gap-2 text-xs py-1 border-b border-orange-100 dark:border-orange-900/40 last:border-0 ${isNotBought ? 'opacity-65' : ''}">
+                        <span class="font-medium text-gray-800 dark:text-gray-200">${isNotBought ? `<span class="line-through text-gray-500">${escapeHtml(it.name || 'Item')}</span> <span class="ml-1 px-1 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase">Not Bought</span>` : escapeHtml(it.name || 'Item')}</span>
+                        <span class="${isNotBought ? 'font-bold text-rose-600 dark:text-rose-400' : (changed ? 'font-bold text-orange-700 dark:text-orange-300' : 'text-gray-600 dark:text-gray-300')}">${isNotBought ? `0 / ${origQ} ${escapeHtml(formatUnitLabel(it.originalUnit || it.unit || 'Pcs'))}` : `${changed ? `${newQ} / ${origQ}` : newQ} ${escapeHtml(formatUnitLabel(it.unit || 'Pcs'))} @ ${money(Number(it.price || 0))}`}</span>
                     </li>`;
                 }).join('');
                 return `
@@ -4609,35 +4762,38 @@ export function renderApprovals(requests) {
                     : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Dept Requisition (Store Stock Out)</span>');
 
             const itemsChecklist = (req.items || []).map((i, idx) => {
+                const isNotBought = Boolean(i.notPurchased);
                 const qty = Number(i.quantity || 0);
                 const curP = Number(i.price || 0);
-                const isUnknown = Boolean(i.priceUnknown) && curP <= 0;
+                const isUnknown = !isNotBought && Boolean(i.priceUnknown) && curP <= 0;
                 const estP = i.estimatedPrice !== undefined && i.estimatedPrice !== null ? Number(i.estimatedPrice) : null;
-                const priceDiff = isUnknown
-                    ? ' <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>'
-                    : (estP !== null && Math.abs(estP - curP) > 0.01
-                        ? ` <span class="text-amber-700 dark:text-amber-300 font-semibold">(was ${money(estP)} &rarr; ${money(curP)})</span>`
-                        : ` (@ ${money(curP)})`);
-                const vendorTag = i.supplier ? ` <span class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">[${escapeHtml(i.supplier)}]</span>` : '';
-                const unitConvNote = (i.unitChanged || (Number(i.conversionFactor || 1) !== 1 && i.baseUnit))
+                const priceDiff = isNotBought
+                    ? ` <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[10px] font-bold">NOT BOUGHT</span>`
+                    : (isUnknown
+                        ? ' <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>'
+                        : (estP !== null && Math.abs(estP - curP) > 0.01
+                            ? ` <span class="text-amber-700 dark:text-amber-300 font-semibold">(was ${money(estP)} &rarr; ${money(curP)})</span>`
+                            : ` (@ ${money(curP)})`));
+                const vendorTag = !isNotBought && i.supplier ? ` <span class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">[${escapeHtml(i.supplier)}]</span>` : '';
+                const unitConvNote = !isNotBought && (i.unitChanged || (Number(i.conversionFactor || 1) !== 1 && i.baseUnit))
                     ? ` <span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200 text-[10px] font-semibold">${escapeHtml(i.originalUnit || i.baseUnit || '')} &rarr; ${escapeHtml(i.unit || '')} (1=${Number(i.conversionFactor || 1)} ${escapeHtml(i.baseUnit || '')})</span>`
                     : '';
-                const overTag = i.overPurchased
+                const overTag = !isNotBought && i.overPurchased
                     ? ` <span class="px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 text-[10px] font-bold">OVER (${Number(i.equivalentBaseQuantity || 0)} vs ${Number(i.originalRequestedQuantity || 0)} ${escapeHtml(i.originalUnit || i.baseUnit || '')})</span>`
                     : '';
                 return `
-                    <div class="approval-item-row p-2 rounded border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-750/60 transition-colors" data-index="${idx}">
-                        <label class="flex items-start gap-2 cursor-pointer text-xs">
+                    <div class="approval-item-row p-2 rounded border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-750/60 transition-colors ${isNotBought ? 'opacity-60' : ''}" data-index="${idx}">
+                        <label class="flex items-start gap-2 ${isNotBought ? 'cursor-default' : 'cursor-pointer'} text-xs">
                             <input type="checkbox"
-                                class="approval-item-toggle mt-0.5 rounded text-green-600 focus:ring-green-500"
+                                class="approval-item-toggle mt-0.5 rounded text-green-600 focus:ring-green-500 disabled:opacity-50"
                                 data-id="${escapeHtml(req.id)}"
                                 data-index="${idx}"
                                 data-qty="${qty}"
-                                data-price="${isUnknown ? 0 : curP}"
+                                data-price="${isUnknown || isNotBought ? 0 : curP}"
                                 data-unknown="${isUnknown ? '1' : '0'}"
-                                checked>
+                                checked ${isNotBought ? 'disabled' : ''}>
                             <span class="approval-item-label flex-1 text-gray-800 dark:text-gray-200">
-                                <strong>${escapeHtml(i.name)}</strong> — ${qty} ${escapeHtml(i.unit || '')}${priceDiff}${unitConvNote}${overTag}${vendorTag}
+                                <strong class="${isNotBought ? 'line-through text-gray-500' : ''}">${escapeHtml(i.name)}</strong> — ${qty} ${escapeHtml(i.unit || '')}${priceDiff}${unitConvNote}${overTag}${vendorTag}
                             </span>
                         </label>
                         <input type="text"
@@ -5155,7 +5311,7 @@ export function renderReports(requestsToRender) {
                     ? `${it.quantity}/${origQ}`
                     : `${it.quantity ?? 0}`;
                 const unitStr = formatUnitLabel(it.unit || 'Each');
-                const rejTag = it.rejectedByApprover ? ' <span class="text-rose-500 font-semibold">[Rej]</span>' : '';
+                const rejTag = it.rejectedByApprover ? ' <span class="text-rose-500 font-semibold">[Rej]</span>' : (it.notPurchased ? ' <span class="text-rose-500 font-semibold">[Not Bought]</span>' : '');
                 return `<div class="truncate max-w-[230px] text-xs">${escapeHtml(it.name || 'Item')} &times; ${qtyStr} ${escapeHtml(unitStr)}${rejTag}</div>`;
             }).join('');
             const moreItemsHtml = items.length > 3 ? `<div class="text-[11px] text-gray-400">+${items.length - 3} more item(s)</div>` : '';

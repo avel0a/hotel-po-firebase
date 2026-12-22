@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.15.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.15.2';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -22,8 +22,8 @@ import {
     validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
-    evaluatePoOrderLineVariance, resolveFactorToBaseUnit
-} from './config.js?v=3.15.1';
+    evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
+} from './config.js?v=3.15.2';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -31,7 +31,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.15.1';
+} from './firebase.js?v=3.15.2';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -51,14 +51,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.15.1';
+} from './ui.js?v=3.15.2';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.15.1';
+} from './backup.js?v=3.15.2';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -1101,6 +1101,11 @@ export async function handleMarkAsOrdered(e) {
             return;
         }
 
+        const boughtMap = {};
+        document.querySelectorAll('#order-po-form .order-po-bought-cb').forEach(cb => {
+            boughtMap[parseInt(cb.dataset.index, 10)] = Boolean(cb.checked);
+        });
+
         const priceMap = {};
         document.querySelectorAll('#order-po-form .order-po-price-input').forEach(inp => {
             priceMap[parseInt(inp.dataset.index, 10)] = Math.max(0, parseFloat(inp.value) || 0);
@@ -1149,7 +1154,7 @@ export async function handleMarkAsOrdered(e) {
             }
         });
 
-        const hadUnquotedItems = !liveReq.amendmentApprovedAt && (liveReq.items || []).some(it => Boolean(it.priceUnknown));
+        let hadUnquotedItems = false;
         let hasQtyShortage = false;
         let hasOverPurchase = false;
         let hasUnitChange = false;
@@ -1162,47 +1167,54 @@ export async function handleMarkAsOrdered(e) {
         for (let idx = 0; idx < (liveReq.items || []).length; idx++) {
             const item = liveReq.items[idx];
             const approvedQty = Number(item.quantity || 0);
+            const isChecked = boughtMap[idx] !== undefined ? boughtMap[idx] : true;
             const origUnit = String(item.originalUnit || item.unit || 'Each').trim() || 'Each';
             const baseUnit = String(item.baseUnit || origUnit).trim() || origUnit;
-            const approvedBaseFactor = Number(item.approvedBaseFactor) > 0 ? Number(item.approvedBaseFactor) : 1;
             const purchaseUnit = (unitMap[idx] && unitMap[idx].trim()) ? unitMap[idx].trim() : origUnit;
-            const rawOrderedQty = qtyMap[idx] !== undefined ? qtyMap[idx] : approvedQty;
+            const rawOrderedQty = isChecked ? (qtyMap[idx] !== undefined ? qtyMap[idx] : approvedQty) : 0;
             const rawFactor = factorMap[idx] !== undefined ? factorMap[idx] : (Number(item.conversionFactor) || 1);
             const chosenFactorUnit = (factorUnitMap[idx] && factorUnitMap[idx].trim()) ? factorUnitMap[idx].trim() : baseUnit;
 
-            if (purchaseUnit.toLowerCase() !== baseUnit.toLowerCase() && (!Number.isFinite(rawFactor) || rawFactor <= 0)) {
+            if (isChecked && rawOrderedQty > 0.0001 && purchaseUnit.toLowerCase() !== baseUnit.toLowerCase() && (!Number.isFinite(rawFactor) || rawFactor <= 0)) {
                 showNotification(`Enter a valid conversion factor (how many ${chosenFactorUnit} in 1 ${purchaseUnit}) for "${item.name}".`, true);
                 return;
             }
 
-            const resolvedConv = resolveFactorToBaseUnit(rawFactor, chosenFactorUnit, baseUnit, Number(item.packageSize || 1));
-
-            const lineEval = evaluatePoOrderLineVariance({
-                approvedQty,
-                approvedUnit: baseUnit,
-                orderedQty: rawOrderedQty,
+            const selRes = resolvePoLineSelection({
+                item,
+                isBought: isChecked,
+                rawOrderedQty,
                 purchaseUnit,
-                conversionFactor: resolvedConv.effectiveFactor,
-                approvedBaseFactor
+                rawFactor,
+                factorUnit: chosenFactorUnit,
+                quotedPrice: priceMap[idx] !== undefined ? priceMap[idx] : null
             });
+            const { lineEval, resolvedConv, approvedBaseFactor } = selRes;
 
             const prevRequestedQty = Number(item.originalRequestedQuantity ?? approvedQty);
-            const quotedPrice = priceMap[idx] !== undefined ? priceMap[idx] : Number(item.price || 0);
             const assignedVendor = itemVendorMap[idx] || { vendorId, supplier };
             const isNullEst = (item.priceUnknown || item.wasPriceUnknown) && (item.estimatedPrice === null || item.estimatedPrice === undefined);
-            if (lineEval.unitChanged) {
-                hasUnitChange = true;
-                const factorDesc = resolvedConv.converted
-                    ? `${resolvedConv.factorValue} ${resolvedConv.factorUnit} (${lineEval.conversionFactor} ${baseUnit})`
-                    : `${lineEval.conversionFactor} ${baseUnit}`;
-                unitChangeParts.push(`${item.name}: ${origUnit} → ${lineEval.purchaseUnit} (1=${factorDesc})`);
+            if (!selRes.notPurchased && !liveReq.amendmentApprovedAt && Boolean(item.priceUnknown)) {
+                hadUnquotedItems = true;
             }
-            if (lineEval.isShortage) {
+            if (selRes.notPurchased) {
                 hasQtyShortage = true;
-                shortageParts.push(`${item.name}: ${lineEval.equivalentBaseQty} of ${lineEval.approvedBaseQty} ${baseUnit}`);
-            } else if (lineEval.isOverPurchase) {
-                hasOverPurchase = true;
-                overPurchaseParts.push(`${item.name}: ${lineEval.equivalentBaseQty} vs ${lineEval.approvedBaseQty} ${baseUnit} (+${lineEval.deltaBaseQty})`);
+                shortageParts.push(`${item.name}: Not bought (0 of ${lineEval.approvedBaseQty} ${baseUnit})`);
+            } else {
+                if (lineEval.unitChanged) {
+                    hasUnitChange = true;
+                    const factorDesc = resolvedConv.converted
+                        ? `${resolvedConv.factorValue} ${resolvedConv.factorUnit} (${lineEval.conversionFactor} ${baseUnit})`
+                        : `${lineEval.conversionFactor} ${baseUnit}`;
+                    unitChangeParts.push(`${item.name}: ${origUnit} → ${lineEval.purchaseUnit} (1=${factorDesc})`);
+                }
+                if (lineEval.isShortage) {
+                    hasQtyShortage = true;
+                    shortageParts.push(`${item.name}: ${lineEval.equivalentBaseQty} of ${lineEval.approvedBaseQty} ${baseUnit}`);
+                } else if (lineEval.isOverPurchase) {
+                    hasOverPurchase = true;
+                    overPurchaseParts.push(`${item.name}: ${lineEval.equivalentBaseQty} vs ${lineEval.approvedBaseQty} ${baseUnit} (+${lineEval.deltaBaseQty})`);
+                }
             }
             baselineScaledItems.push({
                 ...item,
@@ -1215,41 +1227,43 @@ export async function handleMarkAsOrdered(e) {
                 originalUnit: origUnit,
                 baseUnit,
                 approvedBaseFactor,
-                unit: lineEval.purchaseUnit,
+                notPurchased: selRes.notPurchased,
+                unit: selRes.notPurchased ? origUnit : lineEval.purchaseUnit,
                 factorValue: resolvedConv.factorValue,
                 factorUnit: resolvedConv.factorUnit,
                 conversionFactor: lineEval.conversionFactor,
-                quantity: lineEval.orderedQty,
-                equivalentBaseQuantity: lineEval.equivalentBaseQty,
-                unitChanged: lineEval.unitChanged,
-                overPurchased: lineEval.isOverPurchase,
+                quantity: selRes.notPurchased ? 0 : lineEval.orderedQty,
+                equivalentBaseQuantity: selRes.notPurchased ? 0 : lineEval.equivalentBaseQty,
+                unitChanged: selRes.notPurchased ? false : lineEval.unitChanged,
+                overPurchased: selRes.notPurchased ? false : lineEval.isOverPurchase,
                 estimatedPrice: isNullEst ? null : Number(item.estimatedPrice ?? item.price ?? 0),
-                price: quotedPrice,
-                wasPriceUnknown: Boolean(item.priceUnknown || item.wasPriceUnknown),
-                priceUnknown: false,
-                vendorId: assignedVendor.vendorId || '',
-                supplier: assignedVendor.supplier || supplier
+                price: selRes.unitPrice,
+                wasPriceUnknown: selRes.notPurchased ? Boolean(item.wasPriceUnknown) : Boolean(item.priceUnknown || item.wasPriceUnknown),
+                priceUnknown: selRes.notPurchased ? Boolean(item.priceUnknown) : false,
+                vendorId: selRes.notPurchased ? (item.vendorId || '') : (assignedVendor.vendorId || ''),
+                supplier: selRes.notPurchased ? (item.supplier || '') : (assignedVendor.supplier || supplier)
             });
         }
 
-        const totalOrderedUnits = updatedItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+        const boughtItems = updatedItems.filter(it => !it.notPurchased && Number(it.quantity || 0) > 0.0001);
+        const totalOrderedUnits = boughtItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
         if (totalOrderedUnits <= 0.0001) {
-            showNotification("Total ordered quantity must be greater than 0 across at least one item.", true);
+            showNotification("Select at least one bought item with quantity greater than 0.", true);
             return;
         }
         if (hasQtyShortage && !shortageReason) {
-            showNotification("Please enter the shortage / partial purchase reason (e.g. cash shortage).", true);
+            showNotification("Please enter the shortage / not-bought reason (e.g. out of stock or cash shortage).", true);
             document.getElementById('order-po-shortage-reason')?.focus();
             return;
         }
 
-        const vendorsList = extractRequestVendors({ items: updatedItems, supplier, vendorId });
+        const vendorsList = extractRequestVendors({ items: boughtItems, supplier, vendorId });
         const summarySupplier = vendorsList.length > 0
             ? vendorsList.map(v => v.name).join(', ')
             : supplier;
 
-        if (!summarySupplier || updatedItems.some(it => !(it.supplier || '').trim())) {
-            showNotification("Please assign a supplier/vendor (either Default Vendor or per-item vendor for every row).", true);
+        if (!summarySupplier || boughtItems.some(it => !(it.supplier || '').trim())) {
+            showNotification("Please assign a supplier/vendor (either Default Vendor or per-item vendor for every bought row).", true);
             return;
         }
 
@@ -1527,6 +1541,7 @@ export async function handleQtyConsentDecision(reqId, decision = 'accept') {
 
                 const restoredItems = (live.items || []).map(it => ({
                     ...it,
+                    notPurchased: false,
                     quantity: Number(it.originalRequestedQuantity ?? it.quantity ?? 0)
                 }));
                 const restoredTotals = computeRequestTotals({
@@ -2104,8 +2119,8 @@ export async function handleReceiveGoodsSubmit(e) {
                 };
             }
 
-            const allFulfilled = updatedItems.every(it => (it.receivedQuantity || 0) >= (it.quantity - 0.0001));
-            const allDirectIssued = directIssue && updatedItems.every(it => (it.issuedQuantity || 0) >= (it.quantity - 0.0001));
+            const allFulfilled = updatedItems.every(it => Boolean(it.notPurchased) || (it.receivedQuantity || 0) >= (it.quantity - 0.0001));
+            const allDirectIssued = directIssue && updatedItems.every(it => Boolean(it.notPurchased) || (it.issuedQuantity || 0) >= (it.quantity - 0.0001));
             const newStatus = !allFulfilled
                 ? 'Partially Received'
                 : (allDirectIssued ? 'Issued' : 'Received');
@@ -2922,7 +2937,7 @@ export async function downloadReportPdf() {
                 const requestedBy = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
                 const vendorsStr = isPO ? (extractRequestVendors(req).join(', ') || 'Unassigned') : 'Central Store';
                 const itemsStr = (req.items || [])
-                    .map(i => `${i.name || 'Item'} (${i.quantity ?? 0}${i.originalRequestedQuantity && Number(i.originalRequestedQuantity) !== Number(i.quantity) ? `/${i.originalRequestedQuantity}` : ''} ${formatUnitLabel(i.unit || 'Each')}${i.rejectedByApprover ? ' [Rej]' : ''})`)
+                    .map(i => `${i.name || 'Item'} (${i.quantity ?? 0}${i.originalRequestedQuantity && Number(i.originalRequestedQuantity) !== Number(i.quantity) ? `/${i.originalRequestedQuantity}` : ''} ${formatUnitLabel(i.unit || 'Each')}${i.rejectedByApprover ? ' [Rej]' : (i.notPurchased ? ' [Not Bought]' : '')})`)
                     .join('; ');
                 const effective = getEffectiveRequestCost(req);
                 const est = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null ? Number(req.estimatedTotalCost) : effective;
@@ -3053,7 +3068,7 @@ export function downloadRequestVoucherPdf(requestId) {
             const priceCell = isUnknown ? 'Quote TBD' : formatMoney(unitPrice, cfg.currency);
             const totalCell = isUnknown ? 'TBD' : formatMoney(unitPrice * qty, cfg.currency);
             if (isPO) {
-                return [idx + 1, it.name || '', it.supplier || req.supplier || 'TBD', it.unit || 'Each', qty, fulfilled, priceCell, totalCell];
+                return [idx + 1, `${it.name || ''}${it.notPurchased ? ' [Not Bought]' : ''}`, it.notPurchased ? '—' : (it.supplier || req.supplier || 'TBD'), it.unit || 'Each', qty, fulfilled, priceCell, totalCell];
             }
             return [idx + 1, it.name || '', it.unit || 'Each', qty, fulfilled, priceCell, totalCell];
         });
@@ -3243,7 +3258,7 @@ export function downloadGrnPdf(requestId) {
             const price = Number((it.actualPrice > 0 ? it.actualPrice : it.price) || 0);
             const lineTotal = roundQty(rec * price, 2);
             totalAcceptedVal += lineTotal;
-            return [idx + 1, it.name || '', it.supplier || req.supplier || 'Vendor', it.unit || 'Each', ord, rec, dmg, formatMoney(price, cfg.currency), formatMoney(lineTotal, cfg.currency)];
+            return [idx + 1, `${it.name || ''}${it.notPurchased ? ' [Not Bought]' : ''}`, it.notPurchased ? '—' : (it.supplier || req.supplier || 'Vendor'), it.unit || 'Each', ord, rec, dmg, formatMoney(price, cfg.currency), formatMoney(lineTotal, cfg.currency)];
         });
 
         pdf.autoTable({
@@ -3644,7 +3659,7 @@ export function downloadReportCsv() {
                     ? ` (orig ${i.originalRequestedQuantity})`
                     : '';
                 const unitPrice = i.actualPrice ?? i.price ?? i.unitPrice ?? 0;
-                const rejTag = i.rejectedByApprover ? ' [REJECTED]' : '';
+                const rejTag = i.rejectedByApprover ? ' [REJECTED]' : (i.notPurchased ? ' [NOT BOUGHT]' : '');
                 return `${i.name} x${i.quantity} ${formatUnitLabel(i.unit || 'Each')}${origTag} @ ${unitPrice}${vTag}${rejTag}`;
             }).join('; ');
             const effective = getEffectiveRequestCost(req);

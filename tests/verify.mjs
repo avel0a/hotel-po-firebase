@@ -77,7 +77,8 @@ import {
     buildMailtoHref,
     buildEmailNotificationPayload,
     evaluatePoOrderLineVariance,
-    resolveFactorToBaseUnit
+    resolveFactorToBaseUnit,
+    resolvePoLineSelection
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -177,8 +178,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.15.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.15.1';
+// 5. Verify cache-buster consistency (?v=3.15.2) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.15.2';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -698,7 +699,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.15.1`), 'sw.js cache version must match 3.15.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.15.2`), 'sw.js cache version must match 3.15.2');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -898,7 +899,58 @@ const factorKgToGram = resolveFactorToBaseUnit(2, 'Kg', 'Gram');
 assert.equal(factorKgToGram.effectiveFactor, 2000);
 assert.equal(factorKgToGram.converted, true);
 assert.ok(uiSrc.includes('order-po-factor-unit-select') && uiSrc.includes('order-po-factor-unit-custom'), 'Place Order conversion row must expose a selectable measurement unit dropdown and custom input');
-assert.ok(actionsSrc.includes('resolveFactorToBaseUnit('), 'handleMarkAsOrdered must resolve factorUnit into baseUnit before storing conversionFactor');
+const configSrc = fs.readFileSync(path.join(rootDir, 'public', 'js', 'config.js'), 'utf8');
+assert.ok(actionsSrc.includes('resolvePoLineSelection(') && configSrc.includes('resolveFactorToBaseUnit('), 'handleMarkAsOrdered must delegate via resolvePoLineSelection, which resolves factorUnit into baseUnit');
+
+// v3.15.2 Mark Unbought PO Line Items as Not Bought (without zeroing prices)
+const skippedLine = resolvePoLineSelection({
+    item: { name: 'Salt', quantity: 5, originalUnit: 'Kg', baseUnit: 'Kg', price: 120 },
+    isBought: false,
+    rawOrderedQty: 5,
+    purchaseUnit: 'Box',
+    rawFactor: 10,
+    factorUnit: 'Kg',
+    quotedPrice: 0
+});
+assert.equal(skippedLine.notPurchased, true);
+assert.equal(skippedLine.lineEval.orderedQty, 0);
+assert.equal(skippedLine.lineEval.equivalentBaseQty, 0);
+assert.equal(skippedLine.lineEval.isShortage, true);
+assert.equal(skippedLine.lineEval.unitChanged, false);
+assert.equal(skippedLine.lineEval.isOverPurchase, false);
+assert.equal(skippedLine.unitPrice, 120, 'Unchecked Not Bought item must preserve original reference price for Hold/Restore');
+assert.equal(skippedLine.lineTotal, 0, 'Unchecked Not Bought item must contribute 0 to quoted total');
+
+const zeroQtyLine = resolvePoLineSelection({
+    item: { name: 'Sugar', quantity: 3, originalUnit: 'Kg', baseUnit: 'Kg', price: 95 },
+    isBought: true,
+    rawOrderedQty: 0,
+    purchaseUnit: 'Kg',
+    rawFactor: 1,
+    factorUnit: 'Kg',
+    quotedPrice: 95
+});
+assert.equal(zeroQtyLine.notPurchased, true, 'Setting Qty to 0 must also classify the line cleanly as Not Bought');
+assert.equal(zeroQtyLine.lineTotal, 0);
+assert.equal(zeroQtyLine.unitPrice, 95);
+
+const boughtLine = resolvePoLineSelection({
+    item: { name: 'Oil', quantity: 2, originalUnit: 'Liter', baseUnit: 'Liter', price: 200 },
+    isBought: true,
+    rawOrderedQty: 2,
+    purchaseUnit: 'Liter',
+    rawFactor: 1,
+    factorUnit: 'Liter',
+    quotedPrice: 210
+});
+assert.equal(boughtLine.notPurchased, false);
+assert.equal(boughtLine.lineEval.orderedQty, 2);
+assert.equal(boughtLine.unitPrice, 210);
+assert.equal(boughtLine.lineTotal, 420);
+
+assert.ok(uiSrc.includes('order-po-bought-cb') && uiSrc.includes('order-po-toggle-all-bought'), 'Place Order modal must expose Bought / Not Bought checkboxes');
+assert.ok(uiSrc.includes('data-not-bought='), 'Receive Goods modal must visually skip Not Bought lines');
+assert.ok(actionsSrc.includes('resolvePoLineSelection(') && actionsSrc.includes('notPurchased: false'), 'actions.js must persist notPurchased and clear it on Hold (Full Qty)');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');
