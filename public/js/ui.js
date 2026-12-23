@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.20.0';
-import { doc, getDoc } from './firebase.js?v=3.20.0';
+import state from './state.js?v=3.20.1';
+import { doc, getDoc } from './firebase.js?v=3.20.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -25,7 +25,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.20.0';
+} from './config.js?v=3.20.1';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -4704,7 +4704,7 @@ export function updateTotalCost() {
         const impact = computeBudgetImpact({
             req: {
                 department: dept,
-                requestType: isPo ? 'Purchase Order' : 'Requisition',
+                requestType: isSvc ? 'Service Order' : (isPo ? 'Purchase Order' : 'Requisition'),
                 forDepartmentUse: directCbChecked,
                 isRestockOrder: isPo && !directCbChecked,
                 totalCost: totals.totalCost
@@ -5288,11 +5288,22 @@ export function renderApprovals(requests) {
                 `;
             }
 
+            const isSvc = isServiceRequest(req);
             const typeBanner = isAmendment
-                ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600"><i class="fas fa-file-invoice-dollar mr-1"></i>PO Price Amendment Approval</span>'
-                : (isPO
-                    ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (External Vendor)</span>'
-                    : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Dept Requisition (Store Stock Out)</span>');
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600"><i class="fas fa-file-invoice-dollar mr-1"></i>${isSvc ? 'Service Quote Amendment Approval' : 'PO Price Amendment Approval'}</span>`
+                : (isSvc
+                    ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700"><i class="fas fa-tools mr-1"></i>Service / Maintenance (No Store Stock)</span>'
+                    : (isPO
+                        ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (External Vendor)</span>'
+                        : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Dept Requisition (Store Stock Out)</span>'));
+            const serviceMetaBox = isSvc
+                ? `<div class="mt-2 p-2 rounded bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-[11px] text-indigo-950 dark:text-indigo-200 space-y-0.5">
+                       <div><strong>${escapeHtml(req.serviceCategory || 'Service')}</strong> &bull; ${escapeHtml(req.serviceType || 'Maintenance')}</div>
+                       <div><strong>Asset / Ref:</strong> ${escapeHtml(req.assetReference || 'N/A')}${req.supplier ? ` &nbsp;|&nbsp; <strong>Provider:</strong> ${escapeHtml(req.supplier)}` : ''}</div>
+                       ${req.inclusions ? `<div><strong>Inclusions:</strong> ${escapeHtml(req.inclusions)}</div>` : ''}
+                       ${req.nextServiceDue ? `<div><strong>Renewal / Next Due:</strong> ${escapeHtml(req.nextServiceDue)}</div>` : ''}
+                   </div>`
+                : '';
 
             const itemsChecklist = (req.items || []).map((i, idx) => {
                 const isNotBought = Boolean(i.notPurchased);
@@ -5375,7 +5386,7 @@ export function renderApprovals(requests) {
 
             const decisionHeading = isAmendment
                 ? 'GM Quote / Amendment Decision'
-                : (isServiceRequest(req) ? 'General Manager Service Order Decision' : (isPO ? 'General Manager PO Decision' : 'Finance / GM Requisition Decision'));
+                : (isSvc ? 'General Manager Service Order Decision' : (isPO ? 'General Manager PO Decision' : 'Finance / GM Requisition Decision'));
             const willDirectOrder = Boolean(isAmendment && String(req.supplier || '').trim() && String(req.expectedDeliveryDate || '').trim());
             const baseApproveLabel = isAmendment
                 ? (willDirectOrder
@@ -5418,6 +5429,7 @@ export function renderApprovals(requests) {
                                 <p class="font-extrabold text-sm text-gray-900 dark:text-gray-100 mt-2">
                                     Total: <span class="approval-card-total" data-id="${escapeHtml(req.id)}">${totalDisplayText}</span>${taxBadge}
                                 </p>
+                                ${serviceMetaBox}
                                 ${amendmentBox}
                                 ${budgetBadgeHtml}
                             </div>

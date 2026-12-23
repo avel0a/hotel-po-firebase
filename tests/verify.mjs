@@ -200,8 +200,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.20.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.20.0';
+// 5. Verify cache-buster consistency (?v=3.20.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.20.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -724,7 +724,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.20.0`), 'sw.js cache version must match 3.20.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.20.1`), 'sw.js cache version must match 3.20.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1279,4 +1279,5 @@ assert.ok(rulesSrc.includes('match /service_catalog/{itemId}') && rulesSrc.inclu
 assert.ok(!rulesSrc.includes('function isExternalDoc('), 'Unused isExternalDoc warning should be removed');
 assert.ok(indexHtml.includes('id="services"') && indexHtml.includes('id="add-service-category-form"') && indexHtml.includes('id="service-item-modal"') && indexHtml.includes('id="req-service-catalog-select"'), 'index.html missing Service Catalog CRUD UI');
 assert.ok(actionsSrc.includes('handleAddServiceCategory') && actionsSrc.includes('handleRenameServiceCategorySubmit') && actionsSrc.includes('handleDeleteServiceCategory') && actionsSrc.includes('handleSaveServiceItem') && actionsSrc.includes('handleDeleteServiceItem'), 'actions.js missing Service Catalog CRUD handlers');
+assert.ok(uiSrc.includes('Service / Maintenance (No Store Stock)') && uiSrc.includes('Service Quote Amendment Approval') && uiSrc.includes("requestType: isSvc ? 'Service Order' : (isPo ? 'Purchase Order' : 'Requisition')"), 'ui.js Approvals & budget hint must label Service Orders distinctly from Dept Requisitions');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders & Service Catalog CRUD checks passed');

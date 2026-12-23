@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.20.0';
-import { doc, getDoc } from './firebase.js?v=3.20.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.20.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.20.1';
+import { doc, getDoc } from './firebase.js?v=3.20.1';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.20.1';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -32,7 +32,7 @@ import {
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations, duplicateRequestToForm,
     refreshReqServiceCatalogDropdown, renderServiceCatalogTable, showServiceItemModal, hideServiceItemModal, applyServiceCatalogItemToForm
-} from './ui.js?v=3.20.0';
+} from './ui.js?v=3.20.1';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -55,8 +55,8 @@ import {
     handleAddServiceCategory, showRenameServiceCategoryModal, handleRenameServiceCategorySubmit, handleDeleteServiceCategory,
     handleSaveServiceItem, handleDeleteServiceItem,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.20.0';
-import { initializeFirebase } from './auth.js?v=3.20.0';
+} from './actions.js?v=3.20.1';
+import { initializeFirebase } from './auth.js?v=3.20.1';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
