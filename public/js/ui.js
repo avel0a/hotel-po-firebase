@@ -3,13 +3,14 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.22.0';
-import { doc, getDoc } from './firebase.js?v=3.22.0';
+import state from './state.js?v=3.23.0';
+import { doc, getDoc } from './firebase.js?v=3.23.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     SERVICE_CATEGORIES, SERVICE_TYPES, SERVICE_BILLING_CYCLES, buildServiceRequestDraftFromCatalog, computeUpcomingServiceRenewals,
     DEFAULT_STORE_LOCATIONS, WASTE_REASONS, computeExpiringBatches, computeWasteSummary,
+    t, formatEthiopianDate, needsMdSecondStageApproval, computeVendorScorecard,
     SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, isStoreRestockPO, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
@@ -26,7 +27,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.22.0';
+} from './config.js?v=3.23.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -255,6 +256,8 @@ export function applyHotelBranding() {
     const defaultTaxInput = document.getElementById('setting-default-tax');
     const defaultWhtInput = document.getElementById('setting-default-wht');
     const rfqThresholdInput = document.getElementById('setting-rfq-threshold');
+    const tier1Input = document.getElementById('setting-approval-tier1');
+    const ecDatesInput = document.getElementById('setting-show-ec-dates');
     const priceToleranceInput = document.getElementById('setting-price-tolerance');
     const budgetReqsInput = document.getElementById('setting-budget-reqs');
     const budgetExcludeRestockInput = document.getElementById('setting-budget-exclude-restock');
@@ -286,6 +289,8 @@ export function applyHotelBranding() {
     if (defaultTaxInput && !defaultTaxInput.matches(':focus')) defaultTaxInput.value = Number(cfg.defaultTaxRate || 0);
     if (defaultWhtInput && !defaultWhtInput.matches(':focus')) defaultWhtInput.value = Number(cfg.defaultWhtRate || 0);
     if (rfqThresholdInput && !rfqThresholdInput.matches(':focus')) rfqThresholdInput.value = Number(cfg.rfqThresholdAmount ?? 25000);
+    if (tier1Input && !tier1Input.matches(':focus')) tier1Input.value = Number(cfg.approvalTier1Max || 0);
+    if (ecDatesInput && !ecDatesInput.matches(':focus')) ecDatesInput.checked = cfg.showEthiopianCalendar !== false;
     if (priceToleranceInput && !priceToleranceInput.matches(':focus')) priceToleranceInput.value = Number(cfg.priceAmendmentTolerancePct ?? 5);
     if (budgetReqsInput && !budgetReqsInput.matches(':focus')) budgetReqsInput.checked = cfg.budgetIncludeRequisitions !== false;
     if (budgetExcludeRestockInput && !budgetExcludeRestockInput.matches(':focus')) budgetExcludeRestockInput.checked = cfg.budgetExcludeStoreRestock !== false;
@@ -361,6 +366,10 @@ export function getStatusBadge(status) {
         'Pending': {
             classes: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border border-amber-300 dark:border-amber-700',
             icon: 'fa-clock'
+        },
+        'MD Approval Pending': {
+            classes: 'bg-fuchsia-100 text-fuchsia-900 dark:bg-fuchsia-900/60 dark:text-fuchsia-200 border border-fuchsia-400 dark:border-fuchsia-600',
+            icon: 'fa-user-shield'
         },
         'Approved': {
             classes: 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700',
@@ -461,6 +470,9 @@ export function hasAnyApprovalPermission(role) {
  */
 export function canApproveRequest(role, req) {
     if (!req) return false;
+    if (req.status === 'MD Approval Pending') {
+        return normalizeRole(role) === 'System Administrator';
+    }
     return isExternalOrder(req)
         ? hasPermission(role, 'approve_requests')
         : hasPermission(role, 'approve_requisitions');
@@ -468,11 +480,11 @@ export function canApproveRequest(role, req) {
 
 /**
  * Returns true if a request belongs in the signed-in user's Approvals queue and badge count
- * (includes Pending, Amendment Pending, and Qty Consent Pending POs/WOs for roles with override_qty_consent).
+ * (includes Pending, Amendment Pending, MD Approval Pending, and Qty Consent Pending POs/WOs for roles with override_qty_consent).
  */
 export function isRequestInApprovalsQueue(role, req) {
     if (!req) return false;
-    if (req.status === 'Pending' || req.status === 'Amendment Pending') {
+    if (req.status === 'Pending' || req.status === 'Amendment Pending' || req.status === 'MD Approval Pending') {
         return canApproveRequest(role, req);
     }
     if (req.status === 'Qty Consent Pending' && isExternalOrder(req)) {
@@ -4817,8 +4829,11 @@ function syncDashboardPeriodBar() {
     const toggleWrap = document.getElementById('dashboard-period-toggle-wrap');
     const rangeControls = document.getElementById('dashboard-range-controls');
     if (badge) {
+        const showEc = getHotelSettings().showEthiopianCalendar !== false;
+        const lang = state.uiLang || 'en';
+        const ecSuffix = showEc ? ` · ${formatEthiopianDate(new Date(), { lang })}` : '';
         if (isMonthly) {
-            badge.innerHTML = `<i class="fas fa-calendar-alt mr-1.5"></i> ${escapeHtml(monthName)}`;
+            badge.innerHTML = `<i class="fas fa-calendar-alt mr-1.5"></i> ${escapeHtml(monthName + ecSuffix)}`;
         } else if (state.dashboardRangeLoaded && state.dashboardRangeFrom && state.dashboardRangeTo) {
             badge.innerHTML = `<i class="fas fa-calendar-week mr-1.5"></i> ${escapeHtml(state.dashboardRangeFrom)} → ${escapeHtml(state.dashboardRangeTo)}`;
         } else {
@@ -5359,7 +5374,15 @@ export function renderApprovals(requests) {
             }
 
             const isSvc = isServiceRequest(req);
+            const isMdStage = req.status === 'MD Approval Pending';
+            const tier1Lim = Number(getHotelSettings().approvalTier1Max || 0);
+            const willTriggerMd = !isMdStage && needsMdSecondStageApproval(req, tier1Lim) && normalizeRole(state.userRole) !== 'System Administrator';
             const rfqEval = isExternalOrder(req) ? evaluateRfqCompliance(req, getHotelSettings().rfqThresholdAmount) : null;
+            const mdBadgeHtml = isMdStage
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-fuchsia-100 text-fuchsia-900 dark:bg-fuchsia-900/60 dark:text-fuchsia-200 border border-fuchsia-400 dark:border-fuchsia-600"><i class="fas fa-user-shield mr-1"></i>Tier-2 MD Sign-Off${req.gmApprovedByEmail ? ` (GM: ${escapeHtml(req.gmApprovedByEmail.split('@')[0])})` : ''}</span>`
+                : (willTriggerMd
+                    ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-fuchsia-50 text-fuchsia-800 dark:bg-fuchsia-950/40 dark:text-fuchsia-200 border border-fuchsia-300 dark:border-fuchsia-700" title="Above Tier-1 limit (${money(tier1Lim)}) — routes to MD/Admin after GM sign-off"><i class="fas fa-layer-group mr-1"></i>2-Stage Approval</span>`
+                    : '');
             const rfqBadgeHtml = rfqEval?.required && !rfqEval?.isCompliant
                 ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600" title="Order >= ${money(rfqEval.threshold)} — attach at least 2 competing quotes"><i class="fas fa-balance-scale mr-1"></i>Needs 3-Quote RFQ (${rfqEval.quoteCount})</span>`
                 : (rfqEval && rfqEval.quoteCount >= 2
@@ -5484,6 +5507,7 @@ export function renderApprovals(requests) {
                         <div class="flex flex-wrap items-center gap-2 min-w-0">
                             <span class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(req.department)}</span>
                             ${typeBanner}
+                            ${mdBadgeHtml}
                             ${rfqBadgeHtml}
                             ${buildCreditBadgeHtml(req, null, { compact: true })}
                         </div>
@@ -5884,18 +5908,24 @@ export function renderReports(requestsToRender) {
                 <thead class="bg-white/80 dark:bg-gray-800"><tr>
                     <th class="px-3 py-2 text-left font-semibold text-gray-500 uppercase">Vendor / Supplier</th>
                     <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">POs</th>
-                    <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">Lines</th>
+                    <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">Score</th>
+                    <th class="px-3 py-2 text-center font-semibold text-gray-500 uppercase">On-Time / Lead</th>
                     <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Committed</th>
                     <th class="px-3 py-2 text-right font-semibold text-gray-500 uppercase">Share</th>
                 </tr></thead>
                 <tbody class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800">
-                    ${analytics.vendors.map(v => `<tr>
+                    ${analytics.vendors.map(v => {
+                        const sc = computeVendorScorecard(list, v.vendor);
+                        const scCls = sc.score === null ? 'text-gray-400' : (sc.score >= 85 ? 'text-emerald-700 dark:text-emerald-300' : (sc.score >= 65 ? 'text-amber-700 dark:text-amber-300' : 'text-rose-600 dark:text-rose-400'));
+                        return `<tr>
                         <td class="px-3 py-2 font-semibold text-gray-800 dark:text-gray-100">${escapeHtml(v.vendor)}</td>
                         <td class="px-3 py-2 text-center">${v.poCount}</td>
-                        <td class="px-3 py-2 text-center">${v.itemCount}</td>
+                        <td class="px-3 py-2 text-center font-bold ${scCls}">${sc.score !== null ? `${sc.score}/100` : '—'}</td>
+                        <td class="px-3 py-2 text-center text-[11px] text-gray-500">${sc.onTimePct !== null ? `${sc.onTimePct}%` : '—'} / ${sc.avgLeadDays !== null ? `${sc.avgLeadDays}d` : '—'}</td>
                         <td class="px-3 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">${money(v.committedSpend)}</td>
                         <td class="px-3 py-2 text-right text-gray-500">${v.sharePct}%</td>
-                    </tr>`).join('')}
+                    </tr>`;
+                    }).join('')}
                 </tbody>
             </table>`;
     }
@@ -7670,6 +7700,14 @@ export function renderVendorsTable(vendors, searchTerm = '') {
                 </div>
             </td>` : '';
 
+        const sc = computeVendorScorecard(state.allRequestsCache || [], v.id) || computeVendorScorecard(state.allRequestsCache || [], v.name);
+        const scFinal = (sc && sc.orderCount > 0) ? sc : computeVendorScorecard(state.allRequestsCache || [], v.name);
+        const scoreCls = scFinal.score === null
+            ? 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300'
+            : (scFinal.score >= 85 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200' : (scFinal.score >= 65 ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'));
+        const scoreTitle = scFinal.orderCount > 0
+            ? `On-Time: ${scFinal.onTimePct !== null ? scFinal.onTimePct + '%' : 'N/A'} | Rejection/Damage: ${scFinal.rejectionPct}% | Avg Lead: ${scFinal.avgLeadDays !== null ? scFinal.avgLeadDays + 'd' : 'N/A'} | Price Var: ${scFinal.priceVariancePct}%`
+            : 'No orders scored yet';
         return `
             <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors ${isActive ? '' : 'opacity-60'}">
                 <td class="px-4 py-3">
@@ -7684,6 +7722,7 @@ export function renderVendorsTable(vendors, searchTerm = '') {
                 <td class="px-4 py-3 whitespace-nowrap text-xs text-gray-700 dark:text-gray-300">${escapeHtml(v.category || 'General')}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-xs font-semibold text-indigo-700 dark:text-indigo-300">${escapeHtml(normTerms)}${vCreditBadge}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-center text-xs font-bold text-gray-800 dark:text-gray-200">${poCount}</td>
+                <td class="px-4 py-3 whitespace-nowrap text-center text-xs"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] ${scoreCls}" title="${escapeHtml(scoreTitle)}">${scFinal.score !== null ? `${scFinal.score}` : '—'}</span></td>
                 <td class="px-4 py-3 whitespace-nowrap text-xs">
                     <span class="px-2 py-0.5 rounded-full font-semibold ${isActive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200' : 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300'}">${isActive ? 'Active' : 'Inactive'}</span>
                 </td>
@@ -8793,6 +8832,30 @@ export function hideTransferHistoryModal() {
     if (!modal) return;
     modal.classList.add('opacity-0', 'invisible');
     setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+// ============================================================================
+// Tier 3 (v3.23.0): Bilingual UI Dictionary Toggle (EN | አማ)
+// ============================================================================
+
+export function applyLanguagePreference(lang = 'en') {
+    const clean = lang === 'am' ? 'am' : 'en';
+    state.uiLang = clean;
+    try { localStorage.setItem('hotelPoLang', clean); } catch (_) { /* ignore */ }
+    document.querySelectorAll('.nav-link[data-section]').forEach(btn => {
+        const key = btn.dataset.section;
+        const lbl = btn.querySelector('.nav-label');
+        if (lbl && key) lbl.textContent = t(key, clean);
+        btn.title = t(key, clean);
+    });
+    const logoutBtn = document.getElementById('profile-logout-btn');
+    if (logoutBtn) logoutBtn.innerHTML = `<i class="fas fa-sign-out-alt mr-2"></i> ${escapeHtml(t('logout', clean))}`;
+    const langBtn = document.getElementById('lang-toggle-btn');
+    if (langBtn) langBtn.textContent = clean === 'am' ? 'አማ | EN' : 'EN | አማ';
+    const activeNav = document.querySelector('.nav-link.active[data-section]');
+    const pageTitle = document.getElementById('page-title');
+    if (pageTitle && activeNav?.dataset.section) pageTitle.textContent = t(activeNav.dataset.section, clean);
+    syncDashboardPeriodBar();
 }
 
 

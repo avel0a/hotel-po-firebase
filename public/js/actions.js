@@ -3,12 +3,13 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.22.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.23.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     SERVICE_CATEGORIES,
     DEFAULT_STORE_LOCATIONS, WASTE_REASONS, mergeInventoryBatches, computeWasteSummary, computeLocationStockAfterTransfer,
+    needsMdSecondStageApproval, buildVerifyQrUrl,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
@@ -27,7 +28,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.22.0';
+} from './config.js?v=3.23.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -35,7 +36,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.22.0';
+} from './firebase.js?v=3.23.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -59,14 +60,14 @@ import {
     getActiveServiceCategories, hideServiceItemModal,
     hideRfqModal, showAssetHistoryModal, renderAuditLogsTable,
     hideRsnModal, hideWasteModal, renderWasteSummary, hideTransferModal, showTransferHistoryModal
-} from './ui.js?v=3.22.0';
+} from './ui.js?v=3.23.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.22.0';
+} from './backup.js?v=3.23.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -814,14 +815,24 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
         const isPO = isPurchaseRequest(reqData);
         const isSvc = isServiceRequest(reqData);
         const isExt = isPO || isSvc;
+        const wasMdPending = reqData.status === 'MD Approval Pending';
+        const tier1Limit = Number(getHotelSettings().approvalTier1Max || 0);
+        const effectiveCheckReq = { ...reqData, totalCost: split.hasPartialRejection ? split.totals.totalCost : Number(reqData.totalCost ?? 0) };
+        const escalateToMd = Boolean(
+            newStatus === 'Approved' &&
+            !wasMdPending &&
+            approverRole !== 'System Administrator' &&
+            needsMdSecondStageApproval(effectiveCheckReq, tier1Limit)
+        );
         const readyToOrderDirectly = Boolean(
-            wasAmendment &&
+            !escalateToMd &&
+            (wasAmendment || wasMdPending) &&
             newStatus === 'Approved' &&
             isExt &&
             String(reqData.supplier || '').trim() &&
             String(reqData.expectedDeliveryDate || '').trim()
         );
-        const finalStatus = readyToOrderDirectly ? 'Ordered' : newStatus;
+        const finalStatus = escalateToMd ? 'MD Approval Pending' : (readyToOrderDirectly ? 'Ordered' : newStatus);
         const baseItems = split.hasPartialRejection ? split.keptItems : (reqData.items || []);
         const finalItems = (wasAmendment && newStatus === 'Approved')
             ? promoteApprovedAmendmentItems(baseItems)
@@ -867,6 +878,14 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
                 updateData.paymentStatus = reqData.paymentStatus || 'Unpaid';
                 updateData.paymentDueDate = reqData.paymentDueDate || estDueDate;
             }
+        }
+        if (escalateToMd) {
+            updateData.gmApprovedByEmail = userEmail;
+            updateData.gmApprovedAt = serverTimestamp();
+        }
+        if (wasMdPending && newStatus === 'Approved') {
+            updateData.mdApprovedByEmail = userEmail;
+            updateData.mdApprovedAt = serverTimestamp();
         }
         if (approvalNotes && approvalNotes.trim()) {
             updateData.approvalNotes = approvalNotes.trim();
@@ -3363,18 +3382,31 @@ function drawOfficialVoucherHeader(pdf, { cfg, palette, title, voucherCode, righ
     pdf.setTextColor(255, 255, 255);
     pdf.text(title, textStartX, Math.min(27, subY + 2));
 
+    let rightX = pageWidth - margin;
+    const qrDataUrl = generateQrDataUrl(buildVerifyQrUrl(voucherCode, 'ref'));
+    if (qrDataUrl) {
+        try {
+            pdf.setFillColor(255, 255, 255);
+            pdf.roundedRect(pageWidth - margin - 19, 6, 19, 19, 1.5, 1.5, 'F');
+            pdf.addImage(qrDataUrl, 'PNG', pageWidth - margin - 18, 7, 17, 17, undefined, 'FAST');
+            rightX = pageWidth - margin - 22;
+        } catch (_) {
+            rightX = pageWidth - margin;
+        }
+    }
+
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(9.5);
     pdf.setTextColor(255, 255, 255);
-    pdf.text(voucherCode, pageWidth - margin, 12.5, { align: 'right' });
+    pdf.text(voucherCode, rightX, 12.5, { align: 'right' });
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(8.2);
     pdf.setTextColor(240, 240, 240);
     if (rightSubline) {
-        pdf.text(rightSubline, pageWidth - margin, 18.5, { align: 'right' });
+        pdf.text(rightSubline, rightX, 18.5, { align: 'right' });
     }
     if (cfg.hotelAddress) {
-        pdf.text(String(cfg.hotelAddress).slice(0, 58), pageWidth - margin, 25, { align: 'right' });
+        pdf.text(String(cfg.hotelAddress).slice(0, 48), rightX, 25, { align: 'right' });
     }
     pdf.setTextColor(40);
     return bannerH + 7;
@@ -4908,6 +4940,8 @@ export async function handleSaveHotelSettings(e) {
     const defaultWhtRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('setting-default-wht')?.value) || 0));
     const rfqThreshRaw = document.getElementById('setting-rfq-threshold')?.value;
     const rfqThresholdAmount = Math.max(0, rfqThreshRaw === '' || rfqThreshRaw === undefined ? 25000 : (parseFloat(rfqThreshRaw) || 0));
+    const approvalTier1Max = Math.max(0, parseFloat(document.getElementById('setting-approval-tier1')?.value) || 0);
+    const showEthiopianCalendar = document.getElementById('setting-show-ec-dates')?.checked !== false;
     const priceToleranceRaw = document.getElementById('setting-price-tolerance')?.value;
     const priceAmendmentTolerancePct = Math.max(0, Math.min(100, priceToleranceRaw === '' || priceToleranceRaw === undefined ? 5 : (parseFloat(priceToleranceRaw) || 0)));
     const budgetIncludeRequisitions = document.getElementById('setting-budget-reqs')?.checked !== false;
@@ -4938,6 +4972,8 @@ export async function handleSaveHotelSettings(e) {
             defaultTaxRate,
             defaultWhtRate,
             rfqThresholdAmount,
+            approvalTier1Max,
+            showEthiopianCalendar,
             priceAmendmentTolerancePct,
             budgetIncludeRequisitions,
             budgetExcludeStoreRestock,
@@ -4950,7 +4986,7 @@ export async function handleSaveHotelSettings(e) {
         state.hotelSettings = {
             ...DEFAULT_HOTEL_SETTINGS,
             hotelName, hotelSubtitle, currency, hotelAddress, receivingStoreName, storeLocations, voucherTheme, hotelLogoDataUrl,
-            taxLabel, defaultTaxRate, defaultWhtRate, rfqThresholdAmount, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled,
+            taxLabel, defaultTaxRate, defaultWhtRate, rfqThresholdAmount, approvalTier1Max, showEthiopianCalendar, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled,
             footerNote: payload.footerNote
         };
         writeAuditLog({ action: 'SETTINGS_UPDATED', entityType: 'settings', entityId: 'general', summary: `Updated hotel settings (${hotelName}, ${currency}, VAT ${defaultTaxRate}%, WHT ${defaultWhtRate}%, RFQ >= ${rfqThresholdAmount})` });
@@ -7462,6 +7498,78 @@ export function downloadStvPdf(transferId) {
     } catch (err) {
         console.error('STV PDF error:', err);
         showNotification("Could not generate STV PDF.", true);
+    }
+}
+
+// ============================================================================
+// Tier 3 (v3.23.0): QR Code Generator & Printable Store Shelf Labels PDF
+// ============================================================================
+
+export function generateQrDataUrl(text) {
+    try {
+        if (typeof globalThis.qrcode !== 'function' || !text) return null;
+        const qr = globalThis.qrcode(0, 'M');
+        qr.addData(String(text));
+        qr.make();
+        return qr.createDataURL(4, 1);
+    } catch (err) {
+        console.warn('QR generation skipped:', err?.message || err);
+        return null;
+    }
+}
+
+export function downloadShelfLabelsPdf() {
+    if (!hasPermission(state.userRole, 'manage_inventory') && !hasPermission(state.userRole, 'issue_store_stock') && !hasPermission(state.userRole, 'receive_po_goods')) {
+        showNotification("You don't have permission to print shelf labels.", true);
+        return;
+    }
+    const items = [...(state.inventoryItemsCache || [])];
+    if (items.length === 0) { showNotification("No inventory items to print labels for.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF libraries not loaded.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const cols = 3;
+        const margin = 12;
+        const gap = 4;
+        const cardW = (pdf.internal.pageSize.getWidth() - margin * 2 - gap * (cols - 1)) / cols;
+        const cardH = 34;
+        const rowsPerPage = 7;
+        items.forEach((item, idx) => {
+            if (idx > 0 && idx % (cols * rowsPerPage) === 0) pdf.addPage();
+            const pos = idx % (cols * rowsPerPage);
+            const r = Math.floor(pos / cols);
+            const c = pos % cols;
+            const x = margin + c * (cardW + gap);
+            const y = margin + r * (cardH + gap);
+            const code = formatItemCode(item);
+            pdf.setDrawColor(160);
+            pdf.setLineWidth(0.25);
+            pdf.roundedRect(x, y, cardW, cardH, 2, 2);
+            const qrUrl = generateQrDataUrl(buildVerifyQrUrl(code, 'sku'));
+            if (qrUrl) {
+                pdf.addImage(qrUrl, 'PNG', x + 3, y + 6, 22, 22, undefined, 'FAST');
+            }
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(8);
+            pdf.setTextColor(26, 54, 93);
+            pdf.text(String(item.name || 'Item').slice(0, 26), x + 27, y + 10, { maxWidth: cardW - 29 });
+            pdf.setFont('courier', 'bold');
+            pdf.setFontSize(7.5);
+            pdf.setTextColor(60);
+            pdf.text(`SKU: ${code}`, x + 27, y + 19);
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(7);
+            pdf.text(`Unit: ${item.unit || 'Each'}  Min: ${Number(item.min || 0)}`, x + 27, y + 24);
+            pdf.setTextColor(120);
+            pdf.text(String(cfg.hotelName || '').slice(0, 22), x + 27, y + 29);
+        });
+        saveJsPdfDocument(pdf, `Store_Shelf_QR_Labels_${getLocalDateIsoString()}.pdf`);
+        showNotification(`Generated ${items.length} QR shelf label(s)!`);
+    } catch (err) {
+        console.error('Shelf QR labels error:', err);
+        showNotification("Could not generate shelf labels PDF.", true);
     }
 }
 

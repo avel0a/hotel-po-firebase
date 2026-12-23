@@ -70,6 +70,13 @@ import {
     computeExpiringBatches,
     computeWasteSummary,
     computeLocationStockAfterTransfer,
+    I18N_DICT,
+    t,
+    gregorianToEthiopian,
+    formatEthiopianDate,
+    needsMdSecondStageApproval,
+    computeVendorScorecard,
+    buildVerifyQrUrl,
     validateSafeAttachmentUrl,
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
@@ -209,8 +216,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.22.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.22.0';
+// 5. Verify cache-buster consistency (?v=3.23.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.23.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -733,7 +740,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.22.0`), 'sw.js cache version must match 3.22.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.23.0`), 'sw.js cache version must match 3.23.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1095,7 +1102,7 @@ const reorderedMore = resolvePoLineSelection({
 assert.equal(reorderedMore.lineEval.isOverPurchase, true, 'Ordering MORE than the newly approved 12 Liter MUST trigger GM approval again');
 assert.equal(reorderedMore.lineEval.deltaBaseQty, 12);
 
-assert.ok(actionsSrc.includes('promoteApprovedAmendmentItems(') && actionsSrc.includes("const finalStatus = readyToOrderDirectly ? 'Ordered' : newStatus;"), 'GM approval of quoted Amendment Pending PO must re-baseline and transition straight to Ordered');
+assert.ok(actionsSrc.includes('promoteApprovedAmendmentItems(') && actionsSrc.includes("readyToOrderDirectly ? 'Ordered' : newStatus"), 'GM approval of quoted Amendment Pending PO must re-baseline and transition straight to Ordered');
 assert.ok(uiSrc.includes('Approve & Place Order'), 'Approvals card must label quoted Amendment Pending PO approval clearly');
 assert.ok(rulesSrc.includes("resource.data.status == 'Amendment Pending' && request.resource.data.status == 'Ordered'"), 'firestore.rules must allow GM to move Amendment Pending straight to Ordered');
 
@@ -1381,4 +1388,59 @@ assert.ok(BACKUP_COLLECTIONS.includes('store_transfers'), 'BACKUP_COLLECTIONS mu
 assert.ok(rulesSrc.includes('match /store_transfers/{transferId}') && rulesSrc.includes("'returnedToStoreTotal'") && rulesSrc.includes("'STV'"), 'firestore.rules must enforce store_transfers, RSN & STV counter');
 assert.ok(indexHtml.includes('id="expiring-batches-banner"') && indexHtml.includes('id="waste-modal"') && indexHtml.includes('id="transfer-modal"') && indexHtml.includes('id="rsn-modal"') && indexHtml.includes('id="setting-store-locations"'), 'index.html missing Tier 2 v3.22.0 elements');
 assert.ok(actionsSrc.includes('export async function handleReturnToStoreSubmit(') && actionsSrc.includes('export async function handleWasteLogSubmit(') && actionsSrc.includes('export async function handleStoreTransferSubmit(') && actionsSrc.includes('export function downloadStvPdf(') && actionsSrc.includes('export function downloadRsnPdf('), 'actions.js missing Tier 2 v3.22.0 handlers');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders, Service Catalog CRUD, Tier 1 & Tier 2 Store/F&B checks passed');
+
+// v3.23.0 Tier 3 — Tiered Approvals, Vendor Scorecard, QR Verification & Shelf Labels, Ethiopian Calendar & EN|አማ
+assert.ok(ACTIVE_WORKFLOW_STATUSES.includes('MD Approval Pending'), 'ACTIVE_WORKFLOW_STATUSES must include MD Approval Pending');
+assert.equal(needsMdSecondStageApproval({ requestType: 'Purchase Order', totalCost: 60000 }, 50000), true);
+assert.equal(needsMdSecondStageApproval({ requestType: 'Purchase Order', totalCost: 40000 }, 50000), false);
+assert.equal(needsMdSecondStageApproval({ requestType: 'Purchase Order', totalCost: 90000 }, 0), false);
+assert.equal(needsMdSecondStageApproval({ requestType: 'Requisition', totalCost: 90000 }, 10000), false);
+
+const sc = computeVendorScorecard([
+    {
+        requestType: 'Purchase Order', status: 'Received', vendorId: 'v1', supplier: 'Bole Foods',
+        orderedAt: new Date(2026, 11, 1), lastReceivedAt: new Date(2026, 11, 3), expectedDeliveryDate: '2026-12-05',
+        estimatedTotalCost: 1000, actualTotalCost: 1000, totalCost: 1000,
+        items: [{ receivedQuantity: 100, damagedQuantity: 0, returnedQuantity: 0 }]
+    },
+    {
+        requestType: 'Purchase Order', status: 'Received', vendorId: 'v1', supplier: 'Bole Foods',
+        orderedAt: new Date(2026, 11, 10), lastReceivedAt: new Date(2026, 11, 15), expectedDeliveryDate: '2026-12-12',
+        estimatedTotalCost: 1000, actualTotalCost: 1100, totalCost: 1100,
+        items: [{ receivedQuantity: 100, damagedQuantity: 10, returnedQuantity: 0 }]
+    }
+], 'v1');
+assert.equal(sc.orderCount, 2);
+assert.equal(sc.onTimePct, 50);
+assert.equal(sc.rejectionPct, 5);
+assert.equal(sc.priceVariancePct, 5);
+assert.equal(sc.avgLeadDays, 3.5);
+assert.ok(sc.score >= 70 && sc.score <= 76, `Expected composite vendor score ~73, got ${sc.score}`);
+
+assert.deepEqual(
+    { y: gregorianToEthiopian('2026-09-11').year, m: gregorianToEthiopian('2026-09-11').monthName, d: gregorianToEthiopian('2026-09-11').day },
+    { y: 2019, m: 'Meskerem', d: 1 }
+);
+assert.deepEqual(
+    { y: gregorianToEthiopian('2027-09-12').year, m: gregorianToEthiopian('2027-09-12').monthName, d: gregorianToEthiopian('2027-09-12').day },
+    { y: 2020, m: 'Meskerem', d: 1 }
+);
+assert.deepEqual(
+    { y: gregorianToEthiopian('2026-09-10').year, m: gregorianToEthiopian('2026-09-10').monthName, d: gregorianToEthiopian('2026-09-10').day },
+    { y: 2018, m: 'Pagume', d: 5 }
+);
+assert.deepEqual(
+    { y: gregorianToEthiopian('2023-09-11').year, m: gregorianToEthiopian('2023-09-11').monthName, d: gregorianToEthiopian('2023-09-11').day },
+    { y: 2015, m: 'Pagume', d: 6 }
+);
+assert.ok(formatEthiopianDate('2026-09-11', { lang: 'am' }).includes('መስከረም 1, 2019'));
+assert.equal(t('approvals', 'am'), I18N_DICT.am.approvals);
+assert.equal(t('dashboard', 'en'), 'Dashboard');
+assert.equal(buildVerifyQrUrl('PO-2026-0001', 'ref'), 'https://purchase-70a3f.web.app/?ref=PO-2026-0001');
+
+assert.ok(rulesSrc.includes("'MD Approval Pending'"), 'firestore.rules must enforce MD Approval Pending dual sign-off');
+assert.ok(indexHtml.includes('qrcode-generator/1.4.4/qrcode.min.js') && indexHtml.includes('sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1'), 'index.html must load qrcode-generator 1.4.4 with verified SHA-384 SRI');
+assert.ok(indexHtml.includes('id="lang-toggle-btn"') && indexHtml.includes('id="print-shelf-labels-btn"') && indexHtml.includes('id="setting-approval-tier1"') && indexHtml.includes('id="setting-show-ec-dates"'), 'index.html missing Tier 3 v3.23.0 UI controls');
+assert.ok(actionsSrc.includes('export function generateQrDataUrl(') && actionsSrc.includes('export function downloadShelfLabelsPdf('), 'actions.js missing QR helpers');
+assert.ok(uiSrc.includes('export function applyLanguagePreference(') && uiSrc.includes('computeVendorScorecard('), 'ui.js missing i18n toggle or vendor scorecard');
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1, Tier 2 & Tier 3 checks passed (v3.23.0)');

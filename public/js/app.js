@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.22.0';
-import { doc, getDoc } from './firebase.js?v=3.22.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.22.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.0';
+import { doc, getDoc } from './firebase.js?v=3.23.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -33,8 +33,9 @@ import {
     renderStoreOperations, duplicateRequestToForm,
     refreshReqServiceCatalogDropdown, renderServiceCatalogTable, showServiceItemModal, hideServiceItemModal, applyServiceCatalogItemToForm,
     showRfqModal, hideRfqModal, hideAssetHistoryModal,
-    showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal
-} from './ui.js?v=3.22.0';
+    showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal,
+    applyLanguagePreference
+} from './ui.js?v=3.23.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -59,9 +60,10 @@ import {
     handleSaveRfqQuotes, handleOpenAssetHistory, handleLoadAuditLogs,
     handleReturnToStoreSubmit, downloadRsnPdf, handleWasteLogSubmit, handleLoadWasteReport,
     handleStoreTransferSubmit, handleLoadTransferHistory, downloadStvPdf,
+    downloadShelfLabelsPdf,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.22.0';
-import { initializeFirebase } from './auth.js?v=3.22.0';
+} from './actions.js?v=3.23.0';
+import { initializeFirebase } from './auth.js?v=3.23.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -69,10 +71,32 @@ import { initializeFirebase } from './auth.js?v=3.22.0';
 
 document.addEventListener('DOMContentLoaded', () => {
     loadTheme();
+    try { applyLanguagePreference(localStorage.getItem('hotelPoLang') || 'en'); } catch (_) { applyLanguagePreference('en'); }
     initializeFirebase();
     showSection('dashboard');
     addRequestItemRow();
     syncReqDateMin();
+
+    // QR deep-link notification (?ref=... or ?sku=...)
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const qrRef = (params.get('ref') || '').trim();
+        const qrSku = (params.get('sku') || '').trim();
+        if (qrRef) {
+            setTimeout(() => showNotification(`Scanned Voucher Ref: ${qrRef} — open My Requests / Reports to verify.`), 1200);
+        } else if (qrSku) {
+            const invSearch = document.getElementById('inventory-search');
+            if (invSearch) invSearch.value = qrSku;
+            setTimeout(() => showNotification(`Scanned Shelf SKU: ${qrSku}`), 1200);
+        }
+    } catch (_) { /* ignore URL parse issues */ }
+
+    const langToggleBtn = document.getElementById('lang-toggle-btn');
+    if (langToggleBtn) {
+        langToggleBtn.addEventListener('click', () => {
+            applyLanguagePreference((state.uiLang || 'en') === 'am' ? 'en' : 'am');
+        });
+    }
 
     // Populate department selects across the app
     refreshDepartmentSelects();
@@ -834,6 +858,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (e.target.closest('#view-transfers-history-btn')) {
             handleLoadTransferHistory();
+            return;
+        }
+        if (e.target.closest('#print-shelf-labels-btn')) {
+            downloadShelfLabelsPdf();
             return;
         }
         if (e.target.closest('#stocktake-print-pdf-btn')) {

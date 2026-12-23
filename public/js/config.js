@@ -84,11 +84,11 @@ export const SERVICE_TYPES = [
 ];
 
 /** Flow C: Service & Maintenance Work Order statuses */
-export const SERVICE_STATUSES = ['Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Completed', 'Rejected', 'Cancelled'];
+export const SERVICE_STATUSES = ['Pending', 'MD Approval Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Completed', 'Rejected', 'Cancelled'];
 
 /** Active (non-terminal) request statuses kept live via bounded startup listeners */
 export const ACTIVE_WORKFLOW_STATUSES = [
-    'Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending',
+    'Pending', 'MD Approval Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending',
     'Ordered', 'Partially Received', 'Partially Issued'
 ];
 
@@ -1066,6 +1066,8 @@ export const DEFAULT_HOTEL_SETTINGS = {
     defaultTaxRate: 0,
     defaultWhtRate: 0,
     rfqThresholdAmount: 25000,
+    approvalTier1Max: 0,
+    showEthiopianCalendar: true,
     priceAmendmentTolerancePct: 5,
     budgetIncludeRequisitions: true,
     budgetExcludeStoreRestock: true,
@@ -1165,7 +1167,7 @@ export function computeGrnFinancials(req = {}) {
 export const COMMITTED_STATUSES = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Completed'];
 
 /** All lifecycle statuses across Flow A, Flow B, and Flow C */
-export const ALL_REQUEST_STATUSES = ['Pending', 'Qty Consent Pending', 'Amendment Pending', 'Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Completed', 'Rejected', 'Cancelled'];
+export const ALL_REQUEST_STATUSES = ['Pending', 'MD Approval Pending', 'Qty Consent Pending', 'Amendment Pending', 'Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Completed', 'Rejected', 'Cancelled'];
 
 /**
  * Returns the true financial value of a request (actual invoiced total if received/amended, else totalCost).
@@ -1931,8 +1933,185 @@ export function filterRequestsByMonth(requests = [], refDate = new Date()) {
     });
 }
 
+export const I18N_DICT = {
+    en: {
+        dashboard: 'Dashboard',
+        'new-request': 'New Request',
+        'my-requests': 'My Requests',
+        approvals: 'Approvals',
+        budgeting: 'Budgeting',
+        inventory: 'Inventory & Store',
+        vendors: 'Vendors & Suppliers',
+        services: 'Services & Assets',
+        reports: 'Reports',
+        'user-management': 'User Management',
+        settings: 'Settings & Roles',
+        logout: 'Logout'
+    },
+    am: {
+        dashboard: 'ዳሽቦርድ',
+        'new-request': 'አዲስ ጥያቄ',
+        'my-requests': 'የእኔ ጥያቄዎች',
+        approvals: 'ማጽደቂያዎች',
+        budgeting: 'በጀት',
+        inventory: 'መጋዘን እና ንብረት',
+        vendors: 'አቅራቢዎች',
+        services: 'አገልግሎቶች እና ንብረቶች',
+        reports: 'ሪፖርቶች',
+        'user-management': 'ተጠቃሚዎች',
+        settings: 'ቅንብሮች እና ሚናዎች',
+        logout: 'ውጣ'
+    }
+};
+
+export function t(key, lang = 'en') {
+    const bucket = I18N_DICT[lang === 'am' ? 'am' : 'en'] || I18N_DICT.en;
+    return bucket[key] || I18N_DICT.en[key] || key;
+}
+
+export const ETHIOPIAN_MONTHS_EN = [
+    'Meskerem', 'Tikimt', 'Hidar', 'Tahsas', 'Tir', 'Yekatit',
+    'Megabit', 'Miazia', 'Ginbot', 'Sene', 'Hamle', 'Nehase', 'Pagume'
+];
+export const ETHIOPIAN_MONTHS_AM = [
+    'መስከረም', 'ጥቅምት', 'ኅዳር', 'ታኅሣሥ', 'ጥር', 'የካቲት',
+    'መጋቢት', 'ሚያዝያ', 'ግንቦት', 'ሰኔ', 'ሐምሌ', 'ነሐሴ', 'ጳጉሜ'
+];
+
+/** Converts a Gregorian Date or YYYY-MM-DD string to Ethiopian Calendar (E.C.) using exact JDN epoch 1723856. */
+export function gregorianToEthiopian(dateInput = new Date()) {
+    let Y, m, D;
+    if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+        [Y, m, D] = dateInput.trim().split('-').map(Number);
+    } else {
+        const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+        if (Number.isNaN(d.getTime())) return null;
+        Y = d.getFullYear();
+        m = d.getMonth() + 1;
+        D = d.getDate();
+    }
+    const a = Math.floor((14 - m) / 12);
+    const y = Y + 4800 - a;
+    const m2 = m + 12 * a - 3;
+    const jdn = D + Math.floor((153 * m2 + 2) / 5) + 365 * y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400) - 32045;
+    const r = (jdn - 1723856) % 1461;
+    const normR = r < 0 ? r + 1461 : r;
+    const n = (normR % 365) + 365 * Math.floor(normR / 1460);
+    const year = 4 * Math.floor((jdn - 1723856) / 1461) + Math.floor(normR / 365) - Math.floor(normR / 1460);
+    const month = Math.floor(n / 30) + 1;
+    const day = (n % 30) + 1;
+    return {
+        year,
+        month,
+        day,
+        monthName: ETHIOPIAN_MONTHS_EN[month - 1] || '',
+        monthNameAm: ETHIOPIAN_MONTHS_AM[month - 1] || ''
+    };
+}
+
+export function formatEthiopianDate(dateInput = new Date(), { lang = 'en' } = {}) {
+    const ec = gregorianToEthiopian(dateInput);
+    if (!ec) return '';
+    if (lang === 'am') return `${ec.monthNameAm} ${ec.day}, ${ec.year} ዓ.ም.`;
+    return `${ec.monthName} ${ec.day}, ${ec.year} E.C.`;
+}
+
+/** Returns true when an external PO / Service Order exceeds Tier 1 approval limit and requires 2nd-stage MD/Admin sign-off. */
+export function needsMdSecondStageApproval(req = {}, approvalTier1Max = 0) {
+    const limitVal = Math.max(0, Number(approvalTier1Max) || 0);
+    if (limitVal <= 0 || !isExternalOrder(req)) return false;
+    return getEffectiveRequestCost(req) > limitVal;
+}
+
+/** Computes a 0-100 Vendor Performance Scorecard purely in memory from loaded POs & Service Orders. */
+export function computeVendorScorecard(requests = [], vendorIdOrName = '') {
+    const target = String(vendorIdOrName || '').trim().toLowerCase();
+    if (!target) {
+        return { orderCount: 0, completedCount: 0, onTimePct: null, rejectionPct: 0, priceVariancePct: 0, avgLeadDays: null, score: null };
+    }
+    let orderCount = 0;
+    let completedCount = 0;
+    let onTimeChecks = 0;
+    let onTimeHits = 0;
+    let totalRecvQty = 0;
+    let totalBadQty = 0;
+    let varianceSum = 0;
+    let varianceCount = 0;
+    let leadSum = 0;
+    let leadCount = 0;
+
+    const toDateObj = (v) => {
+        if (!v) return null;
+        if (typeof v?.toDate === 'function') return v.toDate();
+        if (typeof v?.seconds === 'number') return new Date(v.seconds * 1000);
+        const d = v instanceof Date ? v : new Date(v);
+        return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    for (const r of (Array.isArray(requests) ? requests : [])) {
+        if (!r || !isExternalOrder(r) || ['Rejected', 'Cancelled'].includes(r.status)) continue;
+        const vendors = extractRequestVendors(r);
+        const matches = String(r.vendorId || '').toLowerCase() === target ||
+            String(r.supplier || '').trim().toLowerCase() === target ||
+            vendors.some(v => String(v.vendorId || '').toLowerCase() === target || String(v.name || '').trim().toLowerCase() === target);
+        if (!matches) continue;
+        orderCount += 1;
+
+        const isDone = ['Received', 'Partially Issued', 'Issued', 'Completed'].includes(r.status);
+        const doneDate = toDateObj(r.lastReceivedAt || r.completionDate || r.completedAt);
+        const ordDate = toDateObj(r.orderedAt || r.createdAt);
+        if (isDone) completedCount += 1;
+
+        if (doneDate && r.expectedDeliveryDate && /^\d{4}-\d{2}-\d{2}$/.test(String(r.expectedDeliveryDate))) {
+            onTimeChecks += 1;
+            if (getLocalDateIsoString(doneDate) <= String(r.expectedDeliveryDate)) onTimeHits += 1;
+        }
+        if (isDone && doneDate && ordDate) {
+            const days = Math.max(0, Math.round((doneDate.getTime() - ordDate.getTime()) / 86400000));
+            leadSum += days;
+            leadCount += 1;
+        }
+        for (const it of (r.items || [])) {
+            const rec = Math.max(0, Number(it?.receivedQuantity || 0));
+            const bad = Math.max(0, Number(it?.damagedQuantity || 0)) + Math.max(0, Number(it?.returnedQuantity || 0));
+            totalRecvQty += rec;
+            totalBadQty += bad;
+        }
+        const est = Number(r.estimatedTotalCost || 0);
+        const eff = getEffectiveRequestCost(r);
+        if (est > 0 && eff > 0 && isDone) {
+            varianceSum += ((eff - est) / est) * 100;
+            varianceCount += 1;
+        }
+    }
+
+    const onTimePct = onTimeChecks > 0 ? roundQty((onTimeHits / onTimeChecks) * 100, 1) : null;
+    const rejectionPct = totalRecvQty > 0 ? roundQty(Math.min(100, (totalBadQty / totalRecvQty) * 100), 1) : 0;
+    const priceVariancePct = varianceCount > 0 ? roundQty(varianceSum / varianceCount, 1) : 0;
+    const avgLeadDays = leadCount > 0 ? roundQty(leadSum / leadCount, 1) : null;
+
+    let score = null;
+    if (orderCount > 0) {
+        const otScore = onTimePct !== null ? onTimePct : 80;
+        const qualScore = Math.max(0, 100 - rejectionPct * 2);
+        const pricePenalty = Math.min(30, Math.max(0, priceVariancePct) * 1.5);
+        const priceScore = Math.max(0, 100 - pricePenalty);
+        score = Math.round(Math.max(0, Math.min(100, otScore * 0.45 + qualScore * 0.35 + priceScore * 0.20)));
+    }
+    return { orderCount, completedCount, onTimePct, rejectionPct, priceVariancePct, avgLeadDays, score };
+}
+
 /**
- * Aggregates committed/countable request spend by `${YYYY-MM}::${department}` for fast budget rollups.
+ * Generates a unique, human-friendly voucher code when printing Store Shelf Labels.
+ */
+export function buildVerifyQrUrl(refCode = '', paramName = 'ref') {
+    const clean = String(refCode || '').trim();
+    if (!clean) return 'https://purchase-70a3f.web.app/';
+    return `https://purchase-70a3f.web.app/?${paramName}=${encodeURIComponent(clean)}`;
+}
+
+/**
+ * Computes monthly budget spend map keyed by `${YYYY-MM}::${department}`.
  */
 export function computeMonthlyBudgetSpendMap(requests = [], hotelSettings = {}) {
     const totals = new Map();
