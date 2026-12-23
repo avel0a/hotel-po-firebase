@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.20.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.21.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -19,14 +19,14 @@ import {
     isNotificationVisibleToUser, buildNotificationAudience, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
     resolveRequestItemUnitPrice, isRequiredByDateValid, buildCancelRequestPayload,
     validateDateRangeBounds, getLocalDateIsoString,
-    computePaymentDueDateIso, computePaymentSummary, isCreditPaymentTerm, findUnpaidCreditPOs, validateSafeAttachmentUrl,
+    computePaymentDueDateIso, computePaymentSummary, computeWhtAmount, evaluateRfqCompliance, computeAssetLifetimeStats, isCreditPaymentTerm, findUnpaidCreditPOs, validateSafeAttachmentUrl,
     validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
     getVoucherPalette, isSafeLogoDataUrl, getDisplayVoucherCode, formatItemCode, computeGrnFinancials,
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.20.1';
+} from './config.js?v=3.21.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -34,7 +34,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.20.1';
+} from './firebase.js?v=3.21.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -55,15 +55,16 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal,
-    getActiveServiceCategories, hideServiceItemModal
-} from './ui.js?v=3.20.1';
+    getActiveServiceCategories, hideServiceItemModal,
+    hideRfqModal, showAssetHistoryModal, renderAuditLogsTable
+} from './ui.js?v=3.21.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.20.1';
+} from './backup.js?v=3.21.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -294,6 +295,7 @@ export async function handleSaveUserEdit(e) {
             department: newDept,
             status: newStatus
         });
+        writeAuditLog({ action: 'USER_UPDATED', entityType: 'user', entityId: userId, summary: `Updated user ${userId}: role=${newRole}, dept=${newDept}, status=${newStatus}` });
         showNotification("User updated successfully!");
         hideUserModal();
     } catch (error) {
@@ -348,6 +350,7 @@ export function handleDeleteUser(userId, userEmail) {
                 deletedAt: serverTimestamp(),
                 deletedBy: state.userId
             });
+            writeAuditLog({ action: 'USER_REVOKED', entityType: 'user', entityId: userId, summary: `Revoked access for ${userEmail}` });
             showNotification(`User ${userEmail} access has been revoked.`);
         } catch (error) {
             console.error("Error revoking user:", error);
@@ -1225,6 +1228,7 @@ export async function handleMarkAsOrdered(e) {
     const shortageReason = (document.getElementById('order-po-shortage-reason')?.value || '').trim();
     const taxRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('order-po-tax-rate')?.value) || 0));
     const taxIncluded = Boolean(document.getElementById('order-po-tax-included')?.checked);
+    const whtRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('order-po-wht-rate')?.value) || 0));
     const discountAmount = Math.max(0, parseFloat(document.getElementById('order-po-discount')?.value) || 0);
 
     if (!reqId || !deliveryDate) {
@@ -1500,6 +1504,8 @@ export async function handleMarkAsOrdered(e) {
             taxRate: totals.taxRate,
             taxIncluded: totals.taxIncluded,
             taxAmount: totals.taxAmount,
+            whtRate,
+            whtAmount: computeWhtAmount(totals.totalCost, whtRate, { taxRate: totals.taxRate }),
             totalCost: totals.totalCost,
             estimatedSubtotalCost: liveReq.estimatedSubtotalCost ?? liveReq.subtotalCost ?? 0,
             estimatedDiscountAmount: liveReq.estimatedDiscountAmount ?? liveReq.discountAmount ?? 0,
@@ -2972,6 +2978,7 @@ export async function handleSetBudget() {
             month_num: monthInput.split('-')[1],
             updatedAt: serverTimestamp()
         }, { merge: true });
+        writeAuditLog({ action: 'BUDGET_SET', entityType: 'budget', entityId: budgetId, summary: `Set ${department} ${monthInput} budget to ${formatMoney(amount, curr)}` });
         showNotification(`Budget for ${department} for ${monthInput} set to ${formatMoney(amount, curr)}.`, false);
     } catch (error) {
         console.error("Error setting budget:", error);
@@ -3833,7 +3840,19 @@ export function downloadPoPdf(requestId) {
         pdf.setTextColor(...palette.primary);
         const grandLabel = (req.hasUnquotedItems && effectiveTotal <= 0) ? 'Quote TBD' : `${formatMoney(effectiveTotal, cfg.currency)}${req.hasUnquotedItems ? ' + Quote TBD' : ''}`;
         pdf.text(`Grand Total: ${grandLabel}`, pageWidth - margin, y + 1, { align: 'right' });
-        y += 8;
+        y += 6.5;
+        const poPay = computePaymentSummary(req);
+        if (poPay.whtAmount > 0) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8.8);
+            pdf.setTextColor(15, 118, 110);
+            pdf.text(`Less WHT (${poPay.whtRate}% pre-VAT): -${formatMoney(poPay.whtAmount, cfg.currency)}`, pageWidth - margin, y, { align: 'right' }); y += 4.8;
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(9.6);
+            pdf.text(`Net Payable to Vendor: ${formatMoney(poPay.netPayable, cfg.currency)}`, pageWidth - margin, y, { align: 'right' }); y += 6;
+        } else {
+            y += 1.5;
+        }
 
         if (req.purchasingNotes || req.amendmentReason || req.approvalNotes) {
             pdf.setFont('helvetica', 'normal');
@@ -4020,7 +4039,19 @@ export function downloadWoPdf(requestId) {
         pdf.setFontSize(11);
         pdf.setTextColor(...palette.primary);
         pdf.text(`Grand Total: ${formatMoney(effectiveTotal, cfg.currency)}`, pageWidth - margin, y + 1, { align: 'right' });
-        y += 8;
+        y += 6.5;
+        const woPay = computePaymentSummary(req);
+        if (woPay.whtAmount > 0) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8.8);
+            pdf.setTextColor(15, 118, 110);
+            pdf.text(`Less WHT (${woPay.whtRate}% pre-VAT): -${formatMoney(woPay.whtAmount, cfg.currency)}`, pageWidth - margin, y, { align: 'right' }); y += 4.8;
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(9.6);
+            pdf.text(`Net Payable to Provider: ${formatMoney(woPay.netPayable, cfg.currency)}`, pageWidth - margin, y, { align: 'right' }); y += 6;
+        } else {
+            y += 1.5;
+        }
 
         drawVoucherSignatures(pdf, [
             { label: 'Requested By', stamp: req.createdByEmail ? req.createdByEmail.split('@')[0] : '' },
@@ -4343,6 +4374,7 @@ export async function handleRecordPaymentSubmit(e) {
         applyReportFilters();
         const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
         if (updatedReq) showRequestDetailsModal(updatedReq);
+        writeAuditLog({ action: 'PAYMENT_RECORDED', entityType: 'request', entityId: reqId, summary: `Recorded ${formatMoney(amount, getHotelSettings().currency)} (${method}${reference ? `, ref ${reference}` : ''}) -> ${patch.paymentStatus}` });
         showNotification(`Payment of ${formatMoney(amount, getHotelSettings().currency)} recorded (${patch.paymentStatus}).`);
     } catch (err) {
         if (err instanceof ValidationError) showNotification(err.message, true);
@@ -4461,6 +4493,7 @@ export async function handleReturnToVendorSubmit(e) {
         patchRequestInCaches(reqId, result.patch);
         const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
         if (updatedReq) showRequestDetailsModal(updatedReq);
+        writeAuditLog({ action: 'RTV_RECORDED', entityType: 'request', entityId: reqId, summary: `RTV ${creditNoteNo} (-${formatMoney(result.creditAmount, getHotelSettings().currency)}): ${reason}` });
         showNotification(`RTV Credit Note ${creditNoteNo} recorded (-${formatMoney(result.creditAmount, getHotelSettings().currency)}). Store stock updated.`);
     } catch (err) {
         if (err instanceof ValidationError) showNotification(err.message, true);
@@ -4623,7 +4656,7 @@ export function downloadReportCsv() {
             'Requested By', 'Approved By', 'Ordered By', 'Vendors', 'Invoice / Ref',
             'Item Count', 'Line Items Detail', 'Est. Total', 'Subtotal',
             'Tax / VAT', 'Discount', 'Actual / Effective Total', 'Variance vs Est.',
-            'Credit Notes (RTV)', 'Net Payable', 'Paid Amount', 'Balance Due', 'Payment Status', 'Payment Due Date',
+            'WHT (%)', 'WHT Amount', 'Credit Notes (RTV)', 'Net Payable', 'Paid Amount', 'Balance Due', 'Payment Status', 'Payment Due Date',
             'Priority', 'Shortage / Consent', 'Notes', 'Approval Notes'
         ];
 
@@ -4673,6 +4706,8 @@ export function downloadReportCsv() {
                 formatMoney(req.discountAmount || 0, cfg.currency),
                 formatMoney(effective, cfg.currency),
                 formatMoney(variance, cfg.currency),
+                pay ? String(pay.whtRate || 0) : '',
+                pay ? formatMoney(pay.whtAmount || 0, cfg.currency) : '',
                 pay ? formatMoney(pay.creditNoteTotal, cfg.currency) : '',
                 pay ? formatMoney(pay.netPayable, cfg.currency) : '',
                 pay ? formatMoney(pay.paidAmount, cfg.currency) : '',
@@ -4839,6 +4874,9 @@ export async function handleSaveHotelSettings(e) {
     const footerNote = (document.getElementById('setting-footer-note')?.value || '').trim();
     const taxLabel = (document.getElementById('setting-tax-label')?.value || 'VAT').trim() || 'VAT';
     const defaultTaxRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('setting-default-tax')?.value) || 0));
+    const defaultWhtRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('setting-default-wht')?.value) || 0));
+    const rfqThreshRaw = document.getElementById('setting-rfq-threshold')?.value;
+    const rfqThresholdAmount = Math.max(0, rfqThreshRaw === '' || rfqThreshRaw === undefined ? 25000 : (parseFloat(rfqThreshRaw) || 0));
     const priceToleranceRaw = document.getElementById('setting-price-tolerance')?.value;
     const priceAmendmentTolerancePct = Math.max(0, Math.min(100, priceToleranceRaw === '' || priceToleranceRaw === undefined ? 5 : (parseFloat(priceToleranceRaw) || 0)));
     const budgetIncludeRequisitions = document.getElementById('setting-budget-reqs')?.checked !== false;
@@ -4866,6 +4904,8 @@ export async function handleSaveHotelSettings(e) {
             hotelLogoDataUrl,
             taxLabel,
             defaultTaxRate,
+            defaultWhtRate,
+            rfqThresholdAmount,
             priceAmendmentTolerancePct,
             budgetIncludeRequisitions,
             budgetExcludeStoreRestock,
@@ -4878,9 +4918,10 @@ export async function handleSaveHotelSettings(e) {
         state.hotelSettings = {
             ...DEFAULT_HOTEL_SETTINGS,
             hotelName, hotelSubtitle, currency, hotelAddress, receivingStoreName, voucherTheme, hotelLogoDataUrl,
-            taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled,
+            taxLabel, defaultTaxRate, defaultWhtRate, rfqThresholdAmount, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled,
             footerNote: payload.footerNote
         };
+        writeAuditLog({ action: 'SETTINGS_UPDATED', entityType: 'settings', entityId: 'general', summary: `Updated hotel settings (${hotelName}, ${currency}, VAT ${defaultTaxRate}%, WHT ${defaultWhtRate}%, RFQ >= ${rfqThresholdAmount})` });
         applyHotelBranding();
         syncReqTypeUI();
         renderBudgets(state.budgetsCache, state.allRequestsCache);
@@ -5365,6 +5406,7 @@ export async function handleSaveRolePermissions(e) {
 
         await setDoc(doc(state.db, 'settings', 'permissions'), updatedPermissions);
         state.rolePermissions = updatedPermissions;
+        writeAuditLog({ action: 'PERMISSIONS_SAVED', entityType: 'settings', entityId: 'permissions', summary: `Saved RBAC permissions matrix across ${ROLES.length} roles` });
         updateUIVisibility();
         showNotification("Role permissions updated successfully!");
     } catch (error) {
@@ -5389,6 +5431,7 @@ export function handleResetRolePermissions() {
         try {
             await setDoc(doc(state.db, 'settings', 'permissions'), DEFAULT_ROLE_PERMISSIONS);
             state.rolePermissions = { ...DEFAULT_ROLE_PERMISSIONS };
+            writeAuditLog({ action: 'PERMISSIONS_RESET', entityType: 'settings', entityId: 'permissions', summary: 'Reset RBAC permissions matrix to hotel defaults' });
             updateUIVisibility();
             renderPermissionsMatrix();
             showNotification("Role permissions reset to hotel defaults.");
@@ -6292,6 +6335,7 @@ export function handleDeleteVendor(vendorId) {
         showLoadingOverlay();
         try {
             await deleteDoc(doc(state.db, 'vendors', vendorId));
+            writeAuditLog({ action: 'VENDOR_DELETED', entityType: 'vendor', entityId: vendorId, summary: `Deleted vendor "${label}"` });
             showNotification(`Vendor "${label}" deleted.`);
         } catch (err) {
             console.error("Error deleting vendor:", err);
@@ -6618,6 +6662,7 @@ export function handleDeleteServiceCategory(catName) {
                     updatedAt: serverTimestamp(),
                     updatedBy: state.userId || ''
                 }, { merge: true });
+                writeAuditLog({ action: 'SERVICE_CAT_DELETED', entityType: 'settings', entityId: 'service_categories', summary: `Deleted service category "${catName}"` });
                 showNotification(`Deleted category "${catName}".`);
             } catch (err) {
                 console.error('Delete service category error:', err);
@@ -6694,6 +6739,7 @@ export function handleDeleteServiceItem(itemId) {
             showLoadingOverlay();
             try {
                 await deleteDoc(doc(state.db, 'service_catalog', itemId));
+                writeAuditLog({ action: 'SERVICE_ITEM_DELETED', entityType: 'service_catalog', entityId: itemId, summary: `Deleted service catalog item "${item.name}"` });
                 showNotification(`Deleted "${item.name}".`);
             } catch (err) {
                 console.error('Delete service item error:', err);
@@ -6703,5 +6749,241 @@ export function handleDeleteServiceItem(itemId) {
             }
         }
     );
+}
+
+// ============================================================================
+// Tier 1 (v3.21.0): Immutable Audit Logs, 3-Quote RFQ & Asset Cost History
+// ============================================================================
+
+/**
+ * Appends an immutable entry to Firestore `audit_logs`. Non-blocking so primary actions never fail.
+ */
+export async function writeAuditLog({ action, entityType = 'system', entityId = '', summary = '', meta = null }) {
+    try {
+        if (!state.db || !state.userId || !action) return;
+        const payload = {
+            action: String(action),
+            entityType: String(entityType || 'system'),
+            entityId: String(entityId || ''),
+            summary: String(summary || ''),
+            actorUid: state.userId,
+            actorEmail: state.auth?.currentUser?.email || '',
+            actorRole: normalizeRole(state.userRole),
+            createdAt: serverTimestamp(),
+            createdAtIso: new Date().toISOString()
+        };
+        if (meta && typeof meta === 'object') payload.meta = meta;
+        await addDoc(collection(state.db, 'audit_logs'), payload);
+    } catch (err) {
+        console.warn('Audit log write skipped:', err?.message || err);
+    }
+}
+
+export async function handleSaveRfqQuotes(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'place_purchase_orders') && !hasPermission(state.userRole, 'approve_requests')) {
+        showNotification("You don't have permission to save vendor RFQ quotes.", true);
+        return;
+    }
+    const reqId = (document.getElementById('rfq-request-id')?.value || '').trim();
+    if (!reqId) return;
+    const winnerIdx = Number(document.querySelector('input[name="rfq-winner"]:checked')?.value ?? 0);
+    const rfqJustification = (document.getElementById('rfq-justification')?.value || '').trim();
+    const quotes = [];
+    for (let i = 0; i < 3; i++) {
+        const vendorName = (document.getElementById(`rfq-vendor-${i}`)?.value || '').trim();
+        const totalPriceRaw = document.getElementById(`rfq-price-${i}`)?.value;
+        const deliveryDays = (document.getElementById(`rfq-days-${i}`)?.value || '').trim();
+        const paymentTerms = normalizePaymentTerm(document.getElementById(`rfq-terms-${i}`)?.value);
+        const notes = (document.getElementById(`rfq-notes-${i}`)?.value || '').trim();
+        if (!vendorName && (totalPriceRaw === '' || totalPriceRaw === undefined)) continue;
+        if (!vendorName) {
+            showNotification(`Please enter vendor name for Quote #${i + 1}.`, true);
+            return;
+        }
+        quotes.push({
+            slot: i,
+            vendorName,
+            totalPrice: Math.max(0, roundQty(parseFloat(totalPriceRaw) || 0, 2)),
+            deliveryDays: deliveryDays === '' ? '' : String(Math.max(0, parseInt(deliveryDays, 10) || 0)),
+            paymentTerms,
+            notes,
+            selected: i === winnerIdx
+        });
+    }
+    if (quotes.length === 0) {
+        showNotification("Enter at least one vendor quote before saving.", true);
+        return;
+    }
+    if (!quotes.some(q => q.selected)) quotes[0].selected = true;
+
+    const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+    showLoadingOverlay();
+    try {
+        const patch = {
+            rfqQuotes: quotes,
+            rfqJustification,
+            rfqUpdatedAt: serverTimestamp(),
+            rfqUpdatedByEmail: userEmail
+        };
+        await updateDoc(doc(state.db, 'requests', reqId), patch);
+        patchRequestInCaches(reqId, { ...patch, rfqUpdatedAt: new Date().toISOString() });
+        writeAuditLog({
+            action: 'RFQ_SAVED',
+            entityType: 'request',
+            entityId: reqId,
+            summary: `Saved ${quotes.length} RFQ quote(s); winner: ${quotes.find(q => q.selected)?.vendorName || 'N/A'}`
+        });
+        hideRfqModal();
+        renderApprovals(state.allRequestsCache);
+        const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
+        if (updatedReq) showRequestDetailsModal(updatedReq);
+        showNotification(`Saved ${quotes.length} RFQ vendor quote(s)!`);
+    } catch (err) {
+        console.error('Save RFQ quotes error:', err);
+        showNotification("Failed to save RFQ comparison quotes.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function downloadRfqPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Request record not found.", true); return; }
+    const quotes = (Array.isArray(req.rfqQuotes) ? req.rfqQuotes : []).filter(q => q && String(q.vendorName || '').trim());
+    if (quotes.length === 0) { showNotification("No RFQ quotes saved for this order yet.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF libraries not loaded. Please refresh.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const refCode = getDisplayRequestRef(req);
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'BID COMPARISON / RFQ SHEET',
+            voucherCode: `RFQ: ${refCode}`,
+            rightSubline: `Date: ${formatShortDate(req.rfqUpdatedAt || req.createdAt)}`
+        });
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(9);
+        pdf.text(`Department: ${req.department || 'N/A'}   |   Prepared By: ${req.rfqUpdatedByEmail || req.orderedByEmail || ''}`, margin, y); y += 6;
+        if (req.purpose) { pdf.text(`Purpose: ${req.purpose}`, margin, y, { maxWidth: 182 }); y += 6; }
+
+        const body = quotes.map((q, idx) => [
+            idx + 1,
+            `${q.vendorName}${q.selected ? ' [WINNER]' : ''}`,
+            formatMoney(q.totalPrice || 0, cfg.currency),
+            q.deliveryDays ? `${q.deliveryDays} day(s)` : '—',
+            normalizePaymentTerm(q.paymentTerms || ''),
+            q.notes || '—'
+        ]);
+        pdf.autoTable({
+            head: [['#', 'Vendor / Bidder', 'Total Quote', 'Delivery', 'Payment Terms', 'Notes / Warranty']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 8, textColor: [255, 255, 255] },
+            styles: { fontSize: 8, cellPadding: 2.3 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 10 },
+                2: { halign: 'right', cellWidth: 28, fontStyle: 'bold' },
+                3: { halign: 'center', cellWidth: 22 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 7;
+        if (req.rfqJustification) {
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(9);
+            pdf.text('Award / Selection Justification:', margin, y); y += 5;
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8.5);
+            pdf.text(req.rfqJustification, margin, y, { maxWidth: 182 }); y += 10;
+        }
+        drawVoucherSignatures(pdf, [
+            { label: 'Procurement', stamp: req.rfqUpdatedByEmail ? req.rfqUpdatedByEmail.split('@')[0] : '' },
+            { label: 'Finance', stamp: '' },
+            { label: 'General Manager', stamp: req.processedByEmail ? req.processedByEmail.split('@')[0] : '' }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'RFQ');
+        saveJsPdfDocument(pdf, `RFQ_${refCode.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("RFQ Bid Comparison PDF downloaded!");
+    } catch (err) {
+        console.error('RFQ PDF error:', err);
+        showNotification("Could not generate RFQ PDF.", true);
+    }
+}
+
+export async function handleOpenAssetHistory(assetRef, assetName) {
+    const cleanRef = String(assetRef || '').trim();
+    const cleanName = String(assetName || '').trim();
+    showLoadingOverlay();
+    try {
+        let orders = [];
+        if (cleanRef) {
+            try {
+                const q = query(
+                    collection(state.db, 'requests'),
+                    where('assetReference', '==', cleanRef),
+                    limit(100)
+                );
+                const snap = await getDocs(q);
+                orders = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(o => isServiceRequest(o));
+            } catch (err) {
+                console.warn('Asset history query fallback to cache:', err?.message || err);
+                orders = (state.allRequestsCache || []).filter(o => isServiceRequest(o) && String(o.assetReference || '').trim().toLowerCase() === cleanRef.toLowerCase());
+            }
+        } else if (cleanName) {
+            orders = (state.allRequestsCache || []).filter(o =>
+                isServiceRequest(o) &&
+                (o.items || []).some(it => String(it.name || '').toLowerCase().includes(cleanName.toLowerCase()))
+            );
+        }
+        showAssetHistoryModal(cleanRef, cleanName, orders);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export async function handleLoadAuditLogs() {
+    if (!hasPermission(state.userRole, 'view_audit_logs')) {
+        showNotification("You don't have permission to view audit logs.", true);
+        return;
+    }
+    const fromEl = document.getElementById('audit-from-date');
+    const toEl = document.getElementById('audit-to-date');
+    const statusEl = document.getElementById('audit-logs-status');
+    const today = new Date();
+    const d30 = new Date();
+    d30.setDate(today.getDate() - 30);
+    if (fromEl && !fromEl.value) fromEl.value = getLocalDateIsoString(d30);
+    if (toEl && !toEl.value) toEl.value = getLocalDateIsoString(today);
+    const bounds = validateDateRangeBounds(fromEl?.value, toEl?.value, { maxDays: 366 });
+    if (!bounds.valid) {
+        showNotification(bounds.error, true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const q = query(
+            collection(state.db, 'audit_logs'),
+            where('createdAt', '>=', Timestamp.fromDate(bounds.startDate)),
+            where('createdAt', '<=', Timestamp.fromDate(bounds.endDate)),
+            orderBy('createdAt', 'desc'),
+            limit(200)
+        );
+        const snap = await getDocs(q);
+        const logs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        renderAuditLogsTable(logs);
+        if (statusEl) {
+            statusEl.textContent = `Showing ${logs.length} audit event(s) from ${fromEl.value} to ${toEl.value}${logs.length >= 200 ? ' (max 200 shown — narrow date range for more)' : ''}.`;
+        }
+    } catch (err) {
+        console.error('Load audit logs error:', err);
+        showNotification("Failed to load audit logs. Check permissions.", true);
+        if (statusEl) statusEl.textContent = 'Error loading audit logs.';
+    } finally {
+        hideLoadingOverlay();
+    }
 }
 

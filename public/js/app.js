@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.20.1';
-import { doc, getDoc } from './firebase.js?v=3.20.1';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.20.1';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.21.0';
+import { doc, getDoc } from './firebase.js?v=3.21.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.21.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -31,8 +31,9 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations, duplicateRequestToForm,
-    refreshReqServiceCatalogDropdown, renderServiceCatalogTable, showServiceItemModal, hideServiceItemModal, applyServiceCatalogItemToForm
-} from './ui.js?v=3.20.1';
+    refreshReqServiceCatalogDropdown, renderServiceCatalogTable, showServiceItemModal, hideServiceItemModal, applyServiceCatalogItemToForm,
+    showRfqModal, hideRfqModal, hideAssetHistoryModal
+} from './ui.js?v=3.21.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -40,7 +41,7 @@ import {
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
     handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit, handleCompleteServiceSubmit,
     handleSetBudget, handleSyncBudgetYearSpend, handleApplyBudgetCarryover, downloadReportPdf, downloadReportCsv,
-    downloadRequestVoucherPdf, downloadSrvPdf, downloadSivPdf, downloadPrPdf, downloadPoPdf, downloadGrnPdf, downloadWoPdf, downloadJccPdf, downloadRtvPdf,
+    downloadRequestVoucherPdf, downloadSrvPdf, downloadSivPdf, downloadPrPdf, downloadPoPdf, downloadGrnPdf, downloadWoPdf, downloadJccPdf, downloadRtvPdf, downloadRfqPdf,
     handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock, handleGenerateReplenishmentPO,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
     handleSaveHotelSettings, handleHotelLogoFileSelect, handleClearHotelLogo, handleSaveAttachmentsConfig, handleSaveEmailConfig, handleToggleArchiveRequest, handleBulkArchiveRequests,
@@ -54,9 +55,10 @@ import {
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     handleAddServiceCategory, showRenameServiceCategoryModal, handleRenameServiceCategorySubmit, handleDeleteServiceCategory,
     handleSaveServiceItem, handleDeleteServiceItem,
+    handleSaveRfqQuotes, handleOpenAssetHistory, handleLoadAuditLogs,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.20.1';
-import { initializeFirebase } from './auth.js?v=3.20.1';
+} from './actions.js?v=3.21.0';
+import { initializeFirebase } from './auth.js?v=3.21.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -117,6 +119,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const d90 = new Date();
         d90.setDate(d90.getDate() - 90);
         archiveCutoffEl.value = `${d90.getFullYear()}-${String(d90.getMonth() + 1).padStart(2, '0')}-${String(d90.getDate()).padStart(2, '0')}`;
+    }
+    const loadAuditBtn = document.getElementById('load-audit-logs-btn');
+    if (loadAuditBtn) loadAuditBtn.addEventListener('click', handleLoadAuditLogs);
+    const auditFromEl = document.getElementById('audit-from-date');
+    const auditToEl = document.getElementById('audit-to-date');
+    if (auditFromEl && !auditFromEl.value) {
+        const d30 = new Date();
+        d30.setDate(d30.getDate() - 30);
+        auditFromEl.value = `${d30.getFullYear()}-${String(d30.getMonth() + 1).padStart(2, '0')}-${String(d30.getDate()).padStart(2, '0')}`;
+    }
+    if (auditToEl && !auditToEl.value) {
+        const now = new Date();
+        auditToEl.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     }
 
     const addDeptForm = document.getElementById('add-dept-form');
@@ -179,6 +194,8 @@ document.addEventListener('DOMContentLoaded', () => {
             handleReturnToVendorSubmit(e);
         } else if (e.target.id === 'attachment-form') {
             handleAddAttachmentSubmit(e);
+        } else if (e.target.id === 'rfq-form') {
+            handleSaveRfqQuotes(e);
         }
     });
 
@@ -964,6 +981,22 @@ document.addEventListener('DOMContentLoaded', () => {
             downloadRtvPdf(rtvPdfBtn.dataset.id);
             return;
         }
+        const rfqModalBtn = e.target.closest('.open-rfq-modal-btn');
+        if (rfqModalBtn) {
+            const req = (state.allRequestsCache || []).find(r => r.id === rfqModalBtn.dataset.id);
+            if (req) showRfqModal(req);
+            return;
+        }
+        const rfqPdfBtn = e.target.closest('.download-rfq-pdf-btn');
+        if (rfqPdfBtn) {
+            downloadRfqPdf(rfqPdfBtn.dataset.id);
+            return;
+        }
+        const assetHistBtn = e.target.closest('.view-asset-history-btn');
+        if (assetHistBtn) {
+            handleOpenAssetHistory(assetHistBtn.dataset.asset || '', assetHistBtn.dataset.name || '');
+            return;
+        }
 
         // Vendor Directory actions
         const editVendorBtn = e.target.closest('.edit-vendor-btn');
@@ -1180,7 +1213,9 @@ document.addEventListener('DOMContentLoaded', () => {
         'record-payment-modal': hideRecordPaymentModal,
         'rtv-modal': hideReturnVendorModal,
         'attachments-modal': hideAttachmentsModal,
-        'low-stock-modal': hideLowStockModal
+        'low-stock-modal': hideLowStockModal,
+        'rfq-modal': hideRfqModal,
+        'asset-history-modal': hideAssetHistoryModal
     };
 
     window.handleAndroidBack = () => {

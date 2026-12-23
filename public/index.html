@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.20.1">
+    <link rel="stylesheet" href="/css/styles.css?v=3.21.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -1189,6 +1189,14 @@
                                     <input type="number" step="0.1" min="0" max="100" id="setting-default-tax" placeholder="0 or 15" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
                                 </div>
                                 <div>
+                                    <label for="setting-default-wht" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1" title="Default Ethiopian Withholding Tax % deducted on pre-VAT supplier invoices (0 = off, typically 2%)">Default WHT Rate (%)</label>
+                                    <input type="number" step="0.1" min="0" max="100" id="setting-default-wht" placeholder="0 or 2" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div>
+                                    <label for="setting-rfq-threshold" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1" title="Orders at or above this amount flag GM to attach 3-Quote Vendor Comparison (0 = disabled)">3-Quote RFQ Threshold</label>
+                                    <input type="number" step="100" min="0" id="setting-rfq-threshold" placeholder="25000" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div>
                                     <label for="setting-price-tolerance" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1" title="Max % increase over estimate Purchasing can order without GM re-approval (0 = strict)">PO Amendment Auto Limit (%)</label>
                                     <input type="number" step="0.5" min="0" max="100" id="setting-price-tolerance" placeholder="5" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
                                 </div>
@@ -1441,6 +1449,43 @@
                             </div>
                         </div>
 
+                        <!-- System & Financial Audit Trail Card (Append-Only — Spark Date-Range Bounded) -->
+                        <div id="audit-logs-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col" data-permission="view_audit_logs">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                                <div>
+                                    <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
+                                        <i class="fas fa-history mr-2 text-amber-600"></i> Admin &amp; Financial Audit Trail
+                                    </h3>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Immutable record of role/permission edits, settings updates, budget changes, payments, RTVs, RFQs &amp; deletions.</p>
+                                </div>
+                                <div class="flex flex-wrap items-end gap-2">
+                                    <div>
+                                        <label for="audit-from-date" class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">From</label>
+                                        <input type="date" id="audit-from-date" class="p-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                    </div>
+                                    <div>
+                                        <label for="audit-to-date" class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">To</label>
+                                        <input type="date" id="audit-to-date" class="p-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                    </div>
+                                    <button type="button" id="load-audit-logs-btn" class="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition-colors"><i class="fas fa-search mr-1"></i>Load Logs</button>
+                                </div>
+                            </div>
+                            <div id="audit-logs-status" class="text-[11px] text-gray-500 dark:text-gray-400 mb-2">Pick a date range and click <strong>Load Logs</strong> (max 200 per query).</div>
+                            <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 max-h-80 overflow-y-auto">
+                                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                                    <thead class="bg-gray-50 dark:bg-gray-750 sticky top-0 text-gray-500 uppercase">
+                                        <tr>
+                                            <th class="px-3 py-2 text-left">Time</th>
+                                            <th class="px-3 py-2 text-left">Actor</th>
+                                            <th class="px-3 py-2 text-left">Action</th>
+                                            <th class="px-3 py-2 text-left">Summary</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="audit-logs-table" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700"></tbody>
+                                </table>
+                            </div>
+                        </div>
+
                         <!-- Data Backup, AES-256 Encryption & Cloudinary Off-Site Storage Card -->
                         <div id="backup-recovery-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col" data-permission="manage_backups">
                             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
@@ -1631,6 +1676,8 @@
     <div id="stocktake-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="vendor-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="service-item-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
+    <div id="rfq-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
+    <div id="asset-history-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
     <div id="user-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
     <div id="record-payment-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
@@ -1641,6 +1688,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.20.1"></script>
+    <script type="module" src="/js/app.js?v=3.21.0"></script>
 </body>
 </html>

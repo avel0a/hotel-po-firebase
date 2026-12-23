@@ -231,6 +231,11 @@ service cloud.firestore {
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attachments']) &&
          request.resource.data.get('attachments', []) is list &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'upload_attachments', '', ['Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager'])) ||
+        (isExt &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rfqQuotes', 'rfqJustification', 'rfqUpdatedAt', 'rfqUpdatedByEmail']) &&
+         request.resource.data.get('rfqQuotes', []) is list &&
+         (checkPermIn(hasMatrix, sysList, roleList, role, 'place_purchase_orders', '', ['Purchasing']) ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'approve_requests', 'approve_requests', ['General Manager']))) ||
         (resource.data.status in ['Issued', 'Received', 'Completed', 'Rejected', 'Cancelled'] &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedAt', 'archivedBy', 'archivedByEmail']) &&
          request.resource.data.get('archived', false) is bool &&
@@ -408,6 +413,19 @@ service cloud.firestore {
          (request.resource.data.get('REQ', 0) - resource.data.get('REQ', 0)) +
          (request.resource.data.get('WO', 0) - resource.data.get('WO', 0))) == 1;
       allow delete: if false;
+    }
+
+    // audit_logs: append-only admin & financial governance trail (updates/deletes permanently denied)
+    match /audit_logs/{logId} {
+      allow read: if isAdmin() || (
+        isActiveUser() &&
+        hasGranularPerm('view_audit_logs', 'manage_inventory', ['General Manager', 'Finance Manager'])
+      );
+      allow create: if isActiveUser() &&
+        request.resource.data.get('actorUid', '') == request.auth.uid &&
+        request.resource.data.get('action', '') is string &&
+        request.resource.data.get('action', '').size() > 0;
+      allow update, delete: if false;
     }
 
     // backups: sensitive backup metadata & Cloudinary config strictly restricted to Admins or manage_backups

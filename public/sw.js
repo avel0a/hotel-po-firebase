@@ -1,13 +1,13 @@
 /**
- * Hotel PO System — Offline-Resilient App Shell Service Worker (v3.20.1)
+ * Hotel PO System — Offline-Resilient App Shell Service Worker (v3.21.0)
  * - Network-first for HTML/JS/CSS so new deploys always activate immediately.
  * - Strictly bypasses Firebase Auth/Firestore/Storage APIs and non-GET requests.
  */
-const CACHE_NAME = 'hotel-po-shell-v3.20.1';
+const CACHE_NAME = 'hotel-po-shell-v3.21.0';
 const SHELL_ASSETS = [
     '/',
     '/index.html',
-    '/css/styles.css?v=3.20.1',
+    '/css/styles.css?v=3.21.0',
     '/manifest.json',
     '/icon.svg',
     '/icons/icon-192.png',

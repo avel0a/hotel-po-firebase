@@ -213,22 +213,93 @@ export function computePaymentDueDateIso(baseDateInput = new Date(), paymentTerm
 /**
  * Computes net payable balance, AP status, and overdue flag after deducting RTV credit notes and recorded payments.
  */
+/**
+ * Computes Ethiopian-style Withholding Tax (WHT) on pre-VAT base value.
+ * If prices already include VAT or VAT is added on top, WHT applies on the pre-VAT base amount.
+ */
+export function computeWhtAmount(grossTotal, whtRatePct = 0, { taxRate = 0 } = {}) {
+    const gross = Math.max(0, Number(grossTotal) || 0);
+    const rate = Math.max(0, Math.min(100, Number(whtRatePct) || 0));
+    const vat = Math.max(0, Number(taxRate) || 0);
+    if (gross <= 0 || rate <= 0) return 0;
+    const preVatBase = vat > 0 ? (gross / (1 + vat / 100)) : gross;
+    return roundQty(preVatBase * (rate / 100), 2);
+}
+
+/**
+ * Evaluates whether a PO or Service Order requires a 3-quote RFQ comparison sheet.
+ */
+export function evaluateRfqCompliance(req = {}, thresholdAmount = 0) {
+    const threshold = Math.max(0, Number(thresholdAmount) || 0);
+    const total = getEffectiveRequestCost(req);
+    const quotes = (Array.isArray(req?.rfqQuotes) ? req.rfqQuotes : []).filter(q => q && String(q.vendorName || '').trim() && Number(q.totalPrice || 0) >= 0);
+    const required = Boolean(isExternalOrder(req) && threshold > 0 && total >= threshold);
+    const sorted = [...quotes].sort((a, b) => Number(a.totalPrice || 0) - Number(b.totalPrice || 0));
+    const winnerQuote = quotes.find(q => q.selected === true) || null;
+    return {
+        required,
+        threshold,
+        quoteCount: quotes.length,
+        isCompliant: !required || quotes.length >= 2,
+        lowestQuote: sorted[0] || null,
+        winnerQuote
+    };
+}
+
+/**
+ * Computes lifetime maintenance stats for an asset from its historical Service Orders.
+ */
+export function computeAssetLifetimeStats(orders = []) {
+    const list = (Array.isArray(orders) ? orders : []).filter(o => o && isServiceRequest(o) && !['Rejected', 'Cancelled'].includes(o.status));
+    let totalSpend = 0;
+    let completedCount = 0;
+    let lastServiceDate = '';
+    let latestMileage = '';
+    let nextServiceDue = '';
+    for (const o of list) {
+        totalSpend += getEffectiveRequestCost(o);
+        if (o.status === 'Completed') completedCount += 1;
+        const dStr = o.completionDate || (o.createdAt?.toDate ? getLocalDateIsoString(o.createdAt.toDate()) : '');
+        if (dStr && dStr > lastServiceDate) {
+            lastServiceDate = dStr;
+            if (o.nextMileage || o.currentMileage) latestMileage = o.nextMileage || o.currentMileage;
+        }
+        if (o.nextServiceDue && (!nextServiceDue || o.nextServiceDue > nextServiceDue)) {
+            nextServiceDue = o.nextServiceDue;
+        }
+    }
+    return {
+        totalOrders: list.length,
+        completedCount,
+        totalSpend: roundQty(totalSpend, 2),
+        avgCost: list.length > 0 ? roundQty(totalSpend / list.length, 2) : 0,
+        lastServiceDate,
+        latestMileage,
+        nextServiceDue
+    };
+}
+
 export function computePaymentSummary(req = {}, refDate = new Date()) {
     const grossTotal = roundQty(getEffectiveRequestCost(req), 2);
     const creditNoteTotal = roundQty(Math.max(0, Number(req?.creditNoteTotal || 0)), 2);
-    const netPayable = roundQty(Math.max(0, grossTotal - creditNoteTotal), 2);
+    const whtRate = Math.max(0, Math.min(100, Number(req?.whtRate || 0)));
+    const rawWht = req?.whtAmount !== undefined && req?.whtAmount !== null && Number(req.whtAmount) > 0
+        ? roundQty(Number(req.whtAmount), 2)
+        : computeWhtAmount(grossTotal, whtRate, { taxRate: Number(req?.taxRate || 0) });
+    const whtAmount = roundQty(Math.min(Math.max(0, grossTotal - creditNoteTotal), rawWht), 2);
+    const netPayable = roundQty(Math.max(0, grossTotal - creditNoteTotal - whtAmount), 2);
     const paidAmount = roundQty(Math.max(0, Number(req?.paidAmount || 0)), 2);
     const balanceDue = roundQty(Math.max(0, netPayable - paidAmount), 2);
     let paymentStatus = 'Unpaid';
     if (netPayable <= 0.009 || paidAmount >= netPayable - 0.009) paymentStatus = 'Paid';
     else if (paidAmount > 0.009) paymentStatus = 'Partially Paid';
-    const baseDate = req?.lastReceivedAt || req?.orderedAt || req?.createdAt || refDate;
+    const baseDate = req?.lastReceivedAt || req?.completedAt || req?.orderedAt || req?.createdAt || refDate;
     const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req?.paymentDueDate || '').trim())
         ? String(req.paymentDueDate).trim()
         : computePaymentDueDateIso(baseDate, req?.paymentTerms || DEFAULT_PAYMENT_TERM);
     const todayIso = getLocalDateIsoString(refDate);
     const isOverdue = Boolean(paymentStatus !== 'Paid' && dueDate && todayIso && dueDate < todayIso);
-    return { grossTotal, creditNoteTotal, netPayable, paidAmount, balanceDue, paymentStatus, dueDate, isOverdue };
+    return { grossTotal, creditNoteTotal, whtRate, whtAmount, netPayable, paidAmount, balanceDue, paymentStatus, dueDate, isOverdue };
 }
 
 /** Purchase & Service Order statuses eligible for Accounts Payable tracking. */
@@ -860,6 +931,8 @@ export const DEFAULT_HOTEL_SETTINGS = {
     receivingStoreName: 'Central Store',
     taxLabel: 'VAT',
     defaultTaxRate: 0,
+    defaultWhtRate: 0,
+    rfqThresholdAmount: 25000,
     priceAmendmentTolerancePct: 5,
     budgetIncludeRequisitions: true,
     budgetExcludeStoreRestock: true,

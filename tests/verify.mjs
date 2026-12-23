@@ -61,6 +61,9 @@ import {
     PAYMENT_STATUSES,
     computePaymentDueDateIso,
     computePaymentSummary,
+    computeWhtAmount,
+    evaluateRfqCompliance,
+    computeAssetLifetimeStats,
     validateSafeAttachmentUrl,
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
@@ -200,8 +203,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.20.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.20.1';
+// 5. Verify cache-buster consistency (?v=3.21.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.21.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -724,7 +727,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.20.1`), 'sw.js cache version must match 3.20.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.21.0`), 'sw.js cache version must match 3.21.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1280,4 +1283,51 @@ assert.ok(!rulesSrc.includes('function isExternalDoc('), 'Unused isExternalDoc w
 assert.ok(indexHtml.includes('id="services"') && indexHtml.includes('id="add-service-category-form"') && indexHtml.includes('id="service-item-modal"') && indexHtml.includes('id="req-service-catalog-select"'), 'index.html missing Service Catalog CRUD UI');
 assert.ok(actionsSrc.includes('handleAddServiceCategory') && actionsSrc.includes('handleRenameServiceCategorySubmit') && actionsSrc.includes('handleDeleteServiceCategory') && actionsSrc.includes('handleSaveServiceItem') && actionsSrc.includes('handleDeleteServiceItem'), 'actions.js missing Service Catalog CRUD handlers');
 assert.ok(uiSrc.includes('Service / Maintenance (No Store Stock)') && uiSrc.includes('Service Quote Amendment Approval') && uiSrc.includes("requestType: isSvc ? 'Service Order' : (isPo ? 'Purchase Order' : 'Requisition')"), 'ui.js Approvals & budget hint must label Service Orders distinctly from Dept Requisitions');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders & Service Catalog CRUD checks passed');
+
+// v3.21.0 Tier 1 — Financial & Governance Suite (WHT, 3-Quote RFQ, Asset Lifetime Cost Ledger, Immutable audit_logs)
+assert.equal(computeWhtAmount(1150, 2, { taxRate: 15 }), 20, '2% WHT on 1150 (15% VAT incl -> 1000 base) must equal 20');
+assert.equal(computeWhtAmount(1000, 2, { taxRate: 0 }), 20, '2% WHT on 1000 pre-VAT must equal 20');
+assert.equal(computeWhtAmount(1000, 0, { taxRate: 15 }), 0);
+
+const whtSummary = computePaymentSummary({
+    id: 'po-wht', requestType: 'Purchase Order', status: 'Received',
+    totalCost: 1150, taxRate: 15, whtRate: 2, creditNoteTotal: 100, paidAmount: 500
+});
+assert.equal(whtSummary.whtAmount, 20);
+assert.equal(whtSummary.netPayable, 1030, 'Net payable = 1150 - 100 RTV - 20 WHT = 1030');
+assert.equal(whtSummary.balanceDue, 530);
+assert.equal(whtSummary.paymentStatus, 'Partially Paid');
+
+const rfqMissing = evaluateRfqCompliance({ requestType: 'Purchase Order', totalCost: 30000, rfqQuotes: [{ vendorName: 'A', totalPrice: 30000 }] }, 25000);
+assert.equal(rfqMissing.required, true);
+assert.equal(rfqMissing.isCompliant, false);
+const rfqOk = evaluateRfqCompliance({
+    requestType: 'Purchase Order', totalCost: 30000,
+    rfqQuotes: [{ vendorName: 'A', totalPrice: 30000, selected: true }, { vendorName: 'B', totalPrice: 32000 }]
+}, 25000);
+assert.equal(rfqOk.isCompliant, true);
+assert.equal(rfqOk.winnerQuote?.vendorName, 'A');
+assert.equal(rfqOk.lowestQuote?.vendorName, 'A');
+const rfqBelow = evaluateRfqCompliance({ requestType: 'Purchase Order', totalCost: 5000, rfqQuotes: [] }, 25000);
+assert.equal(rfqBelow.required, false);
+assert.equal(rfqBelow.isCompliant, true);
+
+const assetStats = computeAssetLifetimeStats([
+    { requestType: 'Service Order', status: 'Completed', totalCost: 4000, completionDate: '2026-10-01', nextMileage: '40,000 km', nextServiceDue: '2027-01-01' },
+    { requestType: 'Service Order', status: 'Ordered', totalCost: 2000, currentMileage: '45,000 km', nextServiceDue: '2027-04-01' },
+    { requestType: 'Service Order', status: 'Cancelled', totalCost: 9999 },
+    { requestType: 'Purchase Order', status: 'Received', totalCost: 500 }
+]);
+assert.equal(assetStats.totalOrders, 2);
+assert.equal(assetStats.completedCount, 1);
+assert.equal(assetStats.totalSpend, 6000);
+assert.equal(assetStats.avgCost, 3000);
+assert.equal(assetStats.nextServiceDue, '2027-04-01');
+
+assert.ok(BACKUP_COLLECTIONS.includes('audit_logs'), 'BACKUP_COLLECTIONS must include audit_logs');
+assert.ok(rulesSrc.includes('match /audit_logs/{logId}') && rulesSrc.includes('allow update, delete: if false;'), 'firestore.rules must make audit_logs append-only & immutable');
+assert.ok(rulesSrc.includes("'rfqQuotes'"), 'firestore.rules must allow RFQ updates on external orders');
+assert.ok(indexHtml.includes('id="setting-default-wht"') && indexHtml.includes('id="setting-rfq-threshold"') && indexHtml.includes('id="audit-logs-card"') && indexHtml.includes('id="rfq-modal"') && indexHtml.includes('id="asset-history-modal"'), 'index.html missing Tier 1 v3.21.0 UI elements');
+assert.ok(actionsSrc.includes('export async function writeAuditLog(') && actionsSrc.includes('export async function handleSaveRfqQuotes(') && actionsSrc.includes('export function downloadRfqPdf(') && actionsSrc.includes('export async function handleOpenAssetHistory(') && actionsSrc.includes('export async function handleLoadAuditLogs('), 'actions.js missing Tier 1 v3.21.0 handlers');
+assert.ok(uiSrc.includes('order-po-wht-rate') && uiSrc.includes('view-asset-history-btn') && uiSrc.includes('open-rfq-modal-btn') && uiSrc.includes('renderAuditLogsTable'), 'ui.js missing Tier 1 v3.21.0 UI hooks');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders, Service Catalog CRUD & Tier 1 WHT/RFQ/Asset/Audit checks passed');

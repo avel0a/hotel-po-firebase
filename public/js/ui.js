@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.20.1';
-import { doc, getDoc } from './firebase.js?v=3.20.1';
+import state from './state.js?v=3.21.0';
+import { doc, getDoc } from './firebase.js?v=3.21.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -20,12 +20,12 @@ import {
     doesInventoryMatchDepartment, isNotificationVisibleToUser,
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid,
-    PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
+    PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, computeWhtAmount, evaluateRfqCompliance, computeAssetLifetimeStats, validateSafeAttachmentUrl,
     isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.20.1';
+} from './config.js?v=3.21.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -251,6 +251,8 @@ export function applyHotelBranding() {
     const clearLogoBtn = document.getElementById('clear-hotel-logo-btn');
     const taxLabelInput = document.getElementById('setting-tax-label');
     const defaultTaxInput = document.getElementById('setting-default-tax');
+    const defaultWhtInput = document.getElementById('setting-default-wht');
+    const rfqThresholdInput = document.getElementById('setting-rfq-threshold');
     const priceToleranceInput = document.getElementById('setting-price-tolerance');
     const budgetReqsInput = document.getElementById('setting-budget-reqs');
     const budgetExcludeRestockInput = document.getElementById('setting-budget-exclude-restock');
@@ -276,6 +278,8 @@ export function applyHotelBranding() {
     if (clearLogoBtn) clearLogoBtn.classList.toggle('hidden', !safeLogo);
     if (taxLabelInput && !taxLabelInput.matches(':focus')) taxLabelInput.value = cfg.taxLabel || 'VAT';
     if (defaultTaxInput && !defaultTaxInput.matches(':focus')) defaultTaxInput.value = Number(cfg.defaultTaxRate || 0);
+    if (defaultWhtInput && !defaultWhtInput.matches(':focus')) defaultWhtInput.value = Number(cfg.defaultWhtRate || 0);
+    if (rfqThresholdInput && !rfqThresholdInput.matches(':focus')) rfqThresholdInput.value = Number(cfg.rfqThresholdAmount ?? 25000);
     if (priceToleranceInput && !priceToleranceInput.matches(':focus')) priceToleranceInput.value = Number(cfg.priceAmendmentTolerancePct ?? 5);
     if (budgetReqsInput && !budgetReqsInput.matches(':focus')) budgetReqsInput.checked = cfg.budgetIncludeRequisitions !== false;
     if (budgetExcludeRestockInput && !budgetExcludeRestockInput.matches(':focus')) budgetExcludeRestockInput.checked = cfg.budgetExcludeStoreRestock !== false;
@@ -2141,7 +2145,7 @@ export function showOrderPOModal(req) {
                         </table>
                     </div>
                     <div id="order-po-vendor-summary" class="text-[11px] text-purple-900 dark:text-purple-200 flex flex-wrap gap-1.5 items-center"></div>
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center text-xs pt-1">
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 items-start text-xs pt-1">
                         <div>
                             <label class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5">Discount (${curr})</label>
                             <input type="number" step="0.01" min="0" id="order-po-discount" value="${currentDiscount.toFixed(2)}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
@@ -2154,9 +2158,15 @@ export function showOrderPOModal(req) {
                                 <span>Prices include VAT</span>
                             </label>
                         </div>
+                        <div>
+                            <label for="order-po-wht-rate" class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5" title="Withholding Tax % deducted on pre-VAT base">WHT (%)</label>
+                            <input type="number" step="0.1" min="0" max="100" id="order-po-wht-rate" value="${Number(req.whtRate ?? cfg.defaultWhtRate ?? 0)}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                            <div id="order-po-wht-preview" class="text-[10px] text-teal-700 dark:text-teal-300 mt-0.5 text-right font-semibold"></div>
+                        </div>
                         <div class="col-span-2 text-right">
                             <div class="text-[11px] text-gray-500 dark:text-gray-400">Quoted Order Total:</div>
                             <div id="order-po-grand-total" class="text-base font-extrabold text-purple-700 dark:text-purple-300">${money(req.totalCost || 0)}</div>
+                            <div id="order-po-net-payable" class="text-[11px] font-bold text-teal-700 dark:text-teal-300"></div>
                             <div id="order-po-variance-summary" class="text-[11px] font-semibold"></div>
                         </div>
                     </div>
@@ -2499,14 +2509,21 @@ export function showOrderPOModal(req) {
 
         const taxRate = parseFloat(document.getElementById('order-po-tax-rate')?.value) || 0;
         const taxIncluded = Boolean(document.getElementById('order-po-tax-included')?.checked);
+        const whtRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('order-po-wht-rate')?.value) || 0));
         const discountAmount = parseFloat(document.getElementById('order-po-discount')?.value) || 0;
         const totals = computeRequestTotals({ items: lineItems, taxRate, discountAmount, taxIncluded });
+        const whtAmount = computeWhtAmount(totals.totalCost, whtRate, { taxRate });
+        const netPayableAfterWht = roundQty(Math.max(0, totals.totalCost - whtAmount), 2);
         const proportionalCeiling = hasQtyShortage
             ? computeRequestTotals({ items: baselineLineItems, taxRate, discountAmount, taxIncluded }).totalCost
             : approvedCeiling;
 
         const grandEl = document.getElementById('order-po-grand-total');
         if (grandEl) grandEl.textContent = money(totals.totalCost);
+        const whtPrevEl = document.getElementById('order-po-wht-preview');
+        if (whtPrevEl) whtPrevEl.textContent = whtAmount > 0 ? `-${money(whtAmount)}` : '';
+        const netPayEl = document.getElementById('order-po-net-payable');
+        if (netPayEl) netPayEl.textContent = whtAmount > 0 ? `Net to Vendor: ${money(netPayableAfterWht)} (WHT ${whtRate}%)` : '';
 
         const budgetImpact = computeBudgetImpact({
             req: { ...req, totalCost: totals.totalCost, actualTotalCost: totals.totalCost },
@@ -2765,6 +2782,7 @@ export function showOrderPOModal(req) {
     document.getElementById('order-po-discount')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-tax-rate')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-tax-included')?.addEventListener('change', refreshOrderTotals);
+    document.getElementById('order-po-wht-rate')?.addEventListener('input', refreshOrderTotals);
     document.getElementById('order-po-payment-terms')?.addEventListener('change', refreshOrderTotals);
     document.getElementById('apply-header-vendor-all-btn')?.addEventListener('click', () => {
         modal.querySelectorAll('.order-po-item-vendor-select').forEach(sel => {
@@ -3562,7 +3580,7 @@ export function showRequestDetailsModal(req) {
                 ${canManagePayments && paySummary.balanceDue > 0.009 ? `<button type="button" class="modal-detail-action-payment-btn px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-[11px] font-semibold transition-colors"><i class="fas fa-money-bill-wave mr-1"></i>Record Payment</button>` : ''}
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                <div><span class="text-gray-500 block">Net Payable</span><strong>${money(paySummary.netPayable)}</strong>${paySummary.creditNoteTotal > 0 ? `<span class="block text-[10px] text-rose-600">-${money(paySummary.creditNoteTotal)} RTV</span>` : ''}</div>
+                <div><span class="text-gray-500 block">Net Payable</span><strong>${money(paySummary.netPayable)}</strong>${paySummary.whtAmount > 0 ? `<span class="block text-[10px] text-teal-700 dark:text-teal-300">-${money(paySummary.whtAmount)} WHT (${paySummary.whtRate}%)</span>` : ''}${paySummary.creditNoteTotal > 0 ? `<span class="block text-[10px] text-rose-600">-${money(paySummary.creditNoteTotal)} RTV</span>` : ''}</div>
                 <div><span class="text-gray-500 block">Paid</span><strong class="text-emerald-700 dark:text-emerald-400">${money(paySummary.paidAmount)}</strong></div>
                 <div><span class="text-gray-500 block">Balance Due</span><strong class="${paySummary.balanceDue > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700'}">${money(paySummary.balanceDue)}</strong></div>
                 <div><span class="text-gray-500 block">Due Date</span><strong class="${paySummary.isOverdue ? 'text-rose-600' : ''}">${escapeHtml(paySummary.dueDate || 'N/A')}</strong></div>
@@ -3572,6 +3590,34 @@ export function showRequestDetailsModal(req) {
                     ${req.paymentHistory.map(p => `<div class="flex flex-wrap justify-between gap-2 text-[11px] text-gray-600 dark:text-gray-300"><span><strong>${escapeHtml(p.date || '')}</strong> &bull; ${escapeHtml(p.method || 'Payment')}${p.reference ? ` (${escapeHtml(p.reference)})` : ''} — ${escapeHtml(p.recordedByEmail || '')}</span><strong class="text-emerald-700 dark:text-emerald-400">${money(p.amount || 0)}</strong></div>`).join('')}
                 </div>
             ` : ''}
+        </div>` : '';
+
+    const rfqEval = isExt ? evaluateRfqCompliance(req, getHotelSettings().rfqThresholdAmount) : null;
+    const canManageRfq = isExt && (hasPermission(state.userRole, 'place_purchase_orders') || hasPermission(state.userRole, 'approve_requests'));
+    const rfqQuotesList = Array.isArray(req.rfqQuotes) ? req.rfqQuotes.filter(q => q && String(q.vendorName || '').trim()) : [];
+    const rfqBox = isExt && (rfqQuotesList.length > 0 || rfqEval?.required || canManageRfq) ? `
+        <div class="bg-sky-50/70 dark:bg-sky-950/25 p-3 rounded-lg border ${rfqEval?.required && !rfqEval?.isCompliant ? 'border-amber-400 dark:border-amber-600' : 'border-sky-200 dark:border-sky-800'} text-xs space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-sky-900 dark:text-sky-200 flex flex-wrap items-center gap-1.5">
+                    <i class="fas fa-balance-scale text-sky-600 dark:text-sky-400"></i>
+                    <span>3-Quote Vendor Comparison / RFQ (${rfqQuotesList.length})</span>
+                    ${rfqEval?.required && !rfqEval?.isCompliant ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 text-[10px] font-bold">Required (&ge; ${money(rfqEval.threshold)})</span>` : (rfqQuotesList.length >= 2 ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-[10px] font-bold">Compliant</span>` : '')}
+                </div>
+                <div class="flex items-center gap-1.5">
+                    ${rfqQuotesList.length > 0 ? `<button type="button" class="download-rfq-pdf-btn px-2.5 py-1 bg-white dark:bg-gray-700 border border-sky-300 dark:border-sky-700 text-sky-800 dark:text-sky-200 hover:bg-sky-100 rounded text-[11px] font-semibold" data-id="${escapeHtml(req.id)}"><i class="fas fa-file-pdf mr-1"></i>Bid PDF</button>` : ''}
+                    ${canManageRfq ? `<button type="button" class="open-rfq-modal-btn px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded text-[11px] font-semibold" data-id="${escapeHtml(req.id)}"><i class="fas fa-edit mr-1"></i>${rfqQuotesList.length > 0 ? 'Edit Quotes' : 'Add Quotes'}</button>` : ''}
+                </div>
+            </div>
+            ${rfqQuotesList.length === 0 ? `<p class="text-[11px] text-gray-500">No vendor quotes recorded yet.${rfqEval?.required ? ' At least 2 competing quotes are recommended above threshold.' : ''}</p>` : `
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
+                    ${rfqQuotesList.map(q => `<div class="p-2 rounded border ${q.selected ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-700' : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800'} text-[11px]">
+                        <div class="font-bold flex items-center justify-between gap-1"><span class="truncate">${escapeHtml(q.vendorName)}</span>${q.selected ? '<span class="px-1 py-0.5 rounded bg-emerald-600 text-white text-[9px]">WINNER</span>' : ''}</div>
+                        <div class="font-extrabold text-gray-900 dark:text-gray-100">${money(q.totalPrice || 0)}</div>
+                        <div class="text-[10px] text-gray-500">${escapeHtml(q.deliveryDays || '—')}d delivery &bull; ${escapeHtml(normalizePaymentTerm(q.paymentTerms || ''))}</div>
+                    </div>`).join('')}
+                </div>
+                ${req.rfqJustification ? `<div class="text-[11px] text-gray-600 dark:text-gray-300"><strong>Selection Reason:</strong> ${escapeHtml(req.rfqJustification)}</div>` : ''}
+            `}
         </div>` : '';
 
     const rtvBox = Array.isArray(req.rtvHistory) && req.rtvHistory.length > 0 ? `
@@ -3691,6 +3737,7 @@ export function showRequestDetailsModal(req) {
 
                 ${amendmentsList}
                 ${apPaymentBox}
+                ${rfqBox}
                 ${rtvBox}
                 ${attachmentsBox}
 
@@ -5289,6 +5336,12 @@ export function renderApprovals(requests) {
             }
 
             const isSvc = isServiceRequest(req);
+            const rfqEval = isExternalOrder(req) ? evaluateRfqCompliance(req, getHotelSettings().rfqThresholdAmount) : null;
+            const rfqBadgeHtml = rfqEval?.required && !rfqEval?.isCompliant
+                ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600" title="Order >= ${money(rfqEval.threshold)} — attach at least 2 competing quotes"><i class="fas fa-balance-scale mr-1"></i>Needs 3-Quote RFQ (${rfqEval.quoteCount})</span>`
+                : (rfqEval && rfqEval.quoteCount >= 2
+                    ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200 border border-sky-300 dark:border-sky-700"><i class="fas fa-balance-scale mr-1"></i>RFQ ${rfqEval.quoteCount} Quotes</span>`
+                    : '');
             const typeBanner = isAmendment
                 ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-400 dark:border-amber-600"><i class="fas fa-file-invoice-dollar mr-1"></i>${isSvc ? 'Service Quote Amendment Approval' : 'PO Price Amendment Approval'}</span>`
                 : (isSvc
@@ -5408,6 +5461,7 @@ export function renderApprovals(requests) {
                         <div class="flex flex-wrap items-center gap-2 min-w-0">
                             <span class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(req.department)}</span>
                             ${typeBanner}
+                            ${rfqBadgeHtml}
                             ${buildCreditBadgeHtml(req, null, { compact: true })}
                         </div>
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-gray-400 min-w-0">
@@ -8025,6 +8079,7 @@ export function renderServiceCatalogTable(items = state.serviceCatalogCache || [
                 </td>
                 <td class="px-3 py-2.5 align-top text-right whitespace-nowrap">
                     <div class="inline-flex items-center gap-1">
+                        <button type="button" class="view-asset-history-btn p-1.5 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded" data-asset="${escapeHtml(i.assetReference || '')}" data-name="${escapeHtml(i.name || '')}" title="View Maintenance History & Lifetime Cost"><i class="fas fa-history"></i></button>
                         ${canCreate && isActive ? `<button type="button" class="request-service-item-btn px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold" data-id="${safeId}" title="Create Service Order prefilled with this item"><i class="fas fa-plus mr-0.5"></i>Request</button>` : ''}
                         ${canManage ? `<button type="button" class="edit-service-item-btn p-1.5 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded" data-id="${safeId}" title="Edit service item"><i class="fas fa-edit"></i></button>
                         <button type="button" class="delete-service-item-btn p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded" data-id="${safeId}" title="Delete service item"><i class="fas fa-trash"></i></button>` : ''}
@@ -8231,6 +8286,202 @@ export function applyServiceCatalogItemToForm(item, { switchSection = false } = 
     }
     updateTotalCost();
     showNotification(`Loaded "${draft.itemName}"${draft.supplier ? ` (${draft.supplier})` : ''} into Service Order form.`);
+}
+
+// ============================================================================
+// Tier 1 (v3.21.0): 3-Quote RFQ Modal, Asset History Modal & Audit Trail Table
+// ============================================================================
+
+export function showRfqModal(req) {
+    const modal = document.getElementById('rfq-modal');
+    if (!modal || !req) return;
+    const curr = getHotelSettings().currency;
+    const existing = Array.isArray(req.rfqQuotes) ? req.rfqQuotes : [];
+    const activeVendors = (state.vendorsCache || []).filter(v => (v.status || 'Active') !== 'Inactive');
+    const datalistOpts = activeVendors.map(v => `<option value="${escapeHtml(v.name)}">`).join('');
+
+    const slotRows = [0, 1, 2].map(idx => {
+        const q = existing[idx] || {};
+        const selected = q.selected === true ? 'checked' : (idx === 0 && !existing.some(x => x?.selected) ? 'checked' : '');
+        return `
+            <div class="p-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-750/60 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-gray-800 dark:text-gray-100">Vendor Quote #${idx + 1}${idx === 0 ? ' *' : ''}</span>
+                    <label class="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer">
+                        <input type="radio" name="rfq-winner" value="${idx}" class="text-emerald-600 focus:ring-emerald-500" ${selected}>
+                        <span>Award / Winner</span>
+                    </label>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div class="sm:col-span-2">
+                        <label class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Supplier / Vendor Name</label>
+                        <input type="text" list="rfq-vendors-datalist" id="rfq-vendor-${idx}" value="${escapeHtml(q.vendorName || (idx === 0 ? (req.supplier || '') : ''))}" placeholder="e.g. Supplier ${idx + 1} PLC" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Total Quote (${escapeHtml(curr)})</label>
+                        <input type="number" step="0.01" min="0" id="rfq-price-${idx}" value="${q.totalPrice !== undefined && q.totalPrice !== null && q.totalPrice !== '' ? Number(q.totalPrice) : ''}" placeholder="0.00" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 text-right font-semibold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Delivery Lead Time (Days)</label>
+                        <input type="number" min="0" id="rfq-days-${idx}" value="${escapeHtml(q.deliveryDays ?? '')}" placeholder="e.g. 2" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 text-right">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Payment Terms</label>
+                        <select id="rfq-terms-${idx}" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                            ${buildPaymentTermsOptions(q.paymentTerms || req.paymentTerms)}
+                        </select>
+                    </div>
+                    <div class="sm:col-span-3">
+                        <label class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Quote Notes / Warranty / Quality</label>
+                        <input type="text" id="rfq-notes-${idx}" value="${escapeHtml(q.notes || '')}" placeholder="e.g. Includes delivery, 1-year warranty, Grade A..." class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col overflow-hidden">
+            <div class="p-5 bg-sky-700 text-white flex justify-between items-center">
+                <div>
+                    <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-balance-scale"></i>3-Quote Vendor Comparison (RFQ)</h3>
+                    <p class="text-xs text-sky-100 mt-0.5">${escapeHtml(getDisplayRequestRef(req))} &bull; ${escapeHtml(req.department || '')}</p>
+                </div>
+                <button type="button" id="close-rfq-modal-btn" class="text-white/80 hover:text-white" aria-label="Close RFQ modal"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <form id="rfq-form" class="p-5 space-y-3 overflow-y-auto flex-1 text-xs">
+                <input type="hidden" id="rfq-request-id" value="${escapeHtml(req.id)}">
+                <datalist id="rfq-vendors-datalist">${datalistOpts}</datalist>
+                ${slotRows}
+                <div>
+                    <label for="rfq-justification" class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Winner Selection Justification</label>
+                    <textarea id="rfq-justification" rows="2" placeholder="e.g. Selected lowest compliant bid / faster delivery for hotel event..." class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">${escapeHtml(req.rfqJustification || '')}</textarea>
+                </div>
+                <div class="flex flex-wrap justify-between items-center gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                    ${existing.length > 0 ? `<button type="button" class="download-rfq-pdf-btn px-3 py-2 border border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-200 rounded-md font-semibold hover:bg-sky-50 dark:hover:bg-sky-950/40" data-id="${escapeHtml(req.id)}"><i class="fas fa-file-pdf mr-1"></i>Download Bid PDF</button>` : '<span></span>'}
+                    <div class="flex gap-2">
+                        <button type="button" id="cancel-rfq-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700">Cancel</button>
+                        <button type="submit" class="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-md font-bold shadow"><i class="fas fa-save mr-1.5"></i>Save Quotes</button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-rfq-modal-btn')?.addEventListener('click', hideRfqModal);
+    document.getElementById('cancel-rfq-modal-btn')?.addEventListener('click', hideRfqModal);
+}
+
+export function hideRfqModal() {
+    const modal = document.getElementById('rfq-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+export function showAssetHistoryModal(assetRef, assetName, orders = []) {
+    const modal = document.getElementById('asset-history-modal');
+    if (!modal) return;
+    const stats = computeAssetLifetimeStats(orders);
+    const sorted = [...(Array.isArray(orders) ? orders : [])].sort((a, b) => {
+        const da = a.completionDate || (a.createdAt?.toDate ? a.createdAt.toDate().toISOString() : '');
+        const db = b.completionDate || (b.createdAt?.toDate ? b.createdAt.toDate().toISOString() : '');
+        return db.localeCompare(da);
+    });
+    const rowsHtml = sorted.length === 0
+        ? `<tr><td colspan="5" class="px-3 py-6 text-center text-gray-500">No historical Work Orders recorded for this asset yet.</td></tr>`
+        : sorted.map(o => {
+            const dt = o.completionDate || (o.createdAt?.toDate ? o.createdAt.toDate().toLocaleDateString() : '—');
+            return `<tr class="hover:bg-gray-50 dark:hover:bg-gray-750/60">
+                <td class="px-3 py-2 whitespace-nowrap font-mono text-[11px]">${escapeHtml(getDisplayRequestRef(o))}</td>
+                <td class="px-3 py-2 whitespace-nowrap">${escapeHtml(dt)}</td>
+                <td class="px-3 py-2">${escapeHtml(o.supplier || 'Unassigned')}${o.workPerformed ? `<div class="text-[10px] text-gray-500 truncate max-w-[200px]">${escapeHtml(o.workPerformed)}</div>` : ''}</td>
+                <td class="px-3 py-2 text-right font-bold whitespace-nowrap">${money(getEffectiveRequestCost(o))}</td>
+                <td class="px-3 py-2 text-center">${getStatusBadge(o.status)}</td>
+            </tr>`;
+        }).join('');
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col overflow-hidden">
+            <div class="p-5 bg-amber-700 text-white flex justify-between items-center">
+                <div>
+                    <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-history"></i>Asset Maintenance &amp; Cost Ledger</h3>
+                    <p class="text-xs text-amber-100 mt-0.5">${escapeHtml(assetName || 'Asset')} ${assetRef ? `(${escapeHtml(assetRef)})` : ''}</p>
+                </div>
+                <button type="button" id="close-asset-history-modal-btn" class="text-white/80 hover:text-white" aria-label="Close asset history"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <div class="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div class="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                        <span class="block text-[10px] uppercase text-gray-500">Lifetime Spend</span>
+                        <strong class="text-sm text-amber-900 dark:text-amber-200">${money(stats.totalSpend)}</strong>
+                    </div>
+                    <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-700">
+                        <span class="block text-[10px] uppercase text-gray-500">Work Orders</span>
+                        <strong class="text-sm">${stats.totalOrders} (${stats.completedCount} done)</strong>
+                    </div>
+                    <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-700">
+                        <span class="block text-[10px] uppercase text-gray-500">Avg. Cost / WO</span>
+                        <strong class="text-sm">${money(stats.avgCost)}</strong>
+                    </div>
+                    <div class="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-700">
+                        <span class="block text-[10px] uppercase text-gray-500">Next Due / Meter</span>
+                        <strong class="text-[11px]">${escapeHtml(stats.nextServiceDue || '—')}${stats.latestMileage ? ` • ${escapeHtml(stats.latestMileage)}` : ''}</strong>
+                    </div>
+                </div>
+                <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+                    <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                        <thead class="bg-gray-50 dark:bg-gray-750 text-gray-500 uppercase">
+                            <tr>
+                                <th class="px-3 py-2 text-left">Ref #</th>
+                                <th class="px-3 py-2 text-left">Date</th>
+                                <th class="px-3 py-2 text-left">Provider / Work</th>
+                                <th class="px-3 py-2 text-right">Cost</th>
+                                <th class="px-3 py-2 text-center">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">${rowsHtml}</tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="p-4 border-t border-gray-200 dark:border-gray-700 flex justify-end">
+                <button type="button" id="footer-close-asset-history-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-xs font-semibold hover:bg-gray-100 dark:hover:bg-gray-700">Close</button>
+            </div>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-asset-history-modal-btn')?.addEventListener('click', hideAssetHistoryModal);
+    document.getElementById('footer-close-asset-history-btn')?.addEventListener('click', hideAssetHistoryModal);
+}
+
+export function hideAssetHistoryModal() {
+    const modal = document.getElementById('asset-history-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+export function renderAuditLogsTable(logs = []) {
+    const tbody = document.getElementById('audit-logs-table');
+    if (!tbody) return;
+    if (!Array.isArray(logs) || logs.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" class="px-3 py-6 text-center text-gray-500">No audit entries found for the selected date range.</td></tr>';
+        return;
+    }
+    tbody.innerHTML = logs.map(log => {
+        const dt = log.createdAt?.toDate ? log.createdAt.toDate().toLocaleString() : (log.createdAtIso || '—');
+        return `
+            <tr class="hover:bg-gray-50 dark:hover:bg-gray-750/60">
+                <td class="px-3 py-2 whitespace-nowrap text-[11px] text-gray-600 dark:text-gray-300">${escapeHtml(dt)}</td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                    <div class="font-semibold text-gray-900 dark:text-gray-100">${escapeHtml(log.actorEmail || 'Unknown')}</div>
+                    <div class="text-[10px] text-gray-500">${escapeHtml(log.actorRole || '')}</div>
+                </td>
+                <td class="px-3 py-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 font-mono text-[10px] font-bold">${escapeHtml(log.action || 'EVENT')}</span></td>
+                <td class="px-3 py-2 text-gray-700 dark:text-gray-300">${escapeHtml(log.summary || '')}</td>
+            </tr>
+        `;
+    }).join('');
 }
 
 
