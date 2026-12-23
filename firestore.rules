@@ -43,11 +43,22 @@ service cloud.firestore {
       return isActiveUser() && (normalizedRole() in ['System Administrator', 'General Manager']);
     }
 
+    function isServiceDoc(data) {
+      let rt = data.get('requestType', '');
+      return rt in ['service', 'Service Order'];
+    }
+
     function isPurchaseDoc(data) {
       let rt = data.get('requestType', '');
-      return rt in ['purchase', 'Purchase Order']
+      return !isServiceDoc(data) && (
+          rt in ['purchase', 'Purchase Order']
           || (!(rt in ['requisition', 'Requisition']) &&
-              (data.get('isRestockOrder', false) == true || data.get('department', '') in ['Store', 'Purchasing']));
+              (data.get('isRestockOrder', false) == true || data.get('department', '') in ['Store', 'Purchasing']))
+      );
+    }
+
+    function isExternalDoc(data) {
+      return isPurchaseDoc(data) || isServiceDoc(data);
     }
 
     function permsPath() {
@@ -140,7 +151,9 @@ service cloud.firestore {
       let roleList = pData.get(role, null);
       let sysList = pData.get('System Administrator', null);
       let hasMatrix = roleList is list;
+      let isService = isServiceDoc(resource.data);
       let isPO = isPurchaseDoc(resource.data);
+      let isExt = isPO || isService;
       let immutableOk = !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdByEmail', 'createdAt', 'department', 'requestType']);
       let invImmutableOk = immutableOk && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['totalCost']);
       let costOk = request.resource.data.get('totalCost', 0) is number && request.resource.data.get('totalCost', 0) >= 0;
@@ -150,34 +163,40 @@ service cloud.firestore {
          resource.data.status == 'Pending' &&
          request.resource.data.status == 'Cancelled' &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy', 'shortagePending'])) ||
-        (isPO &&
+        (isExt &&
          resource.data.status == 'Qty Consent Pending' &&
          request.resource.data.status in ['Ordered', 'Amendment Pending', 'Approved', 'Cancelled', 'Rejected'] &&
          (resource.data.createdBy == request.auth.uid ||
           checkPermIn(hasMatrix, sysList, roleList, role, 'override_qty_consent', 'approve_requests', ['General Manager']) ||
           (request.resource.data.status == 'Cancelled' && checkPermIn(hasMatrix, sysList, roleList, role, 'cancel_any_request', '', []))) &&
          costOk && immutableOk) ||
-        (isPO &&
+        (isExt &&
          resource.data.status in ['Pending', 'Amendment Pending'] &&
          (request.resource.data.status in ['Approved', 'Rejected'] ||
           (resource.data.status == 'Amendment Pending' && request.resource.data.status == 'Ordered')) &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'approve_requests', 'approve_requests', ['General Manager']) &&
          (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status in ['Rejected', 'Cancelled'] || request.resource.data.items.size() > 0))) &&
          costOk && immutableOk) ||
-        (!isPO &&
+        (!isExt &&
          resource.data.status == 'Pending' &&
          request.resource.data.status in ['Approved', 'Rejected'] &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'approve_requisitions', '', ['General Manager', 'Finance Manager']) &&
          (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status == 'Rejected' || request.resource.data.items.size() > 0))) &&
          costOk && immutableOk) ||
-        (isPO &&
+        (isExt &&
          resource.data.status == 'Approved' &&
          request.resource.data.status in ['Ordered', 'Amendment Pending', 'Qty Consent Pending'] &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'place_purchase_orders', '', ['Purchasing']) &&
          request.resource.data.totalCost is number &&
          request.resource.data.totalCost >= 0 &&
          immutableOk) ||
-        (!isPO &&
+        (isService &&
+         resource.data.status == 'Ordered' &&
+         request.resource.data.status == 'Completed' &&
+         (resource.data.createdBy == request.auth.uid ||
+          checkPermIn(hasMatrix, sysList, roleList, role, 'complete_service_orders', '', ['General Manager', 'Storekeeper', 'Purchasing'])) &&
+         invImmutableOk) ||
+        (!isExt &&
          resource.data.status in ['Approved', 'Partially Issued'] &&
          request.resource.data.status in ['Issued', 'Partially Issued'] &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
@@ -198,8 +217,8 @@ service cloud.firestore {
          checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
          invImmutableOk) ||
-        (isPO &&
-         resource.data.status in ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'] &&
+        (isExt &&
+         resource.data.status in ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued', 'Completed'] &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount', 'paymentStatus', 'paymentDueDate', 'lastPaymentRef', 'lastPaymentDate', 'paymentHistory']) &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_payments', 'manage_budgets', ['General Manager', 'Finance Manager']) &&
          request.resource.data.get('paidAmount', 0) is number &&
@@ -212,11 +231,11 @@ service cloud.firestore {
          request.resource.data.get('creditNoteTotal', 0) is number &&
          request.resource.data.get('creditNoteTotal', 0) >= 0 &&
          invImmutableOk) ||
-        (isPO &&
+        (isExt &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attachments']) &&
          request.resource.data.get('attachments', []) is list &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'upload_attachments', '', ['Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager'])) ||
-        (resource.data.status in ['Issued', 'Received', 'Rejected', 'Cancelled'] &&
+        (resource.data.status in ['Issued', 'Received', 'Completed', 'Rejected', 'Cancelled'] &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedAt', 'archivedBy', 'archivedByEmail']) &&
          request.resource.data.get('archived', false) is bool &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'archive_requests', '', ['General Manager']));
@@ -269,7 +288,7 @@ service cloud.firestore {
         (hasGranularPerm('create_request', 'create_request', ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager']) &&
          request.resource.data.status == 'Pending' &&
          request.resource.data.createdBy == request.auth.uid &&
-         request.resource.data.get('requestType', '') in ['Requisition', 'Purchase Order', 'requisition', 'purchase'] &&
+         request.resource.data.get('requestType', '') in ['Requisition', 'Purchase Order', 'Service Order', 'requisition', 'purchase', 'service'] &&
          request.resource.data.get('department', '') is string &&
          request.resource.data.get('department', '').size() > 0 &&
          request.resource.data.get('requiredBy', '') is string &&
@@ -353,27 +372,34 @@ service cloud.firestore {
       );
     }
 
-    // counters: monotonic sequential PO/Requisition number counters (no resets, no decrements, no deletes)
+    // counters: monotonic sequential PO/Requisition/Service WO number counters (no resets, no decrements, no deletes)
     match /counters/{counterId} {
       allow read: if isActiveUser();
       allow create: if isActiveUser() &&
-        request.resource.data.keys().hasOnly(['PO', 'REQ', 'year', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['PO', 'REQ', 'WO', 'year', 'updatedAt']) &&
         request.resource.data.get('PO', 0) is int &&
         request.resource.data.get('PO', 0) >= 0 &&
         request.resource.data.get('PO', 0) <= 1 &&
         request.resource.data.get('REQ', 0) is int &&
         request.resource.data.get('REQ', 0) >= 0 &&
-        request.resource.data.get('REQ', 0) <= 1;
+        request.resource.data.get('REQ', 0) <= 1 &&
+        request.resource.data.get('WO', 0) is int &&
+        request.resource.data.get('WO', 0) >= 0 &&
+        request.resource.data.get('WO', 0) <= 1;
       allow update: if isActiveUser() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['PO', 'REQ', 'year', 'updatedAt']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['PO', 'REQ', 'WO', 'year', 'updatedAt']) &&
         request.resource.data.get('PO', 0) is int &&
         request.resource.data.get('REQ', 0) is int &&
+        request.resource.data.get('WO', 0) is int &&
         request.resource.data.get('PO', 0) >= resource.data.get('PO', 0) &&
         request.resource.data.get('PO', 0) <= resource.data.get('PO', 0) + 1 &&
         request.resource.data.get('REQ', 0) >= resource.data.get('REQ', 0) &&
         request.resource.data.get('REQ', 0) <= resource.data.get('REQ', 0) + 1 &&
+        request.resource.data.get('WO', 0) >= resource.data.get('WO', 0) &&
+        request.resource.data.get('WO', 0) <= resource.data.get('WO', 0) + 1 &&
         ((request.resource.data.get('PO', 0) - resource.data.get('PO', 0)) +
-         (request.resource.data.get('REQ', 0) - resource.data.get('REQ', 0))) == 1;
+         (request.resource.data.get('REQ', 0) - resource.data.get('REQ', 0)) +
+         (request.resource.data.get('WO', 0) - resource.data.get('WO', 0))) == 1;
       allow delete: if false;
     }
 

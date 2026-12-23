@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.18.0';
-import { doc, getDoc } from './firebase.js?v=3.18.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.18.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.19.0';
+import { doc, getDoc } from './firebase.js?v=3.19.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.19.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -22,6 +22,7 @@ import {
     showIssueRequisitionModal, hideIssueRequisitionModal,
     showOrderPOModal, hideOrderPOModal,
     showReceiveGoodsModal, hideReceiveGoodsModal,
+    showCompleteServiceModal, hideCompleteServiceModal,
     showStockLogModal, hideStockLogModal,
     showStockReconciliationModal, hideStockReconciliationModal,
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix, syncReqTypeUI, syncReqDateMin,
@@ -29,16 +30,16 @@ import {
     validateRequestRowStock,
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
-    renderStoreOperations
-} from './ui.js?v=3.18.0';
+    renderStoreOperations, duplicateRequestToForm
+} from './ui.js?v=3.19.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
     handleRequestFormSubmit, updateRequestStatus, handleCancelPendingRequest, markRequestAsReceived, handleQtyConsentDecision,
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
-    handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit,
+    handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit, handleCompleteServiceSubmit,
     handleSetBudget, handleSyncBudgetYearSpend, handleApplyBudgetCarryover, downloadReportPdf, downloadReportCsv,
-    downloadRequestVoucherPdf, downloadSrvPdf, downloadSivPdf, downloadPrPdf, downloadPoPdf, downloadGrnPdf, downloadRtvPdf,
+    downloadRequestVoucherPdf, downloadSrvPdf, downloadSivPdf, downloadPrPdf, downloadPoPdf, downloadGrnPdf, downloadWoPdf, downloadJccPdf, downloadRtvPdf,
     handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock, handleGenerateReplenishmentPO,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
     handleSaveHotelSettings, handleHotelLogoFileSelect, handleClearHotelLogo, handleSaveAttachmentsConfig, handleSaveEmailConfig, handleToggleArchiveRequest, handleBulkArchiveRequests,
@@ -51,8 +52,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.18.0';
-import { initializeFirebase } from './auth.js?v=3.18.0';
+} from './actions.js?v=3.19.0';
+import { initializeFirebase } from './auth.js?v=3.19.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -140,6 +141,8 @@ document.addEventListener('DOMContentLoaded', () => {
             handleMarkAsOrdered(e);
         } else if (e.target.id === 'receive-goods-form') {
             handleReceiveGoodsSubmit(e);
+        } else if (e.target.id === 'complete-service-form') {
+            handleCompleteServiceSubmit(e);
         } else if (e.target.id === 'vendor-form') {
             handleSaveVendor(e);
         } else if (e.target.id === 'record-payment-form') {
@@ -877,6 +880,28 @@ document.addEventListener('DOMContentLoaded', () => {
         const grnPdfBtn = e.target.closest('.download-grn-pdf-btn');
         if (grnPdfBtn) {
             downloadGrnPdf(grnPdfBtn.dataset.id);
+            return;
+        }
+        const woPdfBtn = e.target.closest('.download-wo-pdf-btn');
+        if (woPdfBtn) {
+            downloadWoPdf(woPdfBtn.dataset.id);
+            return;
+        }
+        const jccPdfBtn = e.target.closest('.download-jcc-pdf-btn');
+        if (jccPdfBtn) {
+            downloadJccPdf(jccPdfBtn.dataset.id);
+            return;
+        }
+        const completeSvcBtn = e.target.closest('.complete-service-btn');
+        if (completeSvcBtn) {
+            const req = (state.allRequestsCache || []).find(r => r.id === completeSvcBtn.dataset.id);
+            if (req) showCompleteServiceModal(req);
+            return;
+        }
+        const renewSvcBtn = e.target.closest('.renew-service-btn');
+        if (renewSvcBtn) {
+            const req = (state.allRequestsCache || []).find(r => r.id === renewSvcBtn.dataset.id);
+            if (req) duplicateRequestToForm(req);
             return;
         }
         const rtvPdfBtn = e.target.closest('.download-rtv-pdf-btn');

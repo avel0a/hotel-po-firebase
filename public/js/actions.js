@@ -3,12 +3,12 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.18.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.19.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
-    getUnitConversionFactor, isPurchaseRequest, normalizeRole,
+    getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct, computeMonthlyBudgetSpendMap,
     getEffectiveRequestCost, evaluatePriceAmendment,
@@ -25,7 +25,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.18.0';
+} from './config.js?v=3.19.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -33,7 +33,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.18.0';
+} from './firebase.js?v=3.19.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -41,6 +41,7 @@ import {
     showIssueRequisitionModal, hideIssueRequisitionModal,
     showOrderPOModal, hideOrderPOModal,
     showReceiveGoodsModal, hideReceiveGoodsModal,
+    showCompleteServiceModal, hideCompleteServiceModal,
     showRequestDetailsModal, hideRequestDetailsModal, renderReconciliationContent, computeStockReconciliation,
     hideRecordPaymentModal, hideReturnVendorModal, hideAttachmentsModal,
     hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
@@ -49,18 +50,18 @@ import {
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
     renderApprovals, renderBudgets, applyReportFilters, populateReportFilters, renderStockMovements,
     updateSidebarBadges, renderStoreOperations, renderBackupSectionUI,
-    renderAttachmentsConfigUI, renderEmailConfigUI, renderReplenishmentBanner, renderUnpaidCreditsBanner,
+    renderAttachmentsConfigUI, renderEmailConfigUI, renderReplenishmentBanner, renderUnpaidCreditsBanner, renderServiceRenewalsBanner,
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.18.0';
+} from './ui.js?v=3.19.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.18.0';
+} from './backup.js?v=3.19.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -405,25 +406,37 @@ export async function handleRequestFormSubmit(e) {
     const reqTypeInput = document.querySelector('input[name="req-type"]:checked');
     const submittedDept = document.getElementById('req-department').value || state.userDepartment || 'Other';
     const requestType = reqTypeInput ? reqTypeInput.value : (submittedDept === 'Store' || submittedDept === 'Purchasing' ? 'Purchase Order' : 'Requisition');
-    const isRequisition = requestType === 'Requisition' || requestType === 'requisition';
-    const forDepartmentUse = isRequisition ? true : Boolean(document.getElementById('req-for-dept-use')?.checked);
-    const isRestockOrder = !isRequisition && !forDepartmentUse;
+    const isService = requestType === 'Service Order' || requestType === 'service';
+    const isRequisition = !isService && (requestType === 'Requisition' || requestType === 'requisition');
+    const forDepartmentUse = (isRequisition || isService) ? true : Boolean(document.getElementById('req-for-dept-use')?.checked);
+    const isRestockOrder = !isRequisition && !isService && !forDepartmentUse;
     const department = isRestockOrder ? 'Store' : submittedDept;
+
+    const serviceCategory = isService ? (document.getElementById('req-service-category')?.value || 'Other Service Contract').trim() : '';
+    const serviceType = isService ? (document.getElementById('req-service-type')?.value || 'Repair / Breakdown').trim() : '';
+    const assetReference = isService ? (document.getElementById('req-asset-ref')?.value || '').trim() : '';
+    const currentMileage = isService ? (document.getElementById('req-asset-mileage')?.value || '').trim() : '';
+    const nextServiceDue = isService ? (document.getElementById('req-next-service-due')?.value || '').trim() : '';
+    if (isService && !assetReference) {
+        showNotification("Please enter the Asset / Room / Plate / Account # for the service order.", true);
+        document.getElementById('req-asset-ref')?.focus();
+        return;
+    }
 
     const items = Array.from(document.querySelectorAll('#items-container .item-row')).map(row => {
         const name = (row.querySelector('.item-name')?.value || '').trim();
         const specification = (row.querySelector('.item-spec')?.value || '').trim();
         const quantity = Number(row.querySelector('.item-quantity')?.value) || 0;
-        const unitSel = row.querySelector('.item-unit')?.value || 'Pcs';
+        const unitSel = row.querySelector('.item-unit')?.value || (isService ? 'Service' : 'Pcs');
         const customUnit = (row.querySelector('.item-unit-custom')?.value || '').trim();
-        const matchedInv = findInventoryItem({ name }, { exactOnly: true });
-        const storeUnit = getLockedStoreUnit(matchedInv);
+        const matchedInv = isService ? null : findInventoryItem({ name }, { exactOnly: true });
+        const storeUnit = isService ? null : getLockedStoreUnit(matchedInv);
         const unit = storeUnit || (unitSel === '__other__' ? (customUnit || 'Unit') : unitSel);
         const submittedUnitRaw = unitSel === '__other__' ? (customUnit || 'Unit') : unitSel;
         const priceUnknown = !isRequisition && row.dataset.priceUnknown === 'true';
         const price = priceUnknown ? 0 : (Number(row.querySelector('.item-price')?.value) || 0);
         const baseUnit = storeUnit || unit;
-        const packageSize = Number(matchedInv?.packageSize || row.dataset.packageSize) || 1;
+        const packageSize = isService ? 1 : (Number(matchedInv?.packageSize || row.dataset.packageSize) || 1);
         const conversionFactor = 1;
         const baseQuantity = roundQty(quantity);
 
@@ -477,55 +490,59 @@ export async function handleRequestFormSubmit(e) {
         return;
     }
 
-    // Validate exact Store units and live Store stock (aggregated across duplicate rows & open unissued requisitions)
+    // Validate exact Store units and live Store stock (skipped entirely for Service / Maintenance orders)
     const liveInvById = new Map();
-    for (const item of items) {
-        const cachedMatch = findInventoryItem(item, { exactOnly: true });
-        if (cachedMatch?.id && !liveInvById.has(cachedMatch.id)) {
-            try {
-                const liveSnap = await getDoc(doc(state.db, 'inventory', cachedMatch.id));
-                liveInvById.set(cachedMatch.id, liveSnap.exists() ? { id: liveSnap.id, ...liveSnap.data() } : cachedMatch);
-            } catch (_) {
-                liveInvById.set(cachedMatch.id, cachedMatch);
+    if (!isService) {
+        for (const item of items) {
+            const cachedMatch = findInventoryItem(item, { exactOnly: true });
+            if (cachedMatch?.id && !liveInvById.has(cachedMatch.id)) {
+                try {
+                    const liveSnap = await getDoc(doc(state.db, 'inventory', cachedMatch.id));
+                    liveInvById.set(cachedMatch.id, liveSnap.exists() ? { id: liveSnap.id, ...liveSnap.data() } : cachedMatch);
+                } catch (_) {
+                    liveInvById.set(cachedMatch.id, cachedMatch);
+                }
             }
         }
     }
 
     const totalByInvId = new Map();
-    for (const item of items) {
-        const invItem = (item.itemId && liveInvById.get(item.itemId)) || findInventoryItem(item, { exactOnly: true });
-        if (invItem && getLockedStoreUnit(invItem) && !isUnitValidForStoreItem(item._submittedUnitRaw, invItem)) {
-            showNotification(`"${invItem.name}" is stored in Store using unit "${invItem.unit}". You cannot request it in "${item._submittedUnitRaw}".`, true);
-            return;
-        }
-        if (isRequisition) {
-            if (!invItem) {
-                showNotification(`Cannot submit Requisition: "${item.name}" is not in hotel store inventory. Please select an exact Store item or submit a Purchase Order instead.`, true);
+    if (!isService) {
+        for (const item of items) {
+            const invItem = (item.itemId && liveInvById.get(item.itemId)) || findInventoryItem(item, { exactOnly: true });
+            if (invItem && getLockedStoreUnit(invItem) && !isUnitValidForStoreItem(item._submittedUnitRaw, invItem)) {
+                showNotification(`"${invItem.name}" is stored in Store using unit "${invItem.unit}". You cannot request it in "${item._submittedUnitRaw}".`, true);
                 return;
             }
-            const currentStock = Number(invItem.stock || 0);
-            if (currentStock <= 0) {
-                showNotification(`Cannot submit Requisition: "${invItem.name}" is currently Out of Stock in store (0 ${invItem.unit || 'units'} available). Please submit a Purchase Order instead.`, true);
-                return;
-            }
-            const reqQty = roundQty(item.baseQuantity || item.quantity || 0);
-            const nextCumulative = roundQty((totalByInvId.get(invItem.id) || 0) + reqQty);
-            totalByInvId.set(invItem.id, nextCumulative);
-            const openReserved = getOpenReservedRequisitionQty(invItem);
-            if (nextCumulative > currentStock + 0.0001) {
-                showNotification(`Cannot request ${nextCumulative} ${invItem.unit || 'units'} of "${invItem.name}": only ${currentStock} ${invItem.unit || 'units'} available in store. Reduce quantity or submit a Purchase Order.`, true);
-                return;
-            }
-            if (openReserved > 0 && (nextCumulative + openReserved) > currentStock + 0.0001) {
-                const unreserved = Math.max(0, roundQty(currentStock - openReserved));
-                showNotification(`Cannot request ${nextCumulative} ${invItem.unit || 'units'} of "${invItem.name}": ${openReserved} ${invItem.unit || 'units'} already pending/approved for issue, leaving only ${unreserved} of ${currentStock} available.`, true);
-                return;
+            if (isRequisition) {
+                if (!invItem) {
+                    showNotification(`Cannot submit Requisition: "${item.name}" is not in hotel store inventory. Please select an exact Store item or submit a Purchase Order instead.`, true);
+                    return;
+                }
+                const currentStock = Number(invItem.stock || 0);
+                if (currentStock <= 0) {
+                    showNotification(`Cannot submit Requisition: "${invItem.name}" is currently Out of Stock in store (0 ${invItem.unit || 'units'} available). Please submit a Purchase Order instead.`, true);
+                    return;
+                }
+                const reqQty = roundQty(item.baseQuantity || item.quantity || 0);
+                const nextCumulative = roundQty((totalByInvId.get(invItem.id) || 0) + reqQty);
+                totalByInvId.set(invItem.id, nextCumulative);
+                const openReserved = getOpenReservedRequisitionQty(invItem);
+                if (nextCumulative > currentStock + 0.0001) {
+                    showNotification(`Cannot request ${nextCumulative} ${invItem.unit || 'units'} of "${invItem.name}": only ${currentStock} ${invItem.unit || 'units'} available in store. Reduce quantity or submit a Purchase Order.`, true);
+                    return;
+                }
+                if (openReserved > 0 && (nextCumulative + openReserved) > currentStock + 0.0001) {
+                    const unreserved = Math.max(0, roundQty(currentStock - openReserved));
+                    showNotification(`Cannot request ${nextCumulative} ${invItem.unit || 'units'} of "${invItem.name}": ${openReserved} ${invItem.unit || 'units'} already pending/approved for issue, leaving only ${unreserved} of ${currentStock} available.`, true);
+                    return;
+                }
             }
         }
     }
 
     const sanitizedItems = items.map(({ _submittedUnitRaw, ...clean }) => {
-        const invItem = (clean.itemId && liveInvById.get(clean.itemId)) || findInventoryItem(clean, { exactOnly: true });
+        const invItem = isService ? null : ((clean.itemId && liveInvById.get(clean.itemId)) || findInventoryItem(clean, { exactOnly: true }));
         const itemPriceUnknown = isRequisition ? false : Boolean(clean.priceUnknown);
         const authoritativePrice = resolveRequestItemUnitPrice({
             submittedPrice: clean.price,
@@ -555,6 +572,7 @@ export async function handleRequestFormSubmit(e) {
         isRestockOrder,
         requestedByDepartment: state.userDepartment || submittedDept,
         department, priority, requiredBy, purpose, notes, items: sanitizedItems,
+        ...(isService ? { serviceCategory, serviceType, assetReference, currentMileage, nextServiceDue } : {}),
         hasUnquotedItems,
         unquotedItemCount,
         subtotalCost: totals.subtotal,
@@ -577,8 +595,9 @@ export async function handleRequestFormSubmit(e) {
 
     showLoadingOverlay();
     try {
-        const isPO = requestType === 'Purchase Order' || requestType === 'purchase';
-        const { docRef, requestNumber } = await createRequestWithSequentialNumber(newRequest, isPO);
+        const seqType = isService ? 'service' : (requestType === 'Purchase Order' || requestType === 'purchase');
+        const isExt = isService || Boolean(seqType);
+        const { docRef, requestNumber } = await createRequestWithSequentialNumber(newRequest, seqType);
         const optimisticRecord = { id: docRef.id, ...newRequest, requestNumber, createdAt: Timestamp.fromDate(new Date()) };
         state.monthRequestsCache = [optimisticRecord, ...(state.monthRequestsCache || []).filter(r => r.id !== docRef.id)];
         const todayIso = getLocalDateIsoString();
@@ -586,14 +605,19 @@ export async function handleRequestFormSubmit(e) {
             state.myRequestsRangeCache = [optimisticRecord, ...(state.myRequestsRangeCache || []).filter(r => r.id !== docRef.id)];
         }
         state.allRequestsCache = rebuildMergedRequestsCache(state);
-        showNotification(`Request ${requestNumber} submitted successfully!`);
+        renderServiceRenewalsBanner(state.allRequestsCache);
+        showNotification(`${isService ? 'Service Order' : 'Request'} ${requestNumber} submitted successfully!`);
 
-        // Emit notification to eligible approvers (PO -> GM; Store Requisition -> Finance Manager & GM)
-        const notifTitle = isPO ? `New Purchase Order ${requestNumber}` : `New Store Requisition ${requestNumber}`;
-        const notifMsg = isPO
-            ? `${department} (${state.auth.currentUser?.email || 'Staff'}) submitted ${requestNumber} for ${items.length} item(s) (${costNotifyLabel}). Awaiting GM approval.`
-            : `${department} (${state.auth.currentUser?.email || 'Staff'}) requested ${items.length} store item(s) (${requestNumber}, Est.: ${costNotifyLabel}). Ready for Finance / GM approval.`;
-        await createInAppNotification(isPO ? {
+        // Emit notification to eligible approvers (PO/Service -> GM; Store Requisition -> Finance Manager & GM)
+        const notifTitle = isService
+            ? `New Service Order ${requestNumber}`
+            : (isExt ? `New Purchase Order ${requestNumber}` : `New Store Requisition ${requestNumber}`);
+        const notifMsg = isService
+            ? `${department} submitted ${requestNumber} (${serviceCategory} — ${assetReference}, Est.: ${costNotifyLabel}). Awaiting GM approval.`
+            : (isExt
+                ? `${department} (${state.auth.currentUser?.email || 'Staff'}) submitted ${requestNumber} for ${items.length} item(s) (${costNotifyLabel}). Awaiting GM approval.`
+                : `${department} (${state.auth.currentUser?.email || 'Staff'}) requested ${items.length} store item(s) (${requestNumber}, Est.: ${costNotifyLabel}). Ready for Finance / GM approval.`);
+        await createInAppNotification(isExt ? {
             recipientRole: 'General Manager',
             title: notifTitle,
             message: notifMsg,
@@ -612,7 +636,7 @@ export async function handleRequestFormSubmit(e) {
             department: department
         });
         // Optional non-blocking EmailJS alert (Spark-compatible)
-        const targetEmail = isPO
+        const targetEmail = isExt
             ? (state.emailConfig?.gmEmail || '')
             : (state.emailConfig?.financeEmail || state.emailConfig?.gmEmail || '');
         if (targetEmail) {
@@ -663,9 +687,9 @@ function buildItemApprovalPayload(reqData, itemDecisions, approverRole) {
     if (newlyRejected.length === 0) {
         return { hasPartialRejection: false };
     }
-    const taxRate = isPurchaseRequest(reqData) ? Number(reqData.taxRate || 0) : 0;
-    const taxIncluded = isPurchaseRequest(reqData) ? Boolean(reqData.taxIncluded) : false;
-    const discountAmount = isPurchaseRequest(reqData) ? Number(reqData.discountAmount || 0) : 0;
+    const taxRate = isExternalOrder(reqData) ? Number(reqData.taxRate || 0) : 0;
+    const taxIncluded = isExternalOrder(reqData) ? Boolean(reqData.taxIncluded) : false;
+    const discountAmount = isExternalOrder(reqData) ? Number(reqData.discountAmount || 0) : 0;
     const totals = computeRequestTotals({ items: keptItems, taxRate, discountAmount, taxIncluded });
     const existingRejected = Array.isArray(reqData.rejectedItems) ? reqData.rejectedItems : [];
     const unquotedCount = keptItems.filter(it => Boolean(it.priceUnknown) && !(Number(it.price) > 0)).length;
@@ -686,8 +710,8 @@ function buildItemApprovalPayload(reqData, itemDecisions, approverRole) {
 export async function updateRequestStatus(id, newStatus, approvalNotes = '', { skipBudgetConfirm = false, itemDecisions = null } = {}) {
     const cachedReq = (state.allRequestsCache || []).find(r => r.id === id);
     if (cachedReq && !canApproveRequest(state.userRole, cachedReq)) {
-        const msg = isPurchaseRequest(cachedReq)
-            ? "Purchase Orders must be approved by the General Manager (or System Administrator)."
+        const msg = isExternalOrder(cachedReq)
+            ? `${isServiceRequest(cachedReq) ? 'Service Orders' : 'Purchase Orders'} must be approved by the General Manager (or System Administrator).`
             : "You don't have permission to approve Store Requisitions.";
         showNotification(msg, true);
         return;
@@ -748,7 +772,7 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             return;
         }
 
-        if (newStatus === 'Approved' && !isPurchaseRequest(reqData)) {
+        if (newStatus === 'Approved' && !isExternalOrder(reqData)) {
             const approvedItemsList = split.hasPartialRejection ? split.keptItems : (reqData.items || []);
             const reqByInv = new Map();
             for (const it of approvedItemsList) {
@@ -772,10 +796,12 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
         }
 
         const isPO = isPurchaseRequest(reqData);
+        const isSvc = isServiceRequest(reqData);
+        const isExt = isPO || isSvc;
         const readyToOrderDirectly = Boolean(
             wasAmendment &&
             newStatus === 'Approved' &&
-            isPO &&
+            isExt &&
             String(reqData.supplier || '').trim() &&
             String(reqData.expectedDeliveryDate || '').trim()
         );
@@ -785,7 +811,7 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             ? promoteApprovedAmendmentItems(baseItems)
             : baseItems;
         const userEmail = approverEmail;
-        const isCreditOrder = isPO && (Boolean(reqData.isCreditPurchase) || isCreditPaymentTerm(reqData.paymentTerms));
+        const isCreditOrder = isExt && (Boolean(reqData.isCreditPurchase) || isCreditPaymentTerm(reqData.paymentTerms));
         const estDueDate = computePaymentDueDateIso(new Date(), reqData.paymentTerms);
 
         const updateData = {
@@ -804,7 +830,7 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             updateData.hasPartialItemRejection = true;
             updateData.hasUnquotedItems = split.hasUnquotedItems;
             updateData.unquotedItemCount = split.unquotedCount;
-            if (isPO) {
+            if (isExt) {
                 updateData.actualTotalCost = split.totals.totalCost;
                 updateData.actualSubtotalCost = split.totals.subtotal;
                 updateData.actualTaxAmount = split.totals.taxAmount;
@@ -916,17 +942,17 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
                 });
             }
         } else if (newStatus === 'Approved') {
-            if (isPO) {
-                // Flow B: Purchase Order -> Notify Purchasing Team to place order
+            if (isExt) {
+                // Flow B PO / Flow C Service Order -> Notify Purchasing Team to assign vendor & place order
                 await createInAppNotification({
                     recipientRole: 'Purchasing',
-                    title: wasAmendment ? 'PO Price Amendment Approved' : 'Purchase Order Approved',
+                    title: wasAmendment ? `${isSvc ? 'Service Order' : 'PO'} Price Amendment Approved` : `${isSvc ? 'Service Order' : 'Purchase Order'} Approved`,
                     message: wasAmendment
-                        ? `Price amendment for PO #${id.substring(0, 8)} (${reqData.department || 'Hotel'}) was approved by ${approverRole}${rejectedSuffix}. Open Place Order to finalize with supplier.`
-                        : `PO #${id.substring(0, 8)} for ${reqData.department || 'Hotel'} approved by ${approverRole}${rejectedSuffix}. Ready to place order with vendor(s).`,
+                        ? `Price amendment for ${getDisplayRequestRef({ id, ...reqData })} (${reqData.department || 'Hotel'}) was approved by ${approverRole}${rejectedSuffix}. Open Place Order to finalize with supplier.`
+                        : `${getDisplayRequestRef({ id, ...reqData })} for ${reqData.department || 'Hotel'} approved by ${approverRole}${rejectedSuffix}. Ready to place order with ${isSvc ? 'service provider' : 'vendor(s)'}.`,
                     type: 'approved',
                     requestId: id,
-                    requestType: 'purchase',
+                    requestType: isSvc ? 'service' : 'purchase',
                     department: reqData.department || 'Store'
                 });
             } else {
@@ -1578,17 +1604,34 @@ export async function handleMarkAsOrdered(e) {
                         department: liveReq.department || 'Store'
                     });
                 } else {
+                    const isSvcOrder = isServiceRequest(liveReq);
                     const creditNote = isCreditTerm ? ` (CREDIT — ${paymentTerms}, Due ${estimatedDueDate})` : '';
-                    showNotification(`Order placed with ${summarySupplier}${creditNote}! Storekeeper can receive goods upon delivery.`);
-                    await createInAppNotification({
-                        recipientRole: 'Storekeeper',
-                        title: isCreditTerm ? 'Credit PO Ordered with Supplier(s)' : 'PO Ordered with Supplier(s)',
-                        message: `PO #${reqId.substring(0, 8)} ordered from ${summarySupplier}${creditNote}. Expected delivery: ${deliveryDate}. Ready to receive upon arrival.`,
-                        type: 'ordered',
-                        requestId: reqId,
-                        requestType: 'purchase',
-                        department: 'Store'
-                    });
+                    if (isSvcOrder) {
+                        showNotification(`Service Order assigned to ${summarySupplier}${creditNote}! Complete / issue JCC when service is done.`);
+                        if (liveReq.createdBy) {
+                            await createInAppNotification({
+                                recipientRole: null,
+                                recipientUserId: liveReq.createdBy,
+                                title: isCreditTerm ? 'Credit Service Provider Assigned' : 'Service Provider Assigned',
+                                message: `${getDisplayRequestRef(liveReq)} (${liveReq.assetReference || liveReq.serviceCategory || 'Service'}) assigned to ${summarySupplier}${creditNote}. Scheduled: ${deliveryDate}. Sign off JCC upon completion.`,
+                                type: 'ordered',
+                                requestId: reqId,
+                                requestType: 'service',
+                                department: liveReq.department || ''
+                            });
+                        }
+                    } else {
+                        showNotification(`Order placed with ${summarySupplier}${creditNote}! Storekeeper can receive goods upon delivery.`);
+                        await createInAppNotification({
+                            recipientRole: 'Storekeeper',
+                            title: isCreditTerm ? 'Credit PO Ordered with Supplier(s)' : 'PO Ordered with Supplier(s)',
+                            message: `PO #${reqId.substring(0, 8)} ordered from ${summarySupplier}${creditNote}. Expected delivery: ${deliveryDate}. Ready to receive upon arrival.`,
+                            type: 'ordered',
+                            requestId: reqId,
+                            requestType: 'purchase',
+                            department: 'Store'
+                        });
+                    }
                     if (isCreditTerm) {
                         const prevCount = existingCredits ? existingCredits.allUnpaid.length : 0;
                         const prevBal = existingCredits ? existingCredits.totalUnpaidBalance : 0;
@@ -3128,11 +3171,13 @@ export async function downloadReportPdf() {
         } else {
             const head = [['Date / Ref', 'Flow / Dept', 'Requester', 'Vendor(s)', 'Items & Qty Detail', 'Est. Cost', 'Actual Total', 'Status']];
             const body = activeList.map(req => {
+                const isSvc = isServiceRequest(req);
                 const isPO = isPurchaseRequest(req);
+                const isExt = isPO || isSvc;
                 const date = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleDateString() : 'N/A';
-                const ref = `#${(req.id || '').slice(0, 8)}`;
+                const ref = getDisplayRequestRef(req);
                 const requestedBy = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
-                const vendorsStr = isPO ? (extractRequestVendors(req).join(', ') || 'Unassigned') : 'Central Store';
+                const vendorsStr = isExt ? (extractRequestVendors(req).map(v => typeof v === 'string' ? v : v.name).join(', ') || 'Unassigned') : 'Central Store';
                 const itemsStr = (req.items || [])
                     .map(i => `${i.name || 'Item'} (${i.quantity ?? 0}${i.originalRequestedQuantity && Number(i.originalRequestedQuantity) !== Number(i.quantity) ? `/${i.originalRequestedQuantity}` : ''} ${formatUnitLabel(i.unit || 'Each')}${i.rejectedByApprover ? ' [Rej]' : (i.notPurchased ? ' [Not Bought]' : '')})`)
                     .join('; ');
@@ -3140,7 +3185,7 @@ export async function downloadReportPdf() {
                 const est = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null ? Number(req.estimatedTotalCost) : effective;
                 return [
                     `${date}\n${ref}`,
-                    `${isPO ? 'PO' : 'Store'}\n${req.department || ''}`,
+                    `${isSvc ? 'WO' : (isPO ? 'PO' : 'Store')}\n${req.department || ''}`,
                     requestedBy,
                     vendorsStr,
                     itemsStr || '-',
@@ -3807,11 +3852,264 @@ export function downloadPoPdf(requestId) {
  * Smart shortcut kept for compact table action buttons (Reports ledger, etc.).
  * Dispatches to the exact official voucher matching the request's type & stage.
  */
+export async function handleCompleteServiceSubmit(e) {
+    e.preventDefault();
+    const reqId = document.getElementById('svc-complete-id')?.value || '';
+    const completionDate = document.getElementById('svc-completion-date')?.value || getLocalDateIsoString();
+    const technicianName = (document.getElementById('svc-technician-name')?.value || '').trim();
+    const workPerformed = (document.getElementById('svc-work-performed')?.value || '').trim();
+    const actualTotalCost = Math.max(0, roundQty(parseFloat(document.getElementById('svc-actual-cost')?.value) || 0, 2));
+    const invoiceRef = (document.getElementById('svc-invoice-ref')?.value || '').trim();
+    const nextServiceDue = (document.getElementById('svc-next-due')?.value || '').trim();
+    const nextMileage = (document.getElementById('svc-next-mileage')?.value || '').trim();
+    const warrantyNote = (document.getElementById('svc-warranty-note')?.value || '').trim();
+
+    if (!reqId || !technicianName || !workPerformed) {
+        showNotification("Please enter technician/provider name and work performed.", true);
+        return;
+    }
+
+    const reqRef = doc(state.db, 'requests', reqId);
+    showLoadingOverlay();
+    try {
+        const res = await runTransaction(state.db, async (tx) => {
+            const snap = await tx.get(reqRef);
+            if (!snap.exists()) throw new ValidationError("Service order not found.");
+            const data = snap.data();
+            if (!isServiceRequest(data)) throw new ValidationError("This record is not a Service Order.");
+            if (data.status !== 'Ordered') throw new ValidationError(`Service Order is "${data.status}" and cannot be completed now.`);
+            const canComplete = data.createdBy === state.userId || hasPermission(state.userRole, 'complete_service_orders');
+            if (!canComplete) throw new ValidationError("You don't have permission to complete this Service Order.");
+
+            const estTotal = Number(data.estimatedTotalCost ?? data.totalCost ?? 0);
+            const variance = roundQty(actualTotalCost - estTotal, 2);
+            const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+            const patch = {
+                status: 'Completed',
+                completionDate,
+                technicianName,
+                workPerformed,
+                invoiceRef,
+                warrantyNote,
+                nextServiceDue,
+                nextMileage,
+                actualTotalCost,
+                priceVarianceAmount: variance,
+                hasPriceVariance: Math.abs(variance) > 0.01,
+                completedAt: serverTimestamp(),
+                completedBy: state.userId || '',
+                completedByEmail: userEmail,
+                isCreditPurchase: Boolean(data.isCreditPurchase) || isCreditPaymentTerm(data.paymentTerms),
+                paymentStatus: data.paymentStatus || 'Unpaid',
+                paymentDueDate: data.paymentDueDate || computePaymentDueDateIso(completionDate, data.paymentTerms)
+            };
+            tx.set(reqRef, patch, { merge: true });
+            return { data, patch, variance, estTotal };
+        });
+
+        hideCompleteServiceModal();
+        patchRequestInCaches(reqId, {
+            status: 'Completed',
+            completionDate, technicianName, workPerformed, invoiceRef, warrantyNote,
+            nextServiceDue, nextMileage, actualTotalCost,
+            priceVarianceAmount: res.variance,
+            paymentStatus: res.patch.paymentStatus,
+            paymentDueDate: res.patch.paymentDueDate
+        });
+        renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderServiceRenewalsBanner(state.allRequestsCache);
+        showNotification(`Service Order ${getDisplayRequestRef({ id: reqId, ...res.data })} completed! Job Completion Certificate (JCC) is ready.`);
+
+        await createInAppNotification({
+            recipientRole: 'Finance Manager',
+            recipientRoles: ['Finance Manager', 'General Manager'],
+            title: `Service Completed (${getDisplayRequestRef({ id: reqId, ...res.data })})`,
+            message: `${res.data.serviceCategory || 'Service'} for ${res.data.assetReference || res.data.department || 'Hotel'} completed by ${technicianName}. Final invoice: ${formatMoney(actualTotalCost, getHotelSettings().currency)}${nextServiceDue ? ` • Next due: ${nextServiceDue}` : ''}.`,
+            type: 'completed',
+            requestId: reqId,
+            requestType: 'service',
+            department: res.data.department || ''
+        });
+    } catch (err) {
+        console.error('Complete service error:', err);
+        showNotification(err instanceof ValidationError ? err.message : "Could not complete service order.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function downloadWoPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Service Order details not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF generation libraries not loaded. Please refresh the page.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const woNo = getDisplayVoucherCode(req, 'WO');
+        const normTerms = normalizePaymentTerm(req.paymentTerms);
+        const termsLabel = (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(normTerms)) ? `${normTerms} [CREDIT]` : normTerms;
+
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'SERVICE / MAINTENANCE WORK ORDER (WO)',
+            voucherCode: woNo,
+            rightSubline: `Status: ${req.status || 'Pending'}`
+        });
+
+        const metaRows = [
+            ['Work Order No.:', woNo, 'Date:', formatShortDate(req.createdAt) || 'N/A'],
+            ['Department:', req.department || 'N/A', 'Required Date:', req.requiredBy || 'N/A'],
+            ['Service Category:', req.serviceCategory || 'N/A', 'Service Type:', req.serviceType || 'N/A'],
+            ['Asset / Ref:', req.assetReference || 'N/A', 'Meter / Renewal:', [req.currentMileage, req.nextServiceDue ? `Due ${req.nextServiceDue}` : ''].filter(Boolean).join(' • ') || 'N/A'],
+            ['Service Provider:', req.supplier || 'TBD', 'Payment Terms:', termsLabel],
+            ['Purpose:', { content: req.purpose || req.notes || '—', colSpan: 3 }]
+        ];
+        pdf.autoTable({
+            body: metaRows, startY: y, theme: 'grid',
+            styles: { fontSize: 8.1, cellPadding: 2.2 },
+            columnStyles: {
+                0: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 30 },
+                1: { cellWidth: 61 },
+                2: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 30 },
+                3: { cellWidth: 61 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        const body = (req.items || []).map((it, idx) => {
+            const qty = Number(it.quantity || 0);
+            const p = Number((Number(it.actualPrice || 0) > 0 ? it.actualPrice : it.price) || 0);
+            const isUnknown = Boolean(it.priceUnknown) && p <= 0;
+            return [idx + 1, `${it.name || ''}${it.specification ? `\n(${it.specification})` : ''}`, it.unit || 'Service', qty, isUnknown ? 'Quote TBD' : formatMoney(p, cfg.currency), isUnknown ? 'TBD' : formatMoney(roundQty(qty * p, 2), cfg.currency)];
+        });
+        pdf.autoTable({
+            head: [['No.', 'Scope of Work / Service Description', 'Unit', 'Qty', 'Unit Price', 'Total']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 8, textColor: [255, 255, 255] },
+            styles: { fontSize: 8, cellPadding: 2.2 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 9 },
+                2: { halign: 'center', cellWidth: 18 },
+                3: { halign: 'center', cellWidth: 14 },
+                4: { halign: 'right', cellWidth: 26 },
+                5: { halign: 'right', cellWidth: 27, fontStyle: 'bold' }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = drawRejectedItemsSection(pdf, req, pdf.lastAutoTable.finalY + 5, margin);
+
+        const effectiveTotal = getEffectiveRequestCost(req);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(11);
+        pdf.setTextColor(...palette.primary);
+        pdf.text(`Grand Total: ${formatMoney(effectiveTotal, cfg.currency)}`, pageWidth - margin, y + 1, { align: 'right' });
+        y += 8;
+
+        drawVoucherSignatures(pdf, [
+            { label: 'Requested By', stamp: req.createdByEmail ? req.createdByEmail.split('@')[0] : '' },
+            { label: 'Procurement', stamp: req.orderedByEmail ? req.orderedByEmail.split('@')[0] : '' },
+            { label: 'Finance', stamp: '' },
+            { label: 'General Manager', stamp: req.processedByEmail ? req.processedByEmail.split('@')[0] : '' }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'WO');
+        saveJsPdfDocument(pdf, `WO_${woNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Service Work Order (WO) PDF downloaded!");
+    } catch (err) {
+        console.error('WO PDF error:', err);
+        showNotification("Could not generate WO PDF.", true);
+    }
+}
+
+export function downloadJccPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Service Order details not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF generation libraries not loaded. Please refresh the page.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const jccNo = getDisplayVoucherCode(req, 'JCC');
+        const woNo = getDisplayVoucherCode(req, 'WO');
+
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'JOB COMPLETION CERTIFICATE (JCC)',
+            voucherCode: jccNo,
+            rightSubline: `Linked WO: ${woNo} | ${req.status || 'Completed'}`,
+            useGrnColor: true
+        });
+
+        pdf.autoTable({
+            body: [
+                ['Certificate No.:', jccNo, 'Completion Date:', req.completionDate || formatShortDate(req.completedAt) || 'N/A'],
+                ['Work Order No.:', woNo, 'Department:', req.department || 'N/A'],
+                ['Service Category:', req.serviceCategory || 'N/A', 'Service Type:', req.serviceType || 'N/A'],
+                ['Asset / Ref:', req.assetReference || 'N/A', 'Service Provider:', req.supplier || req.technicianName || 'N/A'],
+                ['Technician / Rep:', req.technicianName || 'N/A', 'Invoice / Card #:', req.invoiceRef || 'N/A'],
+                ['Next Service Due:', req.nextServiceDue || 'None set', 'Next Meter / Warranty:', [req.nextMileage, req.warrantyNote].filter(Boolean).join(' • ') || '—']
+            ],
+            startY: y, theme: 'grid',
+            styles: { fontSize: 8.1, cellPadding: 2.2 },
+            columnStyles: {
+                0: { fontStyle: 'bold', fillColor: palette.grnTint, cellWidth: 32 },
+                1: { cellWidth: 59 },
+                2: { fontStyle: 'bold', fillColor: palette.grnTint, cellWidth: 32 },
+                3: { cellWidth: 59 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        pdf.setDrawColor(190);
+        pdf.setFillColor(248, 250, 249);
+        pdf.rect(margin, y, pageWidth - margin * 2, 26, 'FD');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8.2);
+        pdf.setTextColor(...palette.grnPrimary);
+        pdf.text('Work Performed / Completion Summary:', margin + 3, y + 5);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setTextColor(40);
+        pdf.text(req.workPerformed || req.notes || 'Service completed as ordered.', margin + 3, y + 11, { maxWidth: pageWidth - margin * 2 - 6 });
+        y += 32;
+
+        const finalTotal = getEffectiveRequestCost(req);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(11);
+        pdf.setTextColor(...palette.grnPrimary);
+        pdf.text(`Final Certified Invoice Amount: ${formatMoney(finalTotal, cfg.currency)}`, pageWidth - margin, y, { align: 'right' });
+        y += 10;
+
+        drawVoucherSignatures(pdf, [
+            { label: 'Technician / Vendor', stamp: req.technicianName || '' },
+            { label: 'Requesting Dept', stamp: req.createdByEmail ? req.createdByEmail.split('@')[0] : '' },
+            { label: 'Engineering / Verify', stamp: req.completedByEmail ? req.completedByEmail.split('@')[0] : '' },
+            { label: 'Finance / GM', stamp: '' }
+        ], y, palette, { withDateLine: true });
+        drawVoucherFooter(pdf, cfg, 'JCC');
+        saveJsPdfDocument(pdf, `JCC_${jccNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Job Completion Certificate (JCC) PDF downloaded!");
+    } catch (err) {
+        console.error('JCC PDF error:', err);
+        showNotification("Could not generate JCC PDF.", true);
+    }
+}
+
 export function downloadRequestVoucherPdf(requestId) {
     const req = (state.allRequestsCache || []).find(r => r.id === requestId);
     if (!req) {
         showNotification("Request details not found.", true);
         return;
+    }
+    if (isServiceRequest(req)) {
+        return req.status === 'Completed' ? downloadJccPdf(requestId) : downloadWoPdf(requestId);
     }
     const isPO = isPurchaseRequest(req);
     if (isPO) {
@@ -4318,12 +4616,14 @@ export function downloadReportCsv() {
         ];
 
         const rows = activeList.map(req => {
+            const isSvc = isServiceRequest(req);
             const isPO = isPurchaseRequest(req);
+            const isExt = isPO || isSvc;
             const date = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleDateString() : 'N/A';
-            const typeLabel = isPO ? 'Purchase Order' : 'Department Requisition';
+            const typeLabel = isSvc ? 'Service Order' : (isPO ? 'Purchase Order' : 'Department Requisition');
             const requestedBy = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
-            const vendorsList = isPO ? (extractRequestVendors(req).map(v => typeof v === 'string' ? v : v.name).join('; ') || '') : 'Central Store';
-            const pay = isPO ? computePaymentSummary(req) : null;
+            const vendorsList = isExt ? (extractRequestVendors(req).map(v => typeof v === 'string' ? v : v.name).join('; ') || '') : 'Central Store';
+            const pay = isExt ? computePaymentSummary(req) : null;
             const itemsSummary = (req.items || []).map(i => {
                 const vTag = (i.supplier || i.vendor) ? ` [${i.supplier || i.vendor}]` : '';
                 const origTag = i.originalRequestedQuantity && Number(i.originalRequestedQuantity) !== Number(i.quantity)
@@ -4585,22 +4885,26 @@ export async function handleSaveHotelSettings(e) {
  * Atomically reserves the next sequential PO-YYYY-NNNN / REQ-YYYY-NNNN number
  * inside Firestore and writes the new request document in the same transaction.
  */
-async function createRequestWithSequentialNumber(newRequest, isPO) {
+async function createRequestWithSequentialNumber(newRequest, typeOrIsPO) {
     const year = new Date().getFullYear();
-    const counterKey = isPO ? 'PO' : 'REQ';
+    const isSvc = typeOrIsPO === 'service' || typeOrIsPO === 'WO' || typeOrIsPO === 'Service Order';
+    const counterKey = isSvc ? 'WO' : (typeOrIsPO ? 'PO' : 'REQ');
     const counterRef = doc(state.db, 'counters', `requests_${year}`);
     const newReqRef = doc(collection(state.db, 'requests'));
     const requestNumber = await runTransaction(state.db, async (tx) => {
         const snap = await tx.get(counterRef);
         const prevPO = snap.exists() ? Math.max(0, Math.floor(Number(snap.data()?.PO || 0))) : 0;
         const prevREQ = snap.exists() ? Math.max(0, Math.floor(Number(snap.data()?.REQ || 0))) : 0;
+        const prevWO = snap.exists() ? Math.max(0, Math.floor(Number(snap.data()?.WO || 0))) : 0;
         const nextPO = counterKey === 'PO' ? prevPO + 1 : prevPO;
         const nextREQ = counterKey === 'REQ' ? prevREQ + 1 : prevREQ;
-        const nextSeq = counterKey === 'PO' ? nextPO : nextREQ;
-        const formatted = formatRequestNumber(isPO, year, nextSeq);
+        const nextWO = counterKey === 'WO' ? prevWO + 1 : prevWO;
+        const nextSeq = counterKey === 'WO' ? nextWO : (counterKey === 'PO' ? nextPO : nextREQ);
+        const formatted = formatRequestNumber(typeOrIsPO, year, nextSeq);
         tx.set(counterRef, {
             PO: nextPO,
             REQ: nextREQ,
+            WO: nextWO,
             year,
             updatedAt: serverTimestamp()
         }, { merge: true });
@@ -5132,8 +5436,10 @@ export async function handleNotificationClick(notifId, requestId) {
     if (requestId) {
         const req = (state.allRequestsCache || []).find(r => r.id === requestId);
         if (req) {
-            const isRequisition = !isPurchaseRequest(req);
+            const isSvc = isServiceRequest(req);
             const isPO = isPurchaseRequest(req);
+            const isExt = isPO || isSvc;
+            const isRequisition = !isExt;
             const isStoreIssueStaff = hasPermission(state.userRole, 'issue_store_stock');
             const isStoreReceiveStaff = hasPermission(state.userRole, 'receive_po_goods');
             const isPurchasingStaff = hasPermission(state.userRole, 'place_purchase_orders');
@@ -5144,21 +5450,27 @@ export async function handleNotificationClick(notifId, requestId) {
                 return;
             }
 
-            // 2. If PO is Ordered or Partially Received -> Open Receive Goods Modal for Storekeeper!
+            // 2a. If Service Order is Ordered -> Open Complete Service / JCC Modal!
+            if (isSvc && req.status === 'Ordered' && (req.createdBy === state.userId || hasPermission(state.userRole, 'complete_service_orders'))) {
+                showCompleteServiceModal(req);
+                return;
+            }
+
+            // 2b. If PO is Ordered or Partially Received -> Open Receive Goods Modal for Storekeeper!
             if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && isStoreReceiveStaff) {
                 showReceiveGoodsModal(req);
                 return;
             }
 
-            // 3. If PO is Approved -> Open Place Order Modal for Purchasing!
-            if (isPO && req.status === 'Approved' && isPurchasingStaff) {
+            // 3. If PO or Service Order is Approved -> Open Place Order Modal for Purchasing!
+            if (isExt && req.status === 'Approved' && isPurchasingStaff) {
                 showOrderPOModal(req);
                 return;
             }
 
             // 4. If request is Pending, Amendment Pending, or Qty Consent Pending (GM/override) -> Go to Approvals section!
             if (((req.status === 'Pending' || req.status === 'Amendment Pending') && canApproveRequest(state.userRole, req)) ||
-                (req.status === 'Qty Consent Pending' && isPO && hasPermission(state.userRole, 'override_qty_consent'))) {
+                (req.status === 'Qty Consent Pending' && isExt && hasPermission(state.userRole, 'override_qty_consent'))) {
                 showSection('approvals');
                 return;
             }

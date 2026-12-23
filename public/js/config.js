@@ -31,8 +31,33 @@ export const ROLES = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'G
 /** Request / Order types */
 export const REQUEST_TYPES = {
     REQUISITION: 'requisition',
-    PURCHASE: 'purchase'
+    PURCHASE: 'purchase',
+    SERVICE: 'service'
 };
+
+/** Service & Maintenance categories (Flow C — never touches Store stock) */
+export const SERVICE_CATEGORIES = [
+    'TV / Electronics Maintenance',
+    'IT / Printer Service',
+    'DSTV / TV Subscription',
+    'Elevator / Lift Service',
+    'Vehicle / Car Service',
+    'HVAC / Plumbing / Electrical',
+    'Generator / Power',
+    'Other Service Contract'
+];
+
+/** Service order engagement types */
+export const SERVICE_TYPES = [
+    'Repair / Breakdown',
+    'Preventive Maintenance',
+    'Recurring Subscription',
+    'Annual / Quarterly Contract',
+    'Outsourced Inspection'
+];
+
+/** Flow C: Service & Maintenance Work Order statuses */
+export const SERVICE_STATUSES = ['Pending', 'Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Completed', 'Rejected', 'Cancelled'];
 
 /** Active (non-terminal) request statuses kept live via bounded startup listeners */
 export const ACTIVE_WORKFLOW_STATUSES = [
@@ -179,14 +204,14 @@ export function computePaymentSummary(req = {}, refDate = new Date()) {
     return { grossTotal, creditNoteTotal, netPayable, paidAmount, balanceDue, paymentStatus, dueDate, isOverdue };
 }
 
-/** Purchase Order statuses eligible for Accounts Payable tracking (ordered, received, or issued). */
-export const AP_TRACKABLE_STATUSES = ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'];
+/** Purchase & Service Order statuses eligible for Accounts Payable tracking. */
+export const AP_TRACKABLE_STATUSES = ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued', 'Completed'];
 
 /**
- * Returns true when a request is a Purchase Order eligible for Accounts Payable payment tracking.
+ * Returns true when a request is an external order (Purchase Order or Service Order) eligible for AP payment tracking.
  */
 export function isApTrackablePO(req) {
-    return Boolean(req && isPurchaseRequest(req) && AP_TRACKABLE_STATUSES.includes(req.status));
+    return Boolean(req && isExternalOrder(req) && AP_TRACKABLE_STATUSES.includes(req.status));
 }
 
 /**
@@ -393,10 +418,12 @@ export function validateAttachmentFile(file, maxBytes = ATTACHMENT_MAX_BYTES) {
 }
 
 /**
- * Formats a sequential human-readable request or PO number (e.g. PO-2026-0001 / REQ-2026-0001).
+ * Formats a sequential human-readable number (PO-YYYY-NNNN, REQ-YYYY-NNNN, or WO-YYYY-NNNN).
  */
-export function formatRequestNumber(isPO, year, seq) {
-    const prefix = isPO ? 'PO' : 'REQ';
+export function formatRequestNumber(typeOrIsPO, year, seq) {
+    const prefix = (typeOrIsPO === 'service' || typeOrIsPO === 'WO' || typeOrIsPO === 'Service Order')
+        ? 'WO'
+        : (typeOrIsPO ? 'PO' : 'REQ');
     const y = String(year || new Date().getFullYear());
     const n = Math.max(1, Math.floor(Number(seq) || 1));
     return `${prefix}-${y}-${String(n).padStart(4, '0')}`;
@@ -414,7 +441,7 @@ export function getDisplayRequestRef(req) {
 }
 
 /** Terminal statuses eligible for archival. */
-export const ARCHIVABLE_STATUSES = ['Issued', 'Received', 'Rejected', 'Cancelled'];
+export const ARCHIVABLE_STATUSES = ['Issued', 'Received', 'Completed', 'Rejected', 'Cancelled'];
 
 /**
  * Returns true if a request is in a terminal state and not yet archived.
@@ -635,6 +662,7 @@ export const LEGACY_PERMISSION_FALLBACK = {
     place_purchase_orders: null,
     view_vendors: 'manage_vendors',
     upload_attachments: null,
+    complete_service_orders: null,
     view_all_low_stock: null,
     issue_store_stock: 'manage_inventory',
     receive_po_goods: 'manage_inventory',
@@ -669,6 +697,7 @@ export const AVAILABLE_PERMISSIONS = [
     { id: 'view_vendors', category: 'purchasing', level: 'Basic', scope: 'UI + DB', label: 'View Vendors & Suppliers Directory', desc: 'Read supplier profiles, TIN numbers, contact details, payment terms, and unpaid credit badges' },
     { id: 'manage_vendors', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Add, Edit & Manage Vendors', desc: 'Register new suppliers and update vendor contacts, terms, or active status' },
     { id: 'upload_attachments', category: 'purchasing', level: 'Basic', scope: 'UI + DB', label: 'Upload PO Invoices, Quotes & Receipts', desc: 'Attach Cloudinary PDF/image files or verified https:// document links inside PO details' },
+    { id: 'complete_service_orders', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Sign Off Service & Maintenance Orders (JCC)', desc: 'Complete ordered TV/printer/DSTV/lift/car service orders and issue Job Completion Certificates without altering store stock' },
 
     // Category 4: Store & Warehouse Operations
     { id: 'view_all_low_stock', category: 'inventory', level: 'Basic', scope: 'UI', label: 'View Hotel-Wide Low Stock Alerts', desc: 'See low-stock items across the entire Central Store (otherwise restricted to own department)' },
@@ -702,7 +731,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'General Manager': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept', 'cancel_any_request',
         'approve_requisitions', 'approve_requests', 'override_qty_consent',
-        'view_vendors', 'manage_vendors', 'upload_attachments',
+        'view_vendors', 'manage_vendors', 'upload_attachments', 'complete_service_orders',
         'view_all_low_stock',
         'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
         'view_audit_logs', 'archive_requests', 'manage_departments'
@@ -717,21 +746,21 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ],
     'Storekeeper': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
-        'view_vendors', 'upload_attachments',
+        'view_vendors', 'upload_attachments', 'complete_service_orders',
         'view_all_low_stock', 'manage_inventory', 'issue_store_stock', 'receive_po_goods',
         'manage_rtv', 'adjust_inventory_stock', 'delete_inventory_items',
         'view_audit_logs'
     ],
     'Store Keeper': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
-        'view_vendors', 'upload_attachments',
+        'view_vendors', 'upload_attachments', 'complete_service_orders',
         'view_all_low_stock', 'manage_inventory', 'issue_store_stock', 'receive_po_goods',
         'manage_rtv', 'adjust_inventory_stock', 'delete_inventory_items',
         'view_audit_logs'
     ],
     'Purchasing': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
-        'place_purchase_orders', 'view_vendors', 'manage_vendors', 'upload_attachments',
+        'place_purchase_orders', 'view_vendors', 'manage_vendors', 'upload_attachments', 'complete_service_orders',
         'view_all_low_stock',
         'view_reports', 'export_reports'
     ],
@@ -751,13 +780,30 @@ export const INVENTORY_ACCESS_PERMISSIONS = [
 ];
 
 /**
+ * Determines whether a request is a Service / Maintenance Work Order (Flow C — never modifies Store stock).
+ */
+export function isServiceRequest(req) {
+    if (!req) return false;
+    return req.requestType === REQUEST_TYPES.SERVICE ||
+           req.requestType === 'service' ||
+           req.requestType === 'Service Order';
+}
+
+/**
+ * Determines whether a given request is an external vendor order (Flow B PO or Flow C Service Order).
+ */
+export function isExternalOrder(req) {
+    return isPurchaseRequest(req) || isServiceRequest(req);
+}
+
+/**
  * Determines whether a given request is a Purchase Order (Flow B) or Requisition (Flow A).
- * Explicit 'Requisition' requestType takes precedence even when requested by Store or Purchasing staff.
+ * Service Orders (Flow C) explicitly return false so they never mix with Store inventory or GRN.
  * @param {Object} req Request document data
  * @returns {boolean} True if purchase request / PO
  */
 export function isPurchaseRequest(req) {
-    if (!req) return false;
+    if (!req || isServiceRequest(req)) return false;
     if (req.requestType === REQUEST_TYPES.PURCHASE ||
         req.requestType === 'purchase' ||
         req.requestType === 'Purchase Order') {
@@ -826,11 +872,11 @@ export function isSafeLogoDataUrl(val) {
     return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(val);
 }
 
-/** Formats a linked voucher code (SRV, SIV, PR, PO, GRN) from sequential requestNumber or doc ID */
+/** Formats a linked voucher code (SRV, SIV, PR, PO, GRN, WO, JCC) from sequential requestNumber or doc ID */
 export function getDisplayVoucherCode(req, kind = '') {
     const rawNum = String(req?.requestNumber || '').trim();
     const k = String(kind || '').trim().toUpperCase();
-    const m = rawNum.match(/^(PO|REQ|SRV|SIV|PR|GRN)-(\d{4}-\d+)$/i);
+    const m = rawNum.match(/^(PO|REQ|SRV|SIV|PR|GRN|WO|JCC)-(\d{4}-\d+)$/i);
     if (m) {
         return `${k || m[1].toUpperCase()}-${m[2]}`;
     }
@@ -881,10 +927,10 @@ export function computeGrnFinancials(req = {}) {
 }
 
 /** Request statuses considered approved / committed for budgets and purchasing metrics */
-export const COMMITTED_STATUSES = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received'];
+export const COMMITTED_STATUSES = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Completed'];
 
-/** All lifecycle statuses across Flow A and Flow B */
-export const ALL_REQUEST_STATUSES = ['Pending', 'Qty Consent Pending', 'Amendment Pending', 'Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Rejected', 'Cancelled'];
+/** All lifecycle statuses across Flow A, Flow B, and Flow C */
+export const ALL_REQUEST_STATUSES = ['Pending', 'Qty Consent Pending', 'Amendment Pending', 'Approved', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received', 'Completed', 'Rejected', 'Cancelled'];
 
 /**
  * Returns the true financial value of a request (actual invoiced total if received/amended, else totalCost).
@@ -912,14 +958,53 @@ export function isStoreRestockPO(req) {
  */
 export function isBudgetCountableRequest(req, settings = {}) {
     if (!req || !COMMITTED_STATUSES.includes(req.status)) return false;
-    const isPO = isPurchaseRequest(req);
-    if (settings && settings.budgetIncludeRequisitions === false && !isPO) {
+    const isExt = isExternalOrder(req);
+    if (settings && settings.budgetIncludeRequisitions === false && !isExt) {
         return false;
     }
-    if (isPO && settings && settings.budgetExcludeStoreRestock !== false && isStoreRestockPO(req)) {
+    if (isPurchaseRequest(req) && settings && settings.budgetExcludeStoreRestock !== false && isStoreRestockPO(req)) {
         return false;
     }
     return true;
+}
+
+/**
+ * Finds Service / Maintenance Orders with nextServiceDue overdue or approaching within withinDays.
+ * Zero extra Firestore reads — runs purely over cached requests.
+ */
+export function computeUpcomingServiceRenewals(requests = [], { withinDays = 30, refDate = new Date() } = {}) {
+    const todayIso = getLocalDateIsoString(refDate);
+    const todayMs = new Date(`${todayIso}T00:00:00`).getTime();
+    const out = [];
+    const seen = new Set();
+    for (const req of (Array.isArray(requests) ? requests : [])) {
+        if (!req || !isServiceRequest(req)) continue;
+        if (['Rejected', 'Cancelled'].includes(req.status) || req.archived === true) continue;
+        const due = String(req.nextServiceDue || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) continue;
+        const key = req.id || `${req.assetReference || ''}-${due}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const dueMs = new Date(`${due}T00:00:00`).getTime();
+        if (Number.isNaN(dueMs)) continue;
+        const daysUntilDue = Math.round((dueMs - todayMs) / 86400000);
+        if (daysUntilDue <= withinDays) {
+            out.push({
+                id: req.id,
+                ref: getDisplayRequestRef(req),
+                serviceCategory: req.serviceCategory || 'Service',
+                serviceType: req.serviceType || 'Maintenance',
+                assetReference: req.assetReference || req.items?.[0]?.name || 'Asset',
+                department: req.department || '',
+                supplier: req.supplier || '',
+                nextServiceDue: due,
+                nextMileage: req.nextMileage || '',
+                daysUntilDue,
+                isOverdue: daysUntilDue < 0
+            });
+        }
+    }
+    return out.sort((a, b) => a.daysUntilDue - b.daysUntilDue);
 }
 
 /**
@@ -1635,7 +1720,9 @@ export function computeMonthlyBudgetSpendMap(requests = [], hotelSettings = {}) 
  * or resubmit rejected/cancelled orders while forcing a fresh Required By Date.
  */
 export function buildDuplicateRequestDraft(req = {}, { currentUserDepartment = '', canOverrideDept = false } = {}) {
+    const isSvc = isServiceRequest(req);
     const isPO = isPurchaseRequest(req);
+    const isExt = isPO || isSvc;
     const reqDept = String(req?.department || '').trim();
     const fallbackDept = String(currentUserDepartment || reqDept || 'Other').trim();
     const department = canOverrideDept && reqDept ? reqDept : fallbackDept;
@@ -1646,22 +1733,26 @@ export function buildDuplicateRequestDraft(req = {}, { currentUserDepartment = '
             itemCode: String(it?.itemCode || '').trim(),
             specification: String(it?.specification || '').trim(),
             quantity: Math.max(0.01, Number(it?.originalRequestedQuantity ?? it?.quantity ?? 1) || 1),
-            unit: String(it?.unit || 'Pcs').trim() || 'Pcs',
+            unit: String(it?.unit || (isSvc ? 'Service' : 'Pcs')).trim() || (isSvc ? 'Service' : 'Pcs'),
             price: Number(it?.estimatedPrice ?? it?.price ?? 0) || 0,
-            priceUnknown: isPO && Boolean(it?.priceUnknown)
+            priceUnknown: isExt && Boolean(it?.priceUnknown)
         }))
         .filter(it => it.name);
     return {
-        requestType: isPO ? 'Purchase Order' : 'Requisition',
+        requestType: isSvc ? 'Service Order' : (isPO ? 'Purchase Order' : 'Requisition'),
         department,
         shouldOverrideDept: Boolean(canOverrideDept && reqDept && reqDept !== currentUserDepartment),
         priority: ['Normal', 'High', 'Urgent'].includes(req?.priority) ? req.priority : 'Normal',
         purpose: String(req?.purpose || '').trim(),
         notes: String(req?.notes || '').trim(),
         forDepartmentUse: isPO ? Boolean(req?.forDepartmentUse !== false) : true,
-        taxIncluded: isPO ? (req?.taxIncluded !== false) : false,
-        taxRate: isPO ? (Number(req?.taxRate || 0) > 0 ? Number(req.taxRate) : 15) : 0,
-        discountAmount: isPO ? Math.max(0, Number(req?.discountAmount || 0)) : 0,
+        taxIncluded: isExt ? (req?.taxIncluded !== false) : false,
+        taxRate: isExt ? (Number(req?.taxRate || 0) > 0 ? Number(req.taxRate) : 15) : 0,
+        discountAmount: isExt ? Math.max(0, Number(req?.discountAmount || 0)) : 0,
+        serviceCategory: isSvc ? String(req?.serviceCategory || SERVICE_CATEGORIES[0]) : '',
+        serviceType: isSvc ? String(req?.serviceType || SERVICE_TYPES[0]) : '',
+        assetReference: isSvc ? String(req?.assetReference || '') : '',
+        currentMileage: isSvc ? String(req?.nextMileage || req?.currentMileage || '') : '',
         items
     };
 }
@@ -1674,13 +1765,14 @@ export function computeBudgetImpact({ req, budgets = [], requests = [], hotelSet
         return { hasBudget: false };
     }
     const isPO = isPurchaseRequest(req);
+    const isExt = isExternalOrder(req);
     if (isPO && hotelSettings && hotelSettings.budgetExcludeStoreRestock !== false && isStoreRestockPO(req)) {
         return { hasBudget: false, excludedAsStoreRestock: true };
     }
     if (!Array.isArray(budgets) || budgets.length === 0) {
         return { hasBudget: false };
     }
-    if (hotelSettings && hotelSettings.budgetIncludeRequisitions === false && !isPO) {
+    if (hotelSettings && hotelSettings.budgetIncludeRequisitions === false && !isExt) {
         return { hasBudget: false };
     }
     const reqDate = req.createdAt?.toDate
@@ -1798,17 +1890,19 @@ function resolveRequestDateMs(req) {
 export function computeReportAnalytics(requests = []) {
     const list = Array.isArray(requests) ? requests : [];
     const committedSet = new Set(COMMITTED_STATUSES);
-    const completedSet = new Set(['Received', 'Issued']);
+    const completedSet = new Set(['Received', 'Issued', 'Completed']);
     const pendingSet = new Set(['Pending', 'Qty Consent Pending', 'Amendment Pending']);
 
     let purchaseCount = 0;
     let storeCount = 0;
+    let serviceCount = 0;
     let pendingCount = 0;
     let completedCount = 0;
     let rejectedOrCancelledCount = 0;
     let shortageCount = 0;
     let poCommittedSpend = 0;
     let storeCommittedSpend = 0;
+    let serviceCommittedSpend = 0;
     let poEstimatedOnCommitted = 0;
     let totalItemLines = 0;
 
@@ -1818,7 +1912,9 @@ export function computeReportAnalytics(requests = []) {
 
     for (const req of list) {
         if (!req) continue;
+        const isSvc = isServiceRequest(req);
         const isPO = isPurchaseRequest(req);
+        const isExt = isPO || isSvc;
         const isCommitted = committedSet.has(req.status);
         const isCompleted = completedSet.has(req.status);
         const isTerminalRejected = req.status === 'Rejected' || req.status === 'Cancelled';
@@ -1827,7 +1923,8 @@ export function computeReportAnalytics(requests = []) {
             ? Number(req.estimatedTotalCost || 0)
             : cost;
 
-        if (isPO) purchaseCount += 1;
+        if (isSvc) serviceCount += 1;
+        else if (isPO) purchaseCount += 1;
         else storeCount += 1;
         if (pendingSet.has(req.status)) pendingCount += 1;
         if (isCompleted) completedCount += 1;
@@ -1838,7 +1935,10 @@ export function computeReportAnalytics(requests = []) {
         totalItemLines += items.length;
 
         if (isCommitted) {
-            if (isPO) {
+            if (isSvc) {
+                serviceCommittedSpend += cost;
+                poEstimatedOnCommitted += estimated;
+            } else if (isPO) {
                 poCommittedSpend += cost;
                 poEstimatedOnCommitted += estimated;
             } else {
@@ -1861,18 +1961,25 @@ export function computeReportAnalytics(requests = []) {
             count: 0,
             poCount: 0,
             storeCount: 0,
+            serviceCount: 0,
             poCommitted: 0,
             storeCommitted: 0,
+            serviceCommitted: 0,
             estimated: 0,
             variance: 0,
             completedCount: 0
         };
         pEntry.count += 1;
-        if (isPO) pEntry.poCount += 1;
+        if (isSvc) pEntry.serviceCount += 1;
+        else if (isPO) pEntry.poCount += 1;
         else pEntry.storeCount += 1;
         if (isCompleted) pEntry.completedCount += 1;
         if (isCommitted) {
-            if (isPO) {
+            if (isSvc) {
+                pEntry.serviceCommitted += cost;
+                pEntry.estimated += estimated;
+                pEntry.variance += (cost - estimated);
+            } else if (isPO) {
                 pEntry.poCommitted += cost;
                 pEntry.estimated += estimated;
                 pEntry.variance += (cost - estimated);
@@ -1889,22 +1996,26 @@ export function computeReportAnalytics(requests = []) {
             count: 0,
             poCount: 0,
             storeCount: 0,
+            serviceCount: 0,
             poSpend: 0,
             storeSpend: 0,
+            serviceSpend: 0,
             committedTotal: 0
         };
         dEntry.count += 1;
-        if (isPO) dEntry.poCount += 1;
+        if (isSvc) dEntry.serviceCount += 1;
+        else if (isPO) dEntry.poCount += 1;
         else dEntry.storeCount += 1;
         if (isCommitted) {
-            if (isPO) dEntry.poSpend += cost;
+            if (isSvc) dEntry.serviceSpend += cost;
+            else if (isPO) dEntry.poSpend += cost;
             else dEntry.storeSpend += cost;
             dEntry.committedTotal += cost;
         }
         deptMap.set(deptName, dEntry);
 
-        // Vendor rollup (Purchase Orders in committed statuses, pro-rating tax/discount across active items)
-        if (isPO && isCommitted) {
+        // Vendor rollup (Purchase & Service Orders in committed statuses, pro-rating tax/discount across active items)
+        if (isExt && isCommitted) {
             const activeItems = items.filter(it => !it?.rejectedByApprover);
             const rawItemSum = activeItems.reduce((sum, it) => {
                 const qty = Number(it.quantity || 0);
@@ -1936,8 +2047,9 @@ export function computeReportAnalytics(requests = []) {
         }
     }
 
-    const totalCommittedSpend = roundQty(poCommittedSpend + storeCommittedSpend, 2);
-    const varianceAmount = roundQty(poCommittedSpend - poEstimatedOnCommitted, 2);
+    const externalCommittedTotal = roundQty(poCommittedSpend + serviceCommittedSpend, 2);
+    const totalCommittedSpend = roundQty(externalCommittedTotal + storeCommittedSpend, 2);
+    const varianceAmount = roundQty(externalCommittedTotal - poEstimatedOnCommitted, 2);
     const variancePct = poEstimatedOnCommitted > 0
         ? roundQty((varianceAmount / poEstimatedOnCommitted) * 100, 1)
         : 0;
@@ -1951,9 +2063,10 @@ export function computeReportAnalytics(requests = []) {
             ...p,
             poCommitted: roundQty(p.poCommitted, 2),
             storeCommitted: roundQty(p.storeCommitted, 2),
+            serviceCommitted: roundQty(p.serviceCommitted, 2),
             estimated: roundQty(p.estimated, 2),
             variance: roundQty(p.variance, 2),
-            totalCommitted: roundQty(p.poCommitted + p.storeCommitted, 2)
+            totalCommitted: roundQty(p.poCommitted + p.storeCommitted + p.serviceCommitted, 2)
         }))
         .sort((a, b) => b.period.localeCompare(a.period));
 
@@ -1962,6 +2075,7 @@ export function computeReportAnalytics(requests = []) {
             ...d,
             poSpend: roundQty(d.poSpend, 2),
             storeSpend: roundQty(d.storeSpend, 2),
+            serviceSpend: roundQty(d.serviceSpend, 2),
             committedTotal: roundQty(d.committedTotal, 2),
             sharePct: totalCommittedSpend > 0 ? roundQty((d.committedTotal / totalCommittedSpend) * 100, 1) : 0
         }))
@@ -1973,7 +2087,7 @@ export function computeReportAnalytics(requests = []) {
             poCount: v.poIds.size,
             itemCount: v.itemCount,
             committedSpend: roundQty(v.committedSpend, 2),
-            sharePct: poCommittedSpend > 0 ? roundQty((v.committedSpend / poCommittedSpend) * 100, 1) : 0
+            sharePct: externalCommittedTotal > 0 ? roundQty((v.committedSpend / externalCommittedTotal) * 100, 1) : 0
         }))
         .sort((a, b) => b.committedSpend - a.committedSpend || b.poCount - a.poCount);
 
@@ -1981,6 +2095,7 @@ export function computeReportAnalytics(requests = []) {
         totalCount: list.length,
         purchaseCount,
         storeCount,
+        serviceCount,
         pendingCount,
         completedCount,
         rejectedOrCancelledCount,
@@ -1988,6 +2103,7 @@ export function computeReportAnalytics(requests = []) {
         totalItemLines,
         poCommittedSpend: roundQty(poCommittedSpend, 2),
         storeCommittedSpend: roundQty(storeCommittedSpend, 2),
+        serviceCommittedSpend: roundQty(serviceCommittedSpend, 2),
         totalCommittedSpend,
         poEstimatedOnCommitted: roundQty(poEstimatedOnCommitted, 2),
         varianceAmount,

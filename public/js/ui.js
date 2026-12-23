@@ -3,13 +3,14 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.18.0';
-import { doc, getDoc } from './firebase.js?v=3.18.0';
+import state from './state.js?v=3.19.0';
+import { doc, getDoc } from './firebase.js?v=3.19.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
+    SERVICE_CATEGORIES, SERVICE_TYPES, computeUpcomingServiceRenewals,
     SPARK_QUERY_LIMITS,
-    getUnitConversionFactor, isPurchaseRequest, isStoreRestockPO, normalizeRole,
+    getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, isStoreRestockPO, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
     computeMonthlyBudgetSpendMap, buildDuplicateRequestDraft,
@@ -24,10 +25,10 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.18.0';
+} from './config.js?v=3.19.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
-    if (!req || !isPurchaseRequest(req)) return '';
+    if (!req || !isExternalOrder(req)) return '';
     const isCredit = Boolean(req.isCreditPurchase) || isCreditPaymentTerm(req.paymentTerms);
     if (!isCredit) return '';
     const summary = paySummary || (isApTrackablePO(req) ? computePaymentSummary(req) : null);
@@ -130,6 +131,58 @@ export function renderUnpaidCreditsBanner(requests = state.allRequestsCache || [
             </div>
             <div class="flex flex-wrap gap-1.5 mt-2.5">${topChips}</div>
             ${moreBlock}
+        </div>
+    `;
+    if (dashEl) { dashEl.innerHTML = html; dashEl.classList.remove('hidden'); }
+    if (ordersEl) { ordersEl.innerHTML = html; ordersEl.classList.remove('hidden'); }
+}
+
+/**
+ * Renders upcoming & overdue Service / Maintenance renewals (DSTV, Lift AMC, Car, TV, Printer).
+ * Runs purely in memory over cached requests (zero extra Firestore reads).
+ */
+export function renderServiceRenewalsBanner(requests = state.allRequestsCache || []) {
+    const dashEl = document.getElementById('service-renewals-banner');
+    const ordersEl = document.getElementById('my-requests-renewals-banner');
+    if (!dashEl && !ordersEl) return;
+
+    const renewals = computeUpcomingServiceRenewals(requests, { withinDays: 30 });
+    const visible = canUserViewAllRequests(state.userRole)
+        ? renewals
+        : renewals.filter(r => !r.department || r.department === state.userDepartment);
+    if (visible.length === 0) {
+        if (dashEl) { dashEl.classList.add('hidden'); dashEl.innerHTML = ''; }
+        if (ordersEl) { ordersEl.classList.add('hidden'); ordersEl.innerHTML = ''; }
+        return;
+    }
+
+    const overdueCount = visible.filter(r => r.isOverdue).length;
+    const wrapCls = overdueCount > 0
+        ? 'bg-indigo-50 dark:bg-indigo-950/35 border-indigo-400 dark:border-indigo-700 text-indigo-950 dark:text-indigo-100'
+        : 'bg-sky-50 dark:bg-sky-950/30 border-sky-300 dark:border-sky-700 text-sky-950 dark:text-sky-100';
+
+    const chips = visible.slice(0, 5).map(r => {
+        const dueBadge = r.isOverdue
+            ? `<span class="text-rose-600 dark:text-rose-400 font-bold">OVERDUE ${Math.abs(r.daysUntilDue)}d</span>`
+            : `<span class="text-amber-700 dark:text-amber-300 font-semibold">${r.daysUntilDue === 0 ? 'DUE TODAY' : `In ${r.daysUntilDue}d`}</span>`;
+        return `<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-white/90 dark:bg-gray-800 text-[11px] shadow-sm">
+            <button type="button" class="view-request-btn font-semibold hover:underline flex items-center gap-1" data-id="${escapeHtml(r.id)}" title="Open service order">
+                <i class="fas fa-tools text-indigo-500"></i>
+                <span class="truncate max-w-[140px]">${escapeHtml(r.assetReference)}</span>
+                <span class="text-gray-400">(${escapeHtml(r.serviceCategory.split('/')[0].trim())})</span>
+            </button>
+            ${dueBadge}
+            ${hasPermission(state.userRole, 'create_request') ? `<button type="button" class="renew-service-btn ml-1 px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold" data-id="${escapeHtml(r.id)}" title="Create next renewal / service work order">Renew</button>` : ''}
+        </div>`;
+    }).join('');
+
+    const html = `
+        <div class="rounded-xl border-2 p-3.5 sm:p-4 shadow-sm ${wrapCls}">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold">
+                <span class="flex items-center gap-2"><i class="fas fa-calendar-check text-indigo-600 dark:text-indigo-400"></i>Upcoming Service &amp; Subscription Renewals (${visible.length})${overdueCount > 0 ? ` <span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">${overdueCount} OVERDUE</span>` : ''}</span>
+                <span class="text-[11px] font-normal opacity-80">Next 30 days (DSTV, Lift, Car, Printer, TV)</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 mt-2.5">${chips}</div>
         </div>
     `;
     if (dashEl) { dashEl.innerHTML = html; dashEl.classList.remove('hidden'); }
@@ -323,6 +376,10 @@ export function getStatusBadge(status) {
             classes: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700',
             icon: 'fa-check-double'
         },
+        'Completed': {
+            classes: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700',
+            icon: 'fa-clipboard-check'
+        },
         'Partially Received': {
             classes: 'bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200 border border-sky-300 dark:border-sky-700',
             icon: 'fa-dolly-flatbed'
@@ -394,21 +451,21 @@ export function hasAnyApprovalPermission(role) {
  */
 export function canApproveRequest(role, req) {
     if (!req) return false;
-    return isPurchaseRequest(req)
+    return isExternalOrder(req)
         ? hasPermission(role, 'approve_requests')
         : hasPermission(role, 'approve_requisitions');
 }
 
 /**
  * Returns true if a request belongs in the signed-in user's Approvals queue and badge count
- * (includes Pending, Amendment Pending, and Qty Consent Pending POs for roles with override_qty_consent).
+ * (includes Pending, Amendment Pending, and Qty Consent Pending POs/WOs for roles with override_qty_consent).
  */
 export function isRequestInApprovalsQueue(role, req) {
     if (!req) return false;
     if (req.status === 'Pending' || req.status === 'Amendment Pending') {
         return canApproveRequest(role, req);
     }
-    if (req.status === 'Qty Consent Pending' && isPurchaseRequest(req)) {
+    if (req.status === 'Qty Consent Pending' && isExternalOrder(req)) {
         return hasPermission(role, 'override_qty_consent');
     }
     return false;
@@ -1587,7 +1644,7 @@ export function getOpenReservedRequisitionQty(invItem, excludeReqId = null) {
     const targetName = norm(invItem.name);
     let totalReserved = 0;
     for (const r of (state.allRequestsCache || [])) {
-        if (!r || r.id === excludeReqId || isPurchaseRequest(r)) continue;
+        if (!r || r.id === excludeReqId || isExternalOrder(r)) continue;
         if (!['Pending', 'Approved', 'Partially Issued'].includes(r.status)) continue;
         for (const it of (r.items || [])) {
             const matchedById = it.itemId && invItem.id && it.itemId === invItem.id;
@@ -3039,6 +3096,91 @@ export function hideReceiveGoodsModal() {
 }
 
 // ============================================================================
+// Modals — Flow C: Complete Service / Maintenance Order (JCC — ZERO Store Stock)
+// ============================================================================
+
+export function showCompleteServiceModal(req) {
+    const modal = document.getElementById('complete-service-modal');
+    if (!modal || !req) return;
+    const cfg = getHotelSettings();
+    const todayIso = getLocalDateIsoString();
+    const currentTotal = getEffectiveRequestCost(req);
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-xl mx-4 max-h-[90vh] flex flex-col overflow-hidden">
+            <div class="p-5 bg-indigo-700 text-white flex justify-between items-center">
+                <div>
+                    <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-tools"></i>Complete Service / Issue JCC</h3>
+                    <p class="text-xs text-indigo-100 mt-0.5">${escapeHtml(getDisplayRequestRef(req))} — ${escapeHtml(req.serviceCategory || 'Service Order')} (No Store Stock Impact)</p>
+                </div>
+                <button type="button" id="close-complete-service-modal-btn" class="text-white/80 hover:text-white" aria-label="Close modal"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <form id="complete-service-form" class="p-5 space-y-3.5 overflow-y-auto flex-1 text-xs">
+                <input type="hidden" id="svc-complete-id" value="${escapeHtml(req.id)}">
+                <div class="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 grid grid-cols-2 gap-2">
+                    <div><span class="text-gray-500 block">Asset / Ref</span><strong class="text-gray-900 dark:text-gray-100">${escapeHtml(req.assetReference || 'N/A')}</strong></div>
+                    <div><span class="text-gray-500 block">Vendor / Provider</span><strong class="text-gray-900 dark:text-gray-100">${escapeHtml(req.supplier || 'Vendor')}</strong></div>
+                    <div><span class="text-gray-500 block">Service Type</span><strong class="text-gray-900 dark:text-gray-100">${escapeHtml(req.serviceType || 'Maintenance')}</strong></div>
+                    <div><span class="text-gray-500 block">Quoted Total</span><strong class="text-indigo-700 dark:text-indigo-300">${money(currentTotal)}</strong></div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="svc-completion-date" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Completion Date *</label>
+                        <input type="date" id="svc-completion-date" value="${escapeHtml(todayIso)}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label for="svc-technician-name" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Technician / Company Rep *</label>
+                        <input type="text" id="svc-technician-name" value="${escapeHtml(req.supplier || '')}" required placeholder="e.g. Dawit Bekele / Kone Tech" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                </div>
+                <div>
+                    <label for="svc-work-performed" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Work Performed / Summary *</label>
+                    <textarea id="svc-work-performed" rows="3" required placeholder="e.g. Replaced TV power board & tested HDMI; or Renewed DSTV Premium package for 1 month..." class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"></textarea>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="svc-actual-cost" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Final Invoice Amount (${escapeHtml(cfg.currency)}) *</label>
+                        <input type="number" step="0.01" min="0" id="svc-actual-cost" value="${currentTotal.toFixed(2)}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 text-right font-bold">
+                    </div>
+                    <div>
+                        <label for="svc-invoice-ref" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Invoice / Receipt / Job Card #</label>
+                        <input type="text" id="svc-invoice-ref" placeholder="e.g. INV-8841 or DSTV-TXN-22" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="svc-next-due" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Next Service / Subscription Renewal Date</label>
+                        <input type="date" id="svc-next-due" value="${escapeHtml(req.nextServiceDue || '')}" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label for="svc-next-mileage" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Next Mileage / Meter (Optional)</label>
+                        <input type="text" id="svc-next-mileage" placeholder="e.g. 55,000 km" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                </div>
+                <div>
+                    <label for="svc-warranty-note" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Warranty / Spare Parts Note (Optional)</label>
+                    <input type="text" id="svc-warranty-note" placeholder="e.g. 3-month parts warranty; oil filter changed" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-complete-service-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md font-bold shadow"><i class="fas fa-check-circle mr-1.5"></i>Sign Off &amp; Complete</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-complete-service-modal-btn')?.addEventListener('click', hideCompleteServiceModal);
+    document.getElementById('cancel-complete-service-modal-btn')?.addEventListener('click', hideCompleteServiceModal);
+}
+
+export function hideCompleteServiceModal() {
+    const modal = document.getElementById('complete-service-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+// ============================================================================
 // Modals — Stock Movements / Audit History
 // ============================================================================
 
@@ -3288,17 +3430,21 @@ export function hideConfirmModal() {
 
 export function showRequestDetailsModal(req) {
     const modal = document.getElementById('request-details-modal');
+    const isSvc = isServiceRequest(req);
     const isPO = isPurchaseRequest(req);
+    const isExt = isPO || isSvc;
     const effectiveTotal = getEffectiveRequestCost(req);
     const origEstimate = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
         ? Number(req.estimatedTotalCost)
         : Number(req.totalCost || 0);
     const hasPriceVariance = Math.abs(effectiveTotal - origEstimate) > 0.01;
-    const vendors = isPO ? extractRequestVendors(req) : [];
+    const vendors = isExt ? extractRequestVendors(req) : [];
 
-    const typeBadge = isPO
-        ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (Stock In)</span>'
-        : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Department Requisition (Stock Out)</span>';
+    const typeBadge = isSvc
+        ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700"><i class="fas fa-tools mr-1"></i>Service / Maintenance (Flow C)</span>'
+        : (isPO
+            ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fas fa-truck-loading mr-1"></i>Purchase Order (Stock In)</span>'
+            : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700"><i class="fas fa-hand-holding-box mr-1"></i>Department Requisition (Stock Out)</span>');
 
     const itemsRows = (req.items || []).map(i => {
         const isNotBought = Boolean(i.notPurchased);
@@ -3307,16 +3453,18 @@ export function showRequestDetailsModal(req) {
         const issuedNote = isPO && Number(i.issuedQuantity || 0) > 0 ? ` • Issued: ${i.issuedQuantity}` : '';
         const progressText = isNotBought
             ? 'Not Bought (Skipped)'
-            : (isPO
-                ? `Recv: ${i.receivedQuantity || 0} / ${i.quantity}${dmgNote}${issuedNote}`
-                : `Issued: ${i.issuedQuantity || 0} / ${i.quantity}`);
-        const activePrice = Number((isPO && i.actualPrice > 0) ? i.actualPrice : (i.price || 0));
+            : (isSvc
+                ? (req.status === 'Completed' ? 'Completed' : (req.status === 'Ordered' ? 'In Progress' : req.status))
+                : (isPO
+                    ? `Recv: ${i.receivedQuantity || 0} / ${i.quantity}${dmgNote}${issuedNote}`
+                    : `Issued: ${i.issuedQuantity || 0} / ${i.quantity}`));
+        const activePrice = Number((isExt && i.actualPrice > 0) ? i.actualPrice : (i.price || 0));
         const isUnknownPrice = Boolean(i.priceUnknown) && activePrice <= 0;
         const estPrice = i.estimatedPrice !== undefined && i.estimatedPrice !== null ? Number(i.estimatedPrice) : null;
         const estSubHtml = (!isNotBought && estPrice !== null && Math.abs(estPrice - activePrice) > 0.01)
             ? `<div class="text-[10px] text-gray-400 line-through">${money(estPrice)}</div>`
             : '';
-        const vendorLine = !isNotBought && isPO && i.supplier
+        const vendorLine = !isNotBought && isExt && i.supplier
             ? `<div class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">${escapeHtml(i.supplier)}</div>`
             : '';
         const codeTag = i.itemCode ? `<span class="font-mono text-[10px] text-gray-400 mr-1">[${escapeHtml(i.itemCode)}]</span>` : '';
@@ -3349,21 +3497,29 @@ export function showRequestDetailsModal(req) {
                <i class="fas fa-clipboard-check mr-1"></i>GRN
            </button>`
         : '';
-    const officialVoucherBtnsHtml = isPO
-        ? `<button type="button" class="download-pr-pdf-btn px-3 py-2 border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Purchase Requisition Voucher (PR)">
-               <i class="fas fa-file-alt mr-1"></i>PR PDF
+    const officialVoucherBtnsHtml = isSvc
+        ? `<button type="button" class="download-wo-pdf-btn px-3 py-2 border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Work Order Voucher (WO)">
+               <i class="fas fa-tools mr-1"></i>WO PDF
            </button>
-           ${!['Pending', 'Rejected', 'Cancelled'].includes(req.status) ? `
-           <button type="button" class="download-po-pdf-btn px-3 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Official Purchase Order Voucher (PO)">
-               <i class="fas fa-file-invoice mr-1"></i>PO PDF
+           ${req.status === 'Completed' ? `
+           <button type="button" class="download-jcc-pdf-btn px-3 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Job Completion Certificate (JCC)">
+               <i class="fas fa-certificate mr-1"></i>JCC PDF
            </button>` : ''}`
-        : `<button type="button" class="download-srv-pdf-btn px-3 py-2 border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-blue-800 dark:text-blue-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Requisition Voucher (SRV)">
-               <i class="fas fa-file-alt mr-1"></i>SRV PDF
-           </button>
-           ${['Partially Issued', 'Issued'].includes(req.status) ? `
-           <button type="button" class="download-siv-pdf-btn px-3 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Issue Voucher (SIV)">
-               <i class="fas fa-dolly mr-1"></i>SIV PDF
-           </button>` : ''}`;
+        : (isPO
+            ? `<button type="button" class="download-pr-pdf-btn px-3 py-2 border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Purchase Requisition Voucher (PR)">
+                   <i class="fas fa-file-alt mr-1"></i>PR PDF
+               </button>
+               ${!['Pending', 'Rejected', 'Cancelled'].includes(req.status) ? `
+               <button type="button" class="download-po-pdf-btn px-3 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Official Purchase Order Voucher (PO)">
+                   <i class="fas fa-file-invoice mr-1"></i>PO PDF
+               </button>` : ''}`
+            : `<button type="button" class="download-srv-pdf-btn px-3 py-2 border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-blue-800 dark:text-blue-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Requisition Voucher (SRV)">
+                   <i class="fas fa-file-alt mr-1"></i>SRV PDF
+               </button>
+               ${['Partially Issued', 'Issued'].includes(req.status) ? `
+               <button type="button" class="download-siv-pdf-btn px-3 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Issue Voucher (SIV)">
+                   <i class="fas fa-dolly mr-1"></i>SIV PDF
+               </button>` : ''}`);
 
     const amendmentsList = Array.isArray(req.amendments) && req.amendments.length > 0
         ? `<div class="bg-amber-50/70 dark:bg-amber-950/20 p-3 rounded-lg border border-amber-200 dark:border-amber-800 text-xs space-y-1">
@@ -3386,7 +3542,7 @@ export function showRequestDetailsModal(req) {
     const canRecordRtv = isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status) &&
         hasPermission(state.userRole, 'manage_rtv') &&
         (req.items || []).some(it => Number(it.receivedQuantity || 0) > Number(it.returnedQuantity || 0));
-    const canAddAttachment = isPO && hasPermission(state.userRole, 'upload_attachments');
+    const canAddAttachment = isExt && hasPermission(state.userRole, 'upload_attachments');
 
     const apPaymentBox = showApBox ? `
         <div class="bg-slate-50 dark:bg-gray-750 p-3.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs space-y-2">
@@ -3424,7 +3580,7 @@ export function showRequestDetailsModal(req) {
     const safeAttachments = Array.isArray(req.attachments)
         ? req.attachments.filter(a => validateSafeAttachmentUrl(a?.url).valid)
         : [];
-    const attachmentsBox = (isPO && (safeAttachments.length > 0 || canAddAttachment)) ? `
+    const attachmentsBox = (isExt && (safeAttachments.length > 0 || canAddAttachment)) ? `
         <div class="bg-indigo-50/60 dark:bg-indigo-950/20 p-3 rounded-lg border border-indigo-200 dark:border-indigo-800/60 text-xs space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="font-bold text-indigo-900 dark:text-indigo-200"><i class="fas fa-paperclip mr-1.5"></i>Invoices, Receipts &amp; Quotes (${safeAttachments.length})</div>
@@ -3438,10 +3594,12 @@ export function showRequestDetailsModal(req) {
         </div>` : '';
 
     let actionBtnHtml = '';
-    if (!isPO && (req.status === 'Approved' || req.status === 'Partially Issued') && hasPermission(state.userRole, 'issue_store_stock')) {
+    if (!isExt && (req.status === 'Approved' || req.status === 'Partially Issued') && hasPermission(state.userRole, 'issue_store_stock')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-issue-btn px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-hand-holding-box mr-1.5"></i>Issue Items</button>`;
-    } else if (isPO && req.status === 'Approved' && hasPermission(state.userRole, 'place_purchase_orders')) {
-        actionBtnHtml = `<button type="button" class="modal-detail-action-order-btn px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-shopping-cart mr-1.5"></i>Place / Amend Order</button>`;
+    } else if (isExt && req.status === 'Approved' && hasPermission(state.userRole, 'place_purchase_orders')) {
+        actionBtnHtml = `<button type="button" class="modal-detail-action-order-btn px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-shopping-cart mr-1.5"></i>${isSvc ? 'Assign Provider & Order' : 'Place / Amend Order'}</button>`;
+    } else if (isSvc && req.status === 'Ordered' && (req.createdBy === state.userId || hasPermission(state.userRole, 'complete_service_orders'))) {
+        actionBtnHtml = `<button type="button" class="complete-service-btn px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-check-circle mr-1.5"></i>Complete Service / JCC</button>`;
     } else if (isPO && (req.status === 'Ordered' || req.status === 'Partially Received') && hasPermission(state.userRole, 'receive_po_goods')) {
         actionBtnHtml = `<button type="button" class="modal-detail-action-receive-btn px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-sm font-semibold transition-colors shadow flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-truck-loading mr-1.5"></i>Receive Goods</button>`;
     } else if (hasUnissuedDelivered && hasPermission(state.userRole, 'issue_store_stock') && req.department !== 'Store' && req.department !== 'Purchasing') {
@@ -3502,7 +3660,17 @@ export function showRequestDetailsModal(req) {
                     <div><span class="font-semibold text-gray-800 dark:text-gray-200">Notes:</span> ${escapeHtml(req.notes || 'None')}</div>
                 </div>
 
-                ${isPO && (req.supplier || req.expectedDeliveryDate || vendors.length > 0) ? `
+                ${isSvc ? `
+                    <div class="bg-indigo-50/70 dark:bg-indigo-950/25 p-3 rounded-lg border border-indigo-200 dark:border-indigo-800 text-xs space-y-1">
+                        <div class="font-bold text-indigo-900 dark:text-indigo-200"><i class="fas fa-tools mr-1.5"></i>Service / Maintenance Asset Details</div>
+                        <div><span class="font-semibold">Category:</span> ${escapeHtml(req.serviceCategory || 'N/A')} &nbsp;|&nbsp; <span class="font-semibold">Type:</span> ${escapeHtml(req.serviceType || 'N/A')}</div>
+                        <div><span class="font-semibold">Asset / Ref:</span> ${escapeHtml(req.assetReference || 'N/A')}${req.currentMileage ? ` &nbsp;|&nbsp; <span class="font-semibold">Meter:</span> ${escapeHtml(req.currentMileage)}` : ''}</div>
+                        ${req.nextServiceDue ? `<div><span class="font-semibold">Next Service / Renewal Due:</span> <strong>${escapeHtml(req.nextServiceDue)}</strong>${req.nextMileage ? ` (${escapeHtml(req.nextMileage)})` : ''}</div>` : ''}
+                        ${req.status === 'Completed' ? `<div class="pt-1 border-t border-indigo-200 dark:border-indigo-700"><span class="font-semibold">Completed:</span> ${escapeHtml(req.completionDate || '')} by <strong>${escapeHtml(req.technicianName || '')}</strong>${req.invoiceRef ? ` &bull; Inv: ${escapeHtml(req.invoiceRef)}` : ''}<div class="mt-0.5 text-gray-700 dark:text-gray-300">${escapeHtml(req.workPerformed || '')}</div>${req.warrantyNote ? `<div class="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">Warranty: ${escapeHtml(req.warrantyNote)}</div>` : ''}</div>` : ''}
+                    </div>
+                ` : ''}
+
+                ${isExt && (req.supplier || req.expectedDeliveryDate || vendors.length > 0) ? `
                     <div class="bg-purple-50/70 dark:bg-purple-950/20 p-3 rounded-lg border border-purple-200/60 dark:border-purple-900/40 text-xs space-y-1">
                         <div class="font-bold text-purple-900 dark:text-purple-300">Vendor Purchase Details:</div>
                         <div><span class="font-semibold">${vendors.length > 1 ? `Suppliers (${vendors.length}):` : 'Supplier:'}</span> ${escapeHtml(req.supplier || vendors.map(v => v.name).join(', ') || 'N/A')}${req.supplierTin ? ` &nbsp;|&nbsp; <span class="font-semibold">TIN:</span> ${escapeHtml(req.supplierTin)}` : ''}${req.paymentTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Terms:</span> ${escapeHtml(normalizePaymentTerm(req.paymentTerms))}` : ''}</div>
@@ -3887,12 +4055,29 @@ export function duplicateRequestToForm(req) {
 
     const reqTypePo = document.getElementById('req-type-po');
     const reqTypeReq = document.getElementById('req-type-requisition');
+    const reqTypeSvc = document.getElementById('req-type-service');
+    const isSvc = draft.requestType === 'Service Order';
     const isPo = draft.requestType === 'Purchase Order';
+    const isExt = isPo || isSvc;
     if (reqTypePo && reqTypeReq) {
         reqTypePo.checked = isPo;
-        reqTypeReq.checked = !isPo;
+        reqTypeReq.checked = !isPo && !isSvc;
+        if (reqTypeSvc) reqTypeSvc.checked = isSvc;
     }
     syncReqTypeUI(draft.requestType);
+
+    if (isSvc) {
+        const catEl = document.getElementById('req-service-category');
+        const typEl = document.getElementById('req-service-type');
+        const assetEl = document.getElementById('req-asset-ref');
+        const mileEl = document.getElementById('req-asset-mileage');
+        const dueEl = document.getElementById('req-next-service-due');
+        if (catEl && draft.serviceCategory) catEl.value = draft.serviceCategory;
+        if (typEl && draft.serviceType) typEl.value = draft.serviceType;
+        if (assetEl) assetEl.value = draft.assetReference || '';
+        if (mileEl) mileEl.value = draft.currentMileage || '';
+        if (dueEl) dueEl.value = '';
+    }
 
     const directCb = document.getElementById('req-for-dept-use');
     if (directCb && isPo) directCb.checked = draft.forDepartmentUse;
@@ -3910,7 +4095,7 @@ export function duplicateRequestToForm(req) {
     const addVatCb = document.getElementById('req-add-vat-checkbox');
     const taxInp = document.getElementById('req-tax-rate');
     const discInp = document.getElementById('req-discount');
-    if (isPo) {
+    if (isExt) {
         if (addVatCb) addVatCb.checked = !draft.taxIncluded;
         if (taxInp) taxInp.value = draft.taxRate || 15;
         if (discInp) discInp.value = draft.discountAmount || 0;
@@ -3919,7 +4104,7 @@ export function duplicateRequestToForm(req) {
     const container = document.getElementById('items-container');
     if (container) {
         container.innerHTML = '';
-        const list = draft.items.length > 0 ? draft.items : [{ name: '', quantity: 1, unit: 'Pcs', price: 0, priceUnknown: false }];
+        const list = draft.items.length > 0 ? draft.items : [{ name: '', quantity: 1, unit: isSvc ? 'Service' : 'Pcs', price: 0, priceUnknown: false }];
         list.forEach(it => {
             addRequestItemRow();
             const rows = container.querySelectorAll('.item-row');
@@ -3945,7 +4130,7 @@ export function duplicateRequestToForm(req) {
                 }
             }
             handleItemRowNameChange(row);
-            if (isPo) {
+            if (isExt) {
                 if (it.priceUnknown) {
                     handleItemPriceUnknownToggle(row, true);
                 } else if (priceInput && it.price >= 0) {
@@ -4379,13 +4564,23 @@ export function syncReqDateMin() {
     return todayIso;
 }
 
-export function syncReqTypeUI(selectedValue = null) {
+function getSelectedRequestType() {
+    const svcRadio = document.getElementById('req-type-service');
+    if (svcRadio && svcRadio.checked) return 'Service Order';
     const reqRadio = document.getElementById('req-type-requisition');
-    const isPo = selectedValue
-        ? (selectedValue === 'Purchase Order' || selectedValue === 'purchase')
-        : !(reqRadio && reqRadio.checked);
+    if (reqRadio && reqRadio.checked) return 'Requisition';
+    return 'Purchase Order';
+}
+
+export function syncReqTypeUI(selectedValue = null) {
+    const activeType = selectedValue || getSelectedRequestType();
+    const isSvc = activeType === 'Service Order' || activeType === 'service';
+    const isPo = activeType === 'Purchase Order' || activeType === 'purchase';
+    const isExt = isPo || isSvc;
     const reqLabel = document.getElementById('req-type-requisition-label');
     const poLabel = document.getElementById('req-type-po-label');
+    const svcLabel = document.getElementById('req-type-service-label');
+    const svcWrap = document.getElementById('req-service-fields-wrap');
     const financialsBox = document.getElementById('req-po-financials');
     const directWrap = document.getElementById('req-po-direct-issue-wrap');
     const directCb = document.getElementById('req-for-dept-use');
@@ -4395,37 +4590,33 @@ export function syncReqTypeUI(selectedValue = null) {
     const discInp = document.getElementById('req-discount');
     const dept = (document.getElementById('req-department')?.value || state.userDepartment || '').trim();
 
-    if (reqLabel && poLabel) {
-        if (!isPo) {
-            reqLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-hotel-accent/60 shadow-sm';
-            poLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
-        } else {
-            poLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-emerald-500/60 shadow-sm';
-            reqLabel.className = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
-        }
-    }
-    if (financialsBox) {
-        financialsBox.classList.toggle('hidden', !isPo);
-    }
-    if (directWrap) {
-        directWrap.classList.toggle('hidden', !isPo);
-    }
+    const baseCard = 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 opacity-75';
+    if (reqLabel) reqLabel.className = (!isExt) ? 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-hotel-accent/60 shadow-sm' : baseCard;
+    if (poLabel) poLabel.className = isPo ? 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-emerald-500/60 shadow-sm' : baseCard;
+    if (svcLabel) svcLabel.className = isSvc ? 'flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-indigo-500/70 shadow-sm' : baseCard;
+
+    if (svcWrap) svcWrap.classList.toggle('hidden', !isSvc);
+    if (financialsBox) financialsBox.classList.toggle('hidden', !isExt);
+    if (directWrap) directWrap.classList.toggle('hidden', !isPo);
     if (directCb && isPo) {
         directCb.checked = Boolean(dept && dept !== 'Store' && dept !== 'Purchasing');
     }
+    const assetEl = document.getElementById('req-asset-ref');
+    if (assetEl) assetEl.required = isSvc;
+
     document.querySelectorAll('#items-container .item-row').forEach(row => {
         const wrap = row.querySelector('.item-price-unknown-wrap');
         if (wrap) {
-            wrap.classList.toggle('hidden', !isPo);
-            wrap.classList.toggle('flex', isPo);
+            wrap.classList.toggle('hidden', !isExt);
+            wrap.classList.toggle('flex', isExt);
         }
-        if (!isPo && row.dataset.priceUnknown === 'true') {
+        if (!isExt && row.dataset.priceUnknown === 'true') {
             handleItemPriceUnknownToggle(row, false);
         }
         syncRowPriceLock(row);
         validateRequestRowStock(row);
     });
-    if (!isPo) {
+    if (!isExt) {
         if (addVatCb) addVatCb.checked = false;
         if (taxInp) taxInp.value = 0;
         if (taxWrap) {
@@ -4454,16 +4645,18 @@ export function updateTotalCost() {
             quantity: parseFloat(row.querySelector('.item-quantity')?.value) || 0
         };
     });
-    const reqRadio = document.getElementById('req-type-requisition');
-    const isPo = !(reqRadio && reqRadio.checked);
+    const activeType = getSelectedRequestType();
+    const isSvc = activeType === 'Service Order';
+    const isPo = activeType === 'Purchase Order';
+    const isExt = isPo || isSvc;
     const cfg = getHotelSettings();
     const defaultVatPct = Number(cfg.defaultTaxRate) > 0 ? Number(cfg.defaultTaxRate) : 15;
     const addVatCb = document.getElementById('req-add-vat-checkbox');
-    const addVatMarked = Boolean(isPo && addVatCb && addVatCb.checked);
+    const addVatMarked = Boolean(isExt && addVatCb && addVatCb.checked);
     const taxRateInp = document.getElementById('req-tax-rate');
-    const vatRate = isPo ? (addVatMarked ? Math.max(0, Math.min(100, parseFloat(taxRateInp?.value) || defaultVatPct)) : defaultVatPct) : 0;
-    const taxIncluded = Boolean(isPo && !addVatMarked);
-    const discountAmount = isPo ? (parseFloat(document.getElementById('req-discount')?.value) || 0) : 0;
+    const vatRate = isExt ? (addVatMarked ? Math.max(0, Math.min(100, parseFloat(taxRateInp?.value) || defaultVatPct)) : defaultVatPct) : 0;
+    const taxIncluded = Boolean(isExt && !addVatMarked);
+    const discountAmount = isExt ? (parseFloat(document.getElementById('req-discount')?.value) || 0) : 0;
     const totals = computeRequestTotals({ items, taxRate: vatRate, discountAmount, taxIncluded });
 
     const taxWrap = document.getElementById('req-tax-rate-input-wrap');
@@ -4754,6 +4947,7 @@ export function renderMyRequests(requests, searchTerm = '') {
     const allCountEl = document.getElementById('count-all-requests');
     const reqCountEl = document.getElementById('count-req-requests');
     const poCountEl = document.getElementById('count-po-requests');
+    const svcCountEl = document.getElementById('count-service-requests');
 
     if (!state.myRequestsRangeLoaded) {
         tableBody.innerHTML = '';
@@ -4765,6 +4959,7 @@ export function renderMyRequests(requests, searchTerm = '') {
         if (allCountEl) allCountEl.textContent = '0';
         if (reqCountEl) reqCountEl.textContent = '0';
         if (poCountEl) poCountEl.textContent = '0';
+        if (svcCountEl) svcCountEl.textContent = '0';
         return;
     }
 
@@ -4790,22 +4985,26 @@ export function renderMyRequests(requests, searchTerm = '') {
         return req.department === 'Store' || req.department === 'Purchasing' || req.isRestockOrder === true;
     };
 
-    // Update filter counts
+    // Update filter counts across Flow A (Requisition), Flow B (PO), Flow C (Service)
     const allCount = baseRequests.length;
-    const reqCount = baseRequests.filter(r => !isPO(r)).length;
-    const poCount = baseRequests.filter(r => isPO(r)).length;
+    const svcCount = baseRequests.filter(r => isServiceRequest(r)).length;
+    const poCount = baseRequests.filter(r => isPurchaseRequest(r)).length;
+    const reqCount = allCount - poCount - svcCount;
 
     if (allCountEl) allCountEl.textContent = allCount;
     if (reqCountEl) reqCountEl.textContent = reqCount;
     if (poCountEl) poCountEl.textContent = poCount;
+    if (svcCountEl) svcCountEl.textContent = svcCount;
 
     // Filter by active flow + archive toggle
     const showArchived = document.getElementById('my-requests-show-archived')?.checked === true;
     let displayRequests = showArchived ? baseRequests : baseRequests.filter(r => r.archived !== true);
     if (state.requestFlowFilter === 'requisition') {
-        displayRequests = displayRequests.filter(r => !isPO(r));
+        displayRequests = displayRequests.filter(r => !isExternalOrder(r));
     } else if (state.requestFlowFilter === 'purchase') {
-        displayRequests = displayRequests.filter(r => isPO(r));
+        displayRequests = displayRequests.filter(r => isPurchaseRequest(r));
+    } else if (state.requestFlowFilter === 'service') {
+        displayRequests = displayRequests.filter(r => isServiceRequest(r));
     }
 
     const paymentFilter = document.getElementById('my-requests-payment-filter')?.value || '';
@@ -4848,10 +5047,13 @@ export function renderMyRequests(requests, searchTerm = '') {
         const pageRequests = displayRequests.slice(startIdx, startIdx + pageSize);
 
         tableBody.innerHTML = pageRequests.map(req => {
-            const po = isPO(req);
-            const typeBadge = po
-                ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700" title="Vendor Purchase Order (Stock In)"><i class="fas fa-truck-loading mr-1"></i>Purchase</span>'
-                : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700" title="Department Requisition (Stock Out)"><i class="fas fa-hand-holding-box mr-1"></i>Requisition</span>';
+            const svc = isServiceRequest(req);
+            const po = isPurchaseRequest(req);
+            const typeBadge = svc
+                ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700" title="Service / Maintenance Work Order (No Store Stock)"><i class="fas fa-tools mr-1"></i>Service</span>'
+                : (po
+                    ? '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700" title="Vendor Purchase Order (Stock In)"><i class="fas fa-truck-loading mr-1"></i>Purchase</span>'
+                    : '<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border border-blue-300 dark:border-blue-700" title="Department Requisition (Stock Out)"><i class="fas fa-hand-holding-box mr-1"></i>Requisition</span>');
 
             const rejectedNote = Array.isArray(req.rejectedItems) && req.rejectedItems.length > 0
                 ? `<div class="text-[10px] text-rose-600 dark:text-rose-400 font-semibold">${req.rejectedItems.length} item(s) rejected</div>`
@@ -4885,7 +5087,7 @@ export function renderMyRequests(requests, searchTerm = '') {
 
             if (req.status === 'Pending' && (req.createdBy === state.userId || hasPermission(state.userRole, 'cancel_any_request'))) {
                 contextualAction = `<button type="button" class="cancel-request-btn px-2 py-1 border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs transition-colors inline-flex items-center" data-id="${escapeHtml(req.id)}" title="Cancel Pending Request"><i class="fas fa-ban mr-1"></i>Cancel</button>`;
-            } else if (!po) {
+            } else if (!po && !svc) {
                 // Flow A: Requisition
                 if ((req.status === 'Approved' || req.status === 'Partially Issued')) {
                     const sivBtn = req.status === 'Partially Issued'
@@ -4922,11 +5124,19 @@ export function renderMyRequests(requests, searchTerm = '') {
                 } else if (req.status === 'Amendment Pending') {
                     contextualAction = `<span class="text-xs text-amber-700 dark:text-amber-300 font-semibold italic">Awaiting Price Approval</span>`;
                 } else if (req.status === 'Ordered' || req.status === 'Partially Received') {
-                    if (hasPermission(state.userRole, 'receive_po_goods')) {
+                    if (svc) {
+                        if (req.createdBy === state.userId || hasPermission(state.userRole, 'complete_service_orders')) {
+                            contextualAction = `<button type="button" class="complete-service-btn px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Sign off completed service & issue JCC"><i class="fas fa-check-circle mr-1"></i>Complete / JCC</button>`;
+                        } else {
+                            contextualAction = `<span class="text-xs text-indigo-700 dark:text-indigo-300 italic">Service In Progress</span>`;
+                        }
+                    } else if (hasPermission(state.userRole, 'receive_po_goods')) {
                         contextualAction = `<button class="receive-po-goods-btn px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Receive goods into store (increases stock)"><i class="fas fa-truck-loading mr-1"></i>Receive Goods</button>`;
                     } else {
                         contextualAction = `<span class="text-xs text-blue-700 dark:text-blue-400 italic">Awaiting Delivery</span>`;
                     }
+                } else if (req.status === 'Completed' && svc) {
+                    contextualAction = `<button type="button" class="download-jcc-pdf-btn px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Download Job Completion Certificate PDF"><i class="fas fa-certificate mr-1"></i>JCC</button>`;
                 } else if (req.status === 'Received' || req.status === 'Partially Issued' || req.status === 'Issued') {
                     const grnBtn = `<button type="button" class="download-grn-pdf-btn px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1" data-id="${escapeHtml(req.id)}" title="Download Goods Received Note PDF"><i class="fas fa-clipboard-check mr-1"></i>GRN</button>`;
                     const issueDeptBtn = (hasUnissuedPOItems && hasPermission(state.userRole, 'issue_store_stock') && req.department !== 'Store' && req.department !== 'Purchasing')
@@ -5158,7 +5368,7 @@ export function renderApprovals(requests) {
 
             const decisionHeading = isAmendment
                 ? 'GM Quote / Amendment Decision'
-                : (isPO ? 'General Manager PO Decision' : 'Finance / GM Requisition Decision');
+                : (isServiceRequest(req) ? 'General Manager Service Order Decision' : (isPO ? 'General Manager PO Decision' : 'Finance / GM Requisition Decision'));
             const willDirectOrder = Boolean(isAmendment && String(req.supplier || '').trim() && String(req.expectedDeliveryDate || '').trim());
             const baseApproveLabel = isAmendment
                 ? (willDirectOrder
@@ -5617,14 +5827,18 @@ export function renderReports(requestsToRender) {
         const pageRows = sorted.slice(startIdx, startIdx + pageSize);
 
         pageRows.forEach(req => {
+            const isSvc = isServiceRequest(req);
             const isPO = isPurchaseRequest(req);
+            const isExt = isPO || isSvc;
             const date = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleDateString() : 'N/A';
             const refId = (req.id || '').slice(0, 8);
             const requestedByEmail = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
-            const flowBadge = isPO
-                ? '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200">PO</span>'
-                : '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200">Store</span>';
-            const vendorsList = isPO ? extractRequestVendors(req) : ['Central Store'];
+            const flowBadge = isSvc
+                ? '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200">WO</span>'
+                : (isPO
+                    ? '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200">PO</span>'
+                    : '<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200">Store</span>');
+            const vendorsList = isExt ? extractRequestVendors(req) : ['Central Store'];
             const vendorHtml = vendorsList.length > 0
                 ? vendorsList.map(v => `<span class="inline-block px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-[11px] font-medium mr-1 mb-0.5">${escapeHtml(v)}</span>`).join('')
                 : '<span class="text-gray-400 text-xs">Unassigned</span>';
@@ -5659,7 +5873,7 @@ export function renderReports(requestsToRender) {
             if (req.orderedByEmail) auditTrailParts.push(`Ord: ${req.orderedByEmail}`);
             if (req.shortagePending) auditTrailParts.push('Shortage: Awaiting Dept Consent');
             else if (req.shortageConsentDecision) auditTrailParts.push(`Shortage: ${req.shortageConsentDecision}`);
-            const showVoucher = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status);
+            const showVoucher = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued', 'Completed'].includes(req.status);
             const showGrn = isPO && ((Array.isArray(req.grnHistory) && req.grnHistory.length > 0) || ['Partially Received', 'Received', 'Issued'].includes(req.status));
             const safeId = escapeHtml(req.id || '');
 
@@ -5742,15 +5956,17 @@ export function getFilteredReportRequests() {
     }
     if (flowFilter === 'purchase') {
         filtered = filtered.filter(req => isPurchaseRequest(req));
+    } else if (flowFilter === 'service') {
+        filtered = filtered.filter(req => isServiceRequest(req));
     } else if (flowFilter === 'store') {
-        filtered = filtered.filter(req => !isPurchaseRequest(req));
+        filtered = filtered.filter(req => !isExternalOrder(req));
     }
     if (deptFilter) {
         filtered = filtered.filter(req => (req.department || '').trim() === deptFilter);
     }
     if (vendorFilter) {
         filtered = filtered.filter(req => {
-            if (!isPurchaseRequest(req)) return false;
+            if (!isExternalOrder(req)) return false;
             const vendors = extractRequestVendors(req);
             return vendors.some(v => (typeof v === 'string' ? v : v?.name) === vendorFilter);
         });
@@ -6752,8 +6968,8 @@ export function updateSidebarBadges() {
         const canReceiveStore = hasPermission(state.userRole, 'receive_po_goods');
         const pendingStore = (canIssueStore || canReceiveStore)
             ? requests.filter(r =>
-                (canIssueStore && (((r.status === 'Approved' || r.status === 'Partially Issued') && !isPurchaseRequest(r)) || isPendingDepartmentHandoverPO(r))) ||
-                (canReceiveStore && (r.status === 'Ordered' || r.status === 'Partially Received'))
+                (canIssueStore && (((r.status === 'Approved' || r.status === 'Partially Issued') && !isExternalOrder(r)) || isPendingDepartmentHandoverPO(r))) ||
+                (canReceiveStore && isPurchaseRequest(r) && (r.status === 'Ordered' || r.status === 'Partially Received'))
             ).length
             : 0;
         [storeBadge, mobileStoreBadge].forEach(badge => {
@@ -6866,12 +7082,13 @@ export function renderStoreOperations() {
     const requisitionsToIssue = canIssueStore
         ? requests.filter(r =>
             ((r.status === 'Approved' || r.status === 'Partially Issued') &&
-            (r.requestType === 'requisition' || r.requestType === 'Requisition' || !isPurchaseRequest(r))) ||
+            !isExternalOrder(r)) ||
             isPendingDepartmentHandoverPO(r)
         )
         : [];
     const posToReceive = canReceiveStore
         ? requests.filter(r =>
+            isPurchaseRequest(r) &&
             (r.status === 'Ordered' || r.status === 'Partially Received')
         )
         : [];
@@ -7301,7 +7518,7 @@ export function renderVendorsTable(vendors, searchTerm = '') {
     const poCountsByVendor = new Map();
     const unpaidCreditsByVendor = new Map();
     (state.allRequestsCache || []).forEach(r => {
-        if (!isPurchaseRequest(r)) return;
+        if (!isExternalOrder(r)) return;
         if (r.vendorId) poCountsByVendor.set(r.vendorId, (poCountsByVendor.get(r.vendorId) || 0) + 1);
         else if (r.supplier) {
             const k = `name:${r.supplier.trim().toLowerCase()}`;

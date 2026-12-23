@@ -1,9 +1,9 @@
-# Hotel Purchase Order & Inventory System — Handover Document (`v3.18.0`)
+# Hotel Purchase Order & Inventory System — Handover Document (`v3.19.0`)
 
 **Project Name:** Hotel PO System  
 **Firebase Project ID:** `purchase-70a3f`  
 **Live Production URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Latest Release Version:** `v3.18.0` (Web + Android APK `Hotel-PO-System-v3.18.0.apk`)
+**Latest Release Version:** `v3.19.0` (Web + Android APK `Hotel-PO-System-v3.19.0.apk`)
 
 ---
 
@@ -33,7 +33,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
-## 3. Daily Operational Highlights (`v3.18.0`)
+## 3. Daily Operational Highlights (`v3.19.0`)
 
 ### Accessible Collapsible Navigation
 * Desktop screens (`>= 1024px`) keep the navy hotel sidebar docked on the left with a Collapse/Expand icon-rail toggle (`<` button in the sidebar header).
@@ -52,13 +52,13 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * Administrators open **Settings & Roles -> System Backup & Recovery** to download password-protected **AES-256-GCM encrypted `.json`** full database snapshots or optionally push encrypted backups to Cloudinary (unencrypted cloud uploads are blocked by policy in `backup.js`).
 
 ### Android APK Mobile Bridge
-* Official signed APK: `releases/Hotel-PO-System-v3.18.0.apk` (`versionCode 31800`).
+* Official signed APK: `releases/Hotel-PO-System-v3.19.0.apk` (`versionCode 31900`).
 * Supports permanent release signing via gitignored `android/key.properties` (`android/key.properties.example` included).
 * Uses `window.AndroidFileBridge` in `config.js` (`saveBlobFile`, `saveJsPdfDocument`) so PDFs (POs, GRNs, Reports), CSVs, and encrypted JSON backups save directly via Android Downloads/Files.
 
 ### Plain-English Payment Terms & Multi-Level RBAC Settings (`v3.9.0`)
 * Supplier & PO Payment Terms use clear hotel options (`Cash on Delivery`, `Advance Payment`, `50% Advance / 50% on Delivery`, `Pay Within 7/15/30 Days`, `Monthly Credit (End of Month)`, `Bank Transfer on Invoice`, `Petty Cash Reimbursement`) without `Net X` jargon, while normalizing legacy records seamlessly.
-* **Settings & Roles -> Role & Classified Permissions Control** organizes **30 granular permissions** across **6 operational domains** and **5 privilege tiers** (`Basic`, `Operational`, `Supervisory`, `Executive`, `Critical`) with category descriptions, risk-level filter pills, sticky headers/column, live role counts, search, `UI + DB` / `UI` scope badges, and per-category toggle controls.
+* **Settings & Roles -> Role & Classified Permissions Control** organizes **31 granular permissions** across **6 operational domains** and **5 privilege tiers** (`Basic`, `Operational`, `Supervisory`, `Executive`, `Critical`) with category descriptions, risk-level filter pills, sticky headers/column, live role counts, search, `UI + DB` / `UI` scope badges, and per-category toggle controls.
 
 ---
 
@@ -81,6 +81,11 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
   ```
 
 ---
+
+### Flow C — Service & Maintenance Work Orders (`v3.19.0`)
+* **Non-Stock Service Workflow:** Staff choose **Service / Maintenance** on **New Request** for TV maintenance, printer service, DSTV subscriptions, elevator/lift AMC, car service, HVAC/plumbing, or generator contracts. Requests get sequential **`WO-YYYY-NNNN`** codes, never check or change Store inventory, and route to **GM → Purchasing → Provider**.
+* **Job Completion Certificate (JCC):** Once work is done, the requester or any `complete_service_orders` holder clicks **Complete / JCC**, records technician, work performed, final invoice, warranty, and optional next service/renewal date, prints the **`JCC-YYYY-NNNN` PDF**, and tracks payment inside **Accounts Payable**.
+* **Upcoming Renewals Banner:** **Dashboard** and **Orders** highlight overdue or upcoming (next 30 days) DSTV, Lift, Car, Printer, and TV renewals with a 1-click **Renew** button.
 
 ### 5 Official Branded PDF Vouchers (`SRV`, `SIV`, `PR`, `PO`, `GRN`) (`v3.18.0`)
 * **Dedicated Vouchers Per Stage:** Inside **Request Details** (and quick **SIV** / **GRN** buttons in **Orders** & **Reports**), staff download the exact official document: **SRV** & **SIV** for Store Requisitions; **PR**, **PO**, & **GRN** for Purchase Orders — linked with sequential codes (`SRV-/SIV-YYYY-NNNN`, `PR-/PO-/GRN-YYYY-NNNN`).
@@ -138,4 +143,4 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * **Inclusive 15% VAT Toggle:** Unmarked by default on POs (= item prices **include 15% VAT** without adding extra 15% on top); marking the checkbox adds `+15% VAT` on top.
 * **Department Privacy & Monthly Dashboard Reset:** Notifications stay strictly scoped to their target user/role (zero `'All'` leak); normal users see only their own department's Low Stock count/modal and a Dashboard that resets automatically on the 1st of every month.
 
-*Handover document updated to v3.18.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
+*Handover document updated to v3.19.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*

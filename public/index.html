@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.18.0">
+    <link rel="stylesheet" href="/css/styles.css?v=3.19.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -297,6 +297,7 @@
                 <section id="dashboard" class="section-content">
                     <div id="admin-backup-reminder" class="hidden mb-6"></div>
                     <div id="unpaid-credits-banner" class="hidden mb-5"></div>
+                    <div id="service-renewals-banner" class="hidden mb-5"></div>
                     <div id="dashboard-period-bar" class="mb-4 flex flex-wrap items-center justify-between gap-2 px-1">
                         <div class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
                             <span id="dashboard-period-badge" class="inline-flex items-center px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 font-semibold">
@@ -441,7 +442,7 @@
                             <!-- Order / Request Type Selection -->
                             <div class="mb-6 p-4 rounded-xl bg-gray-50 dark:bg-gray-750 border border-gray-200 dark:border-gray-700">
                                 <label class="block text-xs uppercase tracking-wider font-semibold text-gray-700 dark:text-gray-300 mb-2">Request Purpose / Order Type</label>
-                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                                     <label class="flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-hotel-accent/40 hover:border-hotel-accent" id="req-type-requisition-label">
                                         <input type="radio" name="req-type" id="req-type-requisition" value="Requisition" class="mt-1 text-hotel-accent focus:ring-hotel-accent" checked>
                                         <div class="ml-3">
@@ -449,7 +450,7 @@
                                                 <i class="fas fa-hand-holding-box text-blue-500 mr-2"></i> Department Requisition
                                             </span>
                                             <span class="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                                                Requested from Hotel Store. When approved & received, items are dispensed and <b>store inventory decreases (-)</b>.
+                                                From Hotel Store. Dispensed items <b>decrease store inventory (-)</b>.
                                             </span>
                                         </div>
                                     </label>
@@ -457,13 +458,66 @@
                                         <input type="radio" name="req-type" id="req-type-po" value="Purchase Order" class="mt-1 text-hotel-accent focus:ring-hotel-accent">
                                         <div class="ml-3">
                                             <span class="block text-sm font-semibold text-gray-800 dark:text-gray-100 flex items-center">
-                                                <i class="fas fa-truck-loading text-emerald-500 mr-2"></i> Purchase Order (External Vendor)
+                                                <i class="fas fa-truck-loading text-emerald-500 mr-2"></i> Purchase Order (Goods)
                                             </span>
                                             <span class="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                                                Purchased from outside vendor. When delivered, Storekeeper logs receipt &amp; GRN (store stock +) and can hand items directly to your department.
+                                                External goods. Received via GRN (<b>store stock +</b>) or direct handover.
                                             </span>
                                         </div>
                                     </label>
+                                    <label class="flex items-start p-3 border rounded-lg cursor-pointer transition-colors bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-indigo-500" id="req-type-service-label">
+                                        <input type="radio" name="req-type" id="req-type-service" value="Service Order" class="mt-1 text-indigo-600 focus:ring-indigo-500">
+                                        <div class="ml-3">
+                                            <span class="block text-sm font-semibold text-gray-800 dark:text-gray-100 flex items-center">
+                                                <i class="fas fa-tools text-indigo-500 mr-2"></i> Service / Maintenance
+                                            </span>
+                                            <span class="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                                TV, Printer, DSTV, Lift, Car service &amp; contracts. <b>No store stock</b> — closes with JCC.
+                                            </span>
+                                        </div>
+                                    </label>
+                                </div>
+                                <div id="req-service-fields-wrap" class="hidden mt-3 pt-3 border-t border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 rounded-lg space-y-3">
+                                    <div class="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                                        <i class="fas fa-wrench"></i> Service / Maintenance Details (Flow C — Never Touches Store Inventory)
+                                    </div>
+                                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                                        <div>
+                                            <label for="req-service-category" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Service Category *</label>
+                                            <select id="req-service-category" class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                                <option>TV / Electronics Maintenance</option>
+                                                <option>IT / Printer Service</option>
+                                                <option>DSTV / TV Subscription</option>
+                                                <option>Elevator / Lift Service</option>
+                                                <option>Vehicle / Car Service</option>
+                                                <option>HVAC / Plumbing / Electrical</option>
+                                                <option>Generator / Power</option>
+                                                <option>Other Service Contract</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="req-service-type" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Service Type *</label>
+                                            <select id="req-service-type" class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                                <option>Repair / Breakdown</option>
+                                                <option>Preventive Maintenance</option>
+                                                <option>Recurring Subscription</option>
+                                                <option>Annual / Quarterly Contract</option>
+                                                <option>Outsourced Inspection</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="req-asset-ref" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Asset / Room / Plate / Account # *</label>
+                                            <input type="text" id="req-asset-ref" maxlength="120" placeholder="e.g. Room 304 TV, Plate AA-2-48120, DSTV #..." class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                        <div>
+                                            <label for="req-asset-mileage" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Current Mileage / Meter <span class="font-normal text-gray-400">(optional)</span></label>
+                                            <input type="text" id="req-asset-mileage" maxlength="60" placeholder="e.g. 48,200 km or 1,240 hrs" class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                        <div>
+                                            <label for="req-next-service-due" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Renewal / Next Service Due <span class="font-normal text-gray-400">(optional)</span></label>
+                                            <input type="date" id="req-next-service-due" class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
+                                    </div>
                                 </div>
                                 <div id="req-po-direct-issue-wrap" class="hidden mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
                                     <label class="flex items-start gap-2.5 text-xs text-gray-700 dark:text-gray-200 cursor-pointer">
@@ -564,10 +618,14 @@
                                 <button type="button" class="flow-filter-btn px-3 py-1.5 text-xs font-semibold rounded-md transition-colors text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white" data-flow="purchase">
                                     <i class="fas fa-truck-loading text-emerald-500 mr-1"></i> Purchase Orders (<span id="count-po-requests">0</span>)
                                 </button>
+                                <button type="button" class="flow-filter-btn px-3 py-1.5 text-xs font-semibold rounded-md transition-colors text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white" data-flow="service">
+                                    <i class="fas fa-tools text-indigo-500 mr-1"></i> Service Orders (<span id="count-service-requests">0</span>)
+                                </button>
                             </div>
                         </div>
 
                         <div id="my-requests-credits-banner" class="hidden mb-4"></div>
+                        <div id="my-requests-renewals-banner" class="hidden mb-4"></div>
                         <div class="mb-4 p-3.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/90 dark:bg-gray-750/60 space-y-2.5">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -803,10 +861,10 @@
                             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                                 <div><label for="from-date-filter" class="block text-sm font-medium text-gray-700 mb-1">From Date *</label><input type="date" id="from-date-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
                                 <div><label for="to-date-filter" class="block text-sm font-medium text-gray-700 mb-1">To Date *</label><input type="date" id="to-date-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
-                                <div><label for="status-filter" class="block text-sm font-medium text-gray-700 mb-1">Status</label><select id="status-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Statuses</option><option>Pending</option><option>Approved</option><option>Qty Consent Pending</option><option>Amendment Pending</option><option>Ordered</option><option>Partially Received</option><option>Received</option><option>Partially Issued</option><option>Issued</option><option>Rejected</option><option>Cancelled</option></select></div>
+                                <div><label for="status-filter" class="block text-sm font-medium text-gray-700 mb-1">Status</label><select id="status-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Statuses</option><option>Pending</option><option>Approved</option><option>Qty Consent Pending</option><option>Amendment Pending</option><option>Ordered</option><option>Partially Received</option><option>Received</option><option>Partially Issued</option><option>Issued</option><option>Completed</option><option>Rejected</option><option>Cancelled</option></select></div>
                                 <div><label for="report-payment-filter" class="block text-sm font-medium text-gray-700 mb-1">Payment Status (AP)</label><select id="report-payment-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Payments</option><option value="CreditUnpaid">Unpaid Credits Only</option><option value="Credit">All Credit Purchases</option><option value="Unpaid">Unpaid</option><option value="Partially Paid">Partially Paid</option><option value="Paid">Paid</option><option value="Overdue">Overdue</option></select></div>
                                 <div><label for="user-filter" class="block text-sm font-medium text-gray-700 mb-1">Requested By</label><select id="user-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Users</option></select></div>
-                                <div><label for="report-flow-filter" class="block text-sm font-medium text-gray-700 mb-1">Request Flow</label><select id="report-flow-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Flows</option><option value="purchase">Purchase Orders (PO)</option><option value="store">Store Requisitions</option></select></div>
+                                <div><label for="report-flow-filter" class="block text-sm font-medium text-gray-700 mb-1">Request Flow</label><select id="report-flow-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Flows</option><option value="purchase">Purchase Orders (PO)</option><option value="service">Service &amp; Maintenance (WO)</option><option value="store">Store Requisitions</option></select></div>
                                 <div><label for="report-department-filter" class="block text-sm font-medium text-gray-700 mb-1">Department</label><select id="report-department-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Departments</option></select></div>
                                 <div><label for="report-vendor-filter" class="block text-sm font-medium text-gray-700 mb-1">Vendor / Supplier</label><select id="report-vendor-filter" class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"><option value="">All Vendors</option></select></div>
                                 <div class="sm:col-span-2 lg:col-span-4"><label for="report-search-filter" class="block text-sm font-medium text-gray-700 mb-1">Search Ref / Item / Invoice</label><input type="text" id="report-search-filter" placeholder="Ref #, item name, vendor, invoice..." class="w-full p-2 border border-gray-300 rounded-md transition-colors duration-300"></div>
@@ -1477,6 +1535,7 @@
     <div id="issue-requisition-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="order-po-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="receive-goods-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
+    <div id="complete-service-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="stock-log-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="stock-reconciliation-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="stocktake-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
@@ -1491,6 +1550,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.18.0"></script>
+    <script type="module" src="/js/app.js?v=3.19.0"></script>
 </body>
 </html>

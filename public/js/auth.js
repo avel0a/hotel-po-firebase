@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.18.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.19.0';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS, CREDIT_PAYMENT_TERMS_QUERY,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.18.0';
+} from './config.js?v=3.19.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.18.0';
+} from './firebase.js?v=3.19.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -24,8 +24,8 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
-    updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner
-} from './ui.js?v=3.18.0';
+    updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner, renderServiceRenewalsBanner
+} from './ui.js?v=3.19.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -308,6 +308,7 @@ function attachFirestoreListeners() {
         runSafe('badges', () => updateSidebarBadges());
         runSafe('storeOps', () => renderStoreOperations());
         runSafe('unpaidCredits', () => renderUnpaidCreditsBanner(state.allRequestsCache));
+        runSafe('serviceRenewals', () => renderServiceRenewalsBanner(state.allRequestsCache));
         runSafe('vendors', () => renderVendorsTable(state.vendorsCache, document.getElementById('vendors-search')?.value || ''));
     };
 

@@ -1,15 +1,15 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.18.0`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.19.0`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.18.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.19.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, Capacitor Android SDK.
 
 ---
 
 ## 1. System Architecture & Technology Stack
 
 ### Frontend & Mobile Shell
-* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.18.0`) and live RBAC listener re-scoping in `auth.js`.
+* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.19.0`) and live RBAC listener re-scoping in `auth.js`.
 * **Accessible Responsive UI:**
   * Desktop (`>= 1024px`): Persistent collapsible `#app-sidebar` rail (`256px` expanded / `76px` compact icon rail, saved in `localStorage`) with semantic `<aside>` / `<nav>`, grouped links (`Workspace`, `Operations`, `Administration`), `.nav-label` spans, `aria-current="page"`, and `:focus-visible` outlines.
   * Tablet/Phone (`< 1024px`): Accessible slide-over drawer with interactive `#sidebar-backdrop`, `Escape` key handler + focus restoration, body scroll lock, and `< 768px` quick bottom navigation bar.
@@ -60,7 +60,7 @@ The system enforces separation of duties and financial audit controls across two
 | Manage Budgets & View Executive Reports | — | Reports | Reports | Reports | Yes | Yes |
 | Manage Users, Branding & Encrypted Backups | — | — | — | — | Settings | Yes |
 
-*(30 permissions grouped into 6 categories — Requests, Approvals, Purchasing, Store/Warehouse, Finance/Reports, System/Security — and 5 privilege tiers: Basic, Operational, Supervisory, Executive, Critical, persisted in `settings/permissions` with `UI + DB` / `UI` scope badges and enforced via `hasGranularPerm` in `firestore.rules`.)*
+*(31 permissions grouped into 6 categories — Requests, Approvals, Purchasing, Store/Warehouse, Finance/Reports, System/Security — and 5 privilege tiers: Basic, Operational, Supervisory, Executive, Critical, persisted in `settings/permissions` with `UI + DB` / `UI` scope badges and enforced via `hasGranularPerm` in `firestore.rules`.)*
 
 ---
 
@@ -92,7 +92,8 @@ Centralized constants and shared pure business logic reside in `public/js/config
 * **Spark Date-Range & Read Guard Helpers:** `ACTIVE_WORKFLOW_STATUSES`, `SPARK_QUERY_LIMITS`, `getPresetDateRangeIso`, `validateDateRangeBounds`, `filterRequestsByDateRange` (bounds Dashboard, Orders, Reports, Stock Log & Reconciliation reads within Spark free quota)
 * **Strict Unit, Catalog Price, Date & Cancel Helpers:** `getLockedStoreUnit`, `isUnitValidForStoreItem`, `resolveRequestItemUnitPrice`, `getLocalDateIsoString`, `isRequiredByDateValid`, `buildCancelRequestPayload`
 * **DB-Level Notification Privacy & Hosting Hygiene:** `buildNotificationAudience` (`visibleTo` tags enforced in `firestore.rules` + composite index `(visibleTo CONTAINS, createdAt DESC)`); `firebase.json` excludes `**/*.log`.
-* **Budget Rollups, Request Cloning & App Shell SW:** `computeMonthlyBudgetSpendMap`, `buildDuplicateRequestDraft`, `duplicateRequestToForm`, `handleSyncBudgetYearSpend`, network-first `public/sw.js` (`hotel-po-shell-v3.18.0`), and optional `android/key.properties` release signing in `android/app/build.gradle`.
+* **Budget Rollups, Request Cloning & App Shell SW:** `computeMonthlyBudgetSpendMap`, `buildDuplicateRequestDraft`, `duplicateRequestToForm`, `handleSyncBudgetYearSpend`, network-first `public/sw.js` (`hotel-po-shell-v3.19.0`), and optional `android/key.properties` release signing in `android/app/build.gradle`.
+* **Flow C — Service & Maintenance Work Orders (`v3.19.0`):** `SERVICE_CATEGORIES`, `SERVICE_TYPES`, `SERVICE_STATUSES`, `isServiceRequest`, `isExternalOrder`, `computeUpcomingServiceRenewals`, `WO-YYYY-NNNN` monotonic counter (`counters/requests_<year>.WO`), `complete_service_orders` permission (`UI + DB`), `showCompleteServiceModal` / `handleCompleteServiceSubmit`, `downloadWoPdf` & `downloadJccPdf`, `renderServiceRenewalsBanner`, and strict `firestore.rules` isolation (`isServiceDoc` / `isExternalDoc`) so service work never writes to `inventory` or `stock_movements`.
 * **5 Official Branded PDF Vouchers (`v3.18.0`):** `VOUCHER_THEMES` (`navy`, `green`), `getVoucherPalette`, `isSafeLogoDataUrl`, `getDisplayVoucherCode`, `formatItemCode`, `computeGrnFinancials`; dedicated exporters `downloadSrvPdf`, `downloadSivPdf`, `downloadPrPdf`, `downloadPoPdf`, and upgraded `downloadGrnPdf` (plus smart `downloadRequestVoucherPdf` dispatcher); optional `purpose`, per-item `specification`/`itemCode`, PO `deliveryTerms`, GRN `receivingStore`, Settings logo upload (`handleHotelLogoFileSelect`), local/Amharic subtitle rendered via offscreen canvas PNG for Ethiopic glyph crispness, and `hotel-branding-form` persistence in `settings/general`.
 * **Store Restock Budget Isolation & 30 Classified Permissions (`v3.17.0`):** `isStoreRestockPO` (`isRestockOrder === true || forDepartmentUse === false || department === 'Store'`), `budgetExcludeStoreRestock: true` default in `DEFAULT_HOTEL_SETTINGS` (`#setting-budget-exclude-restock`), `computeBudgetImpact` returning `{ hasBudget: false, excludedAsStoreRestock: true }`, Store Restock PO submission normalized to `department: 'Store'` while keeping `requestedByDepartment` for audit, `PERMISSION_LEVELS`, `scope` (`UI + DB` / `UI`), and 7 separated permissions (`submit_on_behalf_dept`, `upload_attachments`, `view_all_low_stock`, `manage_rtv`, `archive_requests`, `manage_departments`, `manage_roles_permissions`) enforced across `ui.js`, `actions.js`, and `firestore.rules` with sticky headers/first column, static Tailwind icon classes, level filter pills, and live per-category role counters.
 * **Over-Purchase Approval Loop Fix (`v3.16.2`):** Added `promoteApprovedAmendmentItems` and `getEffectiveApprovedBaselineFactor`, fixed `evaluatePoOrderLineVariance` base-unit factor (`1` when `purchaseUnit === baseUnit`), transitioned quoted `Amendment Pending` POs directly to `Ordered` in `updateRequestStatus` (with narrow `firestore.rules` allowance `resource.data.status == 'Amendment Pending' && request.resource.data.status == 'Ordered'`), and updated Approvals button label to `Approve & Place Order`.
@@ -110,4 +111,4 @@ firebase deploy --only "hosting,firestore:rules,firestore:indexes"
 
 ---
 
-*Technical Documentation updated for v3.18.0 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.19.0 — Hotel PO System (`purchase-70a3f`).*

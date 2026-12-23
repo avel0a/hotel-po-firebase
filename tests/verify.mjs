@@ -92,7 +92,13 @@ import {
     isSafeLogoDataUrl,
     getDisplayVoucherCode,
     formatItemCode,
-    computeGrnFinancials
+    computeGrnFinancials,
+    SERVICE_CATEGORIES,
+    SERVICE_TYPES,
+    SERVICE_STATUSES,
+    isServiceRequest,
+    isExternalOrder,
+    computeUpcomingServiceRenewals
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -192,8 +198,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.18.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.18.0';
+// 5. Verify cache-buster consistency (?v=3.19.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.19.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -716,7 +722,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.18.0`), 'sw.js cache version must match 3.18.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.19.0`), 'sw.js cache version must match 3.19.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -758,8 +764,8 @@ assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === 'manage_payments'), 'AVAILABL
 assert.ok(indexHtml.includes('id="record-payment-modal"') && indexHtml.includes('id="rtv-modal"') && indexHtml.includes('id="attachments-modal"'), 'index.html must include AP, RTV, and attachments modals');
 assert.ok(actionsSrc.includes('extractRequestVendors(req).map(v => typeof v === \'string\' ? v : v.name)'), 'CSV export must format vendor names cleanly instead of [object Object]');
 
-// AP Payment Tracker (v3.13.1): inline badges, filters & executive summary strip (zero extra Firestore reads)
-assert.deepEqual(AP_TRACKABLE_STATUSES, ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued']);
+// AP Payment Tracker (v3.13.1 + v3.19.0 Completed Service Orders)
+assert.deepEqual(AP_TRACKABLE_STATUSES, ['Ordered', 'Partially Received', 'Received', 'Partially Issued', 'Issued', 'Completed']);
 const samplePos = [
     { id: 'po_paid', requestType: 'Purchase Order', status: 'Received', totalCost: 1000, paidAmount: 1000, paymentDueDate: '2026-12-05' },
     { id: 'po_partial_late', requestType: 'Purchase Order', status: 'Ordered', totalCost: 1000, creditNoteTotal: 200, paidAmount: 300, paymentDueDate: '2026-12-10' },
@@ -838,7 +844,7 @@ const repl = computeReplenishmentSuggestions({
 assert.equal(repl.skippedOpenCount, 1);
 assert.deepEqual(repl.suggestions.map(s => [s.item.id, s.suggestedQty]), [['i1', 25], ['i2', 9]]);
 
-assert.deepEqual(ARCHIVABLE_STATUSES, ['Issued', 'Received', 'Rejected', 'Cancelled']);
+assert.deepEqual(ARCHIVABLE_STATUSES, ['Issued', 'Received', 'Completed', 'Rejected', 'Cancelled']);
 assert.equal(isRequestArchivable({ status: 'Issued', archived: false }), true);
 assert.equal(isRequestArchivable({ status: 'Issued', archived: true }), false);
 assert.equal(isRequestArchivable({ status: 'Pending', archived: false }), false);
@@ -870,7 +876,7 @@ assert.ok(indexHtml.includes('id="attachments-config-form"') && indexHtml.includ
 assert.ok(uiSrc.includes('export function isRequestInApprovalsQueue(') && uiSrc.includes("req.status === 'Qty Consent Pending'"), 'ui.js must include Qty Consent Pending POs in Approvals queue & sidebar badge');
 assert.ok(uiSrc.includes("if (sectionId === 'approvals')") && uiSrc.includes("catch (cardErr)"), 'Approvals must re-render on tab switch and isolate per-card errors');
 assert.ok(authSrc.includes("runSafe('approvals'"), 'auth.js must isolate renderApprovals from earlier dashboard/budget errors');
-assert.ok(actionsSrc.includes("req.status === 'Qty Consent Pending' && isPO && hasPermission(state.userRole, 'override_qty_consent')"), 'actions.js notification click must route GM Qty Consent alerts to Approvals');
+assert.ok(actionsSrc.includes("req.status === 'Qty Consent Pending' && isExt && hasPermission(state.userRole, 'override_qty_consent')"), 'actions.js notification click must route GM Qty Consent alerts to Approvals for POs & Service Orders');
 assert.ok(indexHtml.includes('id="mobile-menu-open" class="hidden md:flex lg:hidden'), 'Top-left menu button must be hidden on phones (<768px) where bottom-right More exists');
 assert.ok(indexHtml.includes('md:pb-28') && indexHtml.includes('id="my-requests-pagination" class="mt-3 md:pr-20"'), 'Pagination and main footer must clear the floating + button');
 
@@ -1107,7 +1113,7 @@ assert.equal(restockCountedImpact.remainingAfter, 5000);
 
 assert.equal(PERMISSION_LEVELS.length, 5);
 assert.deepEqual(PERMISSION_LEVELS, ['Basic', 'Operational', 'Supervisory', 'Executive', 'Critical']);
-assert.equal(AVAILABLE_PERMISSIONS.length, 30, 'Expected 30 classified functional permissions');
+assert.equal(AVAILABLE_PERMISSIONS.length, 31, 'Expected 31 classified functional permissions');
 for (const p of AVAILABLE_PERMISSIONS) {
     assert.ok(p.scope === 'UI + DB' || p.scope === 'UI', `Permission ${p.id} must define valid scope`);
 }
@@ -1196,4 +1202,48 @@ for (const id of ['req-purpose', 'setting-hotel-subtitle', 'setting-receiving-st
 for (const tok of ['order-po-delivery-terms', 'receive-goods-store', 'item-spec', 'download-srv-pdf-btn', 'download-siv-pdf-btn', 'download-pr-pdf-btn', 'download-po-pdf-btn']) {
     assert.ok(uiSrc.includes(tok), `ui.js missing ${tok}`);
 }
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 30-Perm RBAC & 5-Voucher Suite checks passed');
+
+// v3.19.0 Flow C — Service & Maintenance Work Orders (TV, Printer, DSTV, Lift, Car) + JCC PDF + Renewals
+assert.ok(SERVICE_CATEGORIES.includes('DSTV / TV Subscription') && SERVICE_CATEGORIES.includes('Elevator / Lift Service') && SERVICE_CATEGORIES.includes('Vehicle / Car Service'));
+assert.ok(SERVICE_TYPES.includes('Recurring Subscription') && SERVICE_TYPES.includes('Repair / Breakdown'));
+assert.ok(SERVICE_STATUSES.includes('Completed'));
+
+const svcDoc = { id: 'svc1', requestType: 'Service Order', department: 'Maintenance', status: 'Completed', totalCost: 8500, serviceCategory: 'Elevator / Lift Service', assetReference: 'Main Lift', nextServiceDue: '2026-12-28', paymentTerms: 'Pay Within 15 Days' };
+assert.equal(isServiceRequest(svcDoc), true);
+assert.equal(isPurchaseRequest(svcDoc), false, 'Service Order must NEVER be treated as Store Purchase Order');
+assert.equal(isExternalOrder(svcDoc), true);
+assert.equal(isApTrackablePO(svcDoc), true, 'Completed Service Order must flow into AP tracking');
+assert.equal(isStoreRestockPO(svcDoc), false);
+assert.equal(formatRequestNumber('service', 2026, 5), 'WO-2026-0005');
+assert.equal(getDisplayVoucherCode({ id: 'svc1', requestNumber: 'WO-2026-0005' }, 'JCC'), 'JCC-2026-0005');
+
+const svcAnalytics = computeReportAnalytics([
+    svcDoc,
+    { id: 'po_a', requestType: 'Purchase Order', department: 'Kitchen', status: 'Received', totalCost: 2000 },
+    { id: 'req_a', requestType: 'Requisition', department: 'Kitchen', status: 'Issued', totalCost: 500 }
+]);
+assert.equal(svcAnalytics.serviceCount, 1);
+assert.equal(svcAnalytics.serviceCommittedSpend, 8500);
+assert.equal(svcAnalytics.totalCommittedSpend, 11000);
+assert.equal(svcAnalytics.completedCount, 3);
+
+const renewals = computeUpcomingServiceRenewals([
+    { id: 'r_overdue', requestType: 'Service Order', status: 'Completed', assetReference: 'DSTV #99', serviceCategory: 'DSTV / TV Subscription', nextServiceDue: '2026-12-18' },
+    { id: 'r_soon', requestType: 'Service Order', status: 'Completed', assetReference: 'Main Lift', serviceCategory: 'Elevator / Lift Service', nextServiceDue: '2027-01-05' },
+    { id: 'r_far', requestType: 'Service Order', status: 'Completed', assetReference: 'Van AA-2-100', serviceCategory: 'Vehicle / Car Service', nextServiceDue: '2027-06-01' },
+    { id: 'r_cancelled', requestType: 'Service Order', status: 'Cancelled', assetReference: 'Old TV', serviceCategory: 'TV / Electronics Maintenance', nextServiceDue: '2026-12-20' }
+], { withinDays: 30, refDate: new Date(2026, 11, 23) });
+assert.deepEqual(renewals.map(r => r.id), ['r_overdue', 'r_soon']);
+assert.equal(renewals[0].isOverdue, true);
+assert.equal(renewals[1].isOverdue, false);
+
+const svcDraft = buildDuplicateRequestDraft(svcDoc, { currentUserDepartment: 'Maintenance', canOverrideDept: false });
+assert.equal(svcDraft.requestType, 'Service Order');
+assert.equal(svcDraft.assetReference, 'Main Lift');
+assert.equal(svcDraft.serviceCategory, 'Elevator / Lift Service');
+
+assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === 'complete_service_orders'), 'Missing complete_service_orders permission');
+assert.ok(rulesSrc.includes('isServiceDoc(') && rulesSrc.includes("'complete_service_orders'") && rulesSrc.includes("'WO'"), 'firestore.rules must enforce Flow C Service Orders & WO counter');
+assert.ok(actionsSrc.includes('export async function handleCompleteServiceSubmit(') && actionsSrc.includes('export function downloadWoPdf(') && actionsSrc.includes('export function downloadJccPdf('), 'actions.js must export Service completion & WO/JCC PDF generators');
+assert.ok(indexHtml.includes('id="req-type-service"') && indexHtml.includes('id="complete-service-modal"') && indexHtml.includes('id="service-renewals-banner"'), 'index.html missing Flow C Service UI');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 31-Perm RBAC, 5-Voucher Suite & Flow C Service Orders checks passed');
