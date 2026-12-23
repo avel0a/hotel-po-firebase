@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.17.0">
+    <link rel="stylesheet" href="/css/styles.css?v=3.18.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -483,6 +483,7 @@
                                 <div><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Priority</label><select id="req-priority" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300"><option>Normal</option><option>High</option><option>Urgent</option></select></div>
                                 <div><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Required By Date</label><input id="req-date" type="date" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300" required><p id="req-date-hint" class="text-[11px] text-gray-500 dark:text-gray-400 mt-1">Today or a future date only</p></div>
                             </div>
+                            <div class="mb-4"><label for="req-purpose" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Purpose / Justification <span class="text-xs font-normal text-gray-400">(printed on PR &amp; SRV vouchers)</span></label><input id="req-purpose" type="text" maxlength="200" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300" placeholder="e.g. Monthly breakfast buffet restock, Room 204 repair, banquet event..."></div>
                             <div class="mb-6"><label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Notes</label><textarea id="req-notes" class="w-full p-2 border border-gray-300 rounded-md focus:ring-hotel-accent focus:border-hotel-accent transition-colors duration-300" rows="3" placeholder="Any additional information..."></textarea></div>
                             <div class="mb-6">
                                 <h3 class="font-medium mb-4 text-gray-800 dark:text-gray-200">Items Requested</h3>
@@ -1006,7 +1007,11 @@
                             <form id="hotel-branding-form" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-end">
                                 <div>
                                     <label for="setting-hotel-name" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Hotel / Property Name *</label>
-                                    <input type="text" id="setting-hotel-name" placeholder="e.g. Skylight Grand Hotel" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" required>
+                                    <input type="text" id="setting-hotel-name" placeholder="e.g. Momona Hotel" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" required>
+                                </div>
+                                <div>
+                                    <label for="setting-hotel-subtitle" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Local Subtitle / Stars (Optional)</label>
+                                    <input type="text" id="setting-hotel-subtitle" placeholder="e.g. ሞሞና ሆቴል ★★★★" maxlength="80" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
                                 </div>
                                 <div>
                                     <label for="setting-currency" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Currency Label *</label>
@@ -1014,7 +1019,18 @@
                                 </div>
                                 <div>
                                     <label for="setting-hotel-address" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Address / Phone (Vouchers)</label>
-                                    <input type="text" id="setting-hotel-address" placeholder="e.g. Bole Rd, Addis Ababa" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                    <input type="text" id="setting-hotel-address" placeholder="e.g. Addis Ababa, Ethiopia" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div>
+                                    <label for="setting-receiving-store" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Default Receiving Store (GRN)</label>
+                                    <input type="text" id="setting-receiving-store" placeholder="e.g. Central Store" maxlength="80" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div>
+                                    <label for="setting-voucher-theme" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">PDF Voucher Color Theme</label>
+                                    <select id="setting-voucher-theme" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        <option value="navy">Classic Hotel Navy &amp; Gold</option>
+                                        <option value="green">Emerald Green &amp; Gold (Momona Style)</option>
+                                    </select>
                                 </div>
                                 <div>
                                     <label for="setting-tax-label" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Tax / VAT Label</label>
@@ -1031,6 +1047,16 @@
                                 <div>
                                     <label for="setting-footer-note" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Voucher Footer</label>
                                     <input type="text" id="setting-footer-note" placeholder="Official Procurement Record" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                </div>
+                                <div class="md:col-span-2">
+                                    <label for="setting-hotel-logo-file" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1">Hotel Logo for Printed Vouchers (Optional PNG/JPG)</label>
+                                    <div class="flex flex-wrap items-center gap-3">
+                                        <input type="file" id="setting-hotel-logo-file" accept="image/png,image/jpeg,image/webp" class="text-xs text-gray-600 dark:text-gray-300 file:mr-2.5 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 dark:file:bg-emerald-900/40 dark:file:text-emerald-200">
+                                        <input type="hidden" id="setting-hotel-logo-data" value="">
+                                        <img id="setting-hotel-logo-preview" src="" alt="Hotel Logo Preview" class="hidden h-10 max-w-[120px] object-contain rounded border border-gray-200 dark:border-gray-600 bg-white p-0.5">
+                                        <button type="button" id="clear-hotel-logo-btn" class="hidden px-2.5 py-1 text-xs font-semibold text-rose-600 dark:text-rose-400 border border-rose-300 dark:border-rose-700 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40">Remove Logo</button>
+                                    </div>
+                                    <p class="text-[11px] text-gray-400 mt-1">Auto-resized to crisp voucher header size (works offline inside PDFs &amp; Android APK).</p>
                                 </div>
                                 <div class="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-200 dark:border-gray-700">
                                     <div class="flex flex-col gap-1.5">
@@ -1465,6 +1491,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.17.0"></script>
+    <script type="module" src="/js/app.js?v=3.18.0"></script>
 </body>
 </html>

@@ -86,7 +86,13 @@ import {
     getEffectiveApprovedBaselineFactor,
     promoteApprovedAmendmentItems,
     resolvePoLineSelection,
-    isStoreRestockPO
+    isStoreRestockPO,
+    VOUCHER_THEMES,
+    getVoucherPalette,
+    isSafeLogoDataUrl,
+    getDisplayVoucherCode,
+    formatItemCode,
+    computeGrnFinancials
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -186,8 +192,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.17.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.17.0';
+// 5. Verify cache-buster consistency (?v=3.18.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.18.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -710,7 +716,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.17.0`), 'sw.js cache version must match 3.17.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.18.0`), 'sw.js cache version must match 3.18.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1136,4 +1142,58 @@ assert.ok(
 
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget & 30-Perm RBAC checks passed');
+
+// v3.18.0 Official 5-Voucher Suite (SRV, SIV, PR, PO, GRN) & Branding Helpers
+assert.ok(VOUCHER_THEMES.navy && VOUCHER_THEMES.green);
+assert.deepEqual(getVoucherPalette('green').primary, [21, 87, 36]);
+assert.deepEqual(getVoucherPalette('navy').primary, [26, 54, 93]);
+assert.equal(isSafeLogoDataUrl(''), true);
+assert.equal(isSafeLogoDataUrl('data:image/png;base64,iVBORw0KGgo='), true);
+assert.equal(isSafeLogoDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+assert.equal(isSafeLogoDataUrl('https://evil.example/logo.png'), false);
+
+assert.equal(getDisplayVoucherCode({ id: 'abcdefgh12', requestNumber: 'PO-2026-0042' }, 'GRN'), 'GRN-2026-0042');
+assert.equal(getDisplayVoucherCode({ id: 'abcdefgh12', requestNumber: 'PO-2026-0042' }, 'PR'), 'PR-2026-0042');
+assert.equal(getDisplayVoucherCode({ id: 'abcdefgh12', requestNumber: 'REQ-2026-0019' }, 'SIV'), 'SIV-2026-0019');
+assert.equal(getDisplayVoucherCode({ id: 'abcdefgh12' }, 'PO'), 'PO-ABCDEFGH');
+
+assert.equal(formatItemCode({ id: 'item999', sku: 'KTC-01' }, null), 'KTC-01');
+assert.equal(formatItemCode({ id: 'item999', sku: 'KTC-01' }, { itemCode: 'OVR-99' }), 'OVR-99');
+assert.equal(formatItemCode({ id: 'item999' }, null), 'ITEM99');
+assert.equal(formatItemCode(null, null), '—');
+
+const grnFinExcl = computeGrnFinancials({
+    items: [{ quantity: 10, receivedQuantity: 5, price: 200 }],
+    discountAmount: 200,
+    taxRate: 15,
+    taxIncluded: false
+});
+assert.equal(grnFinExcl.subtotal, 1000);
+assert.equal(grnFinExcl.discountAmount, 100);
+assert.equal(grnFinExcl.taxAmount, 135);
+assert.equal(grnFinExcl.grandTotal, 1035);
+
+const grnFinIncl = computeGrnFinancials({
+    items: [{ quantity: 1, receivedQuantity: 1, price: 115 }],
+    discountAmount: 0,
+    taxRate: 15,
+    taxIncluded: true
+});
+assert.equal(grnFinIncl.subtotal, 115);
+assert.equal(grnFinIncl.taxAmount, 15);
+assert.equal(grnFinIncl.grandTotal, 115);
+
+for (const fn of ['downloadSrvPdf', 'downloadSivPdf', 'downloadPrPdf', 'downloadPoPdf', 'downloadGrnPdf', 'handleHotelLogoFileSelect', 'handleClearHotelLogo']) {
+    assert.ok(actionsSrc.includes(`export function ${fn}(`), `actions.js missing ${fn}`);
+}
+assert.ok(!actionsSrc.includes('REQUIISITION'), 'PR voucher must not contain REQUIISITION typo');
+for (const title of ['STORE REQUISITION VOUCHER (SRV)', 'STORE ISSUE VOUCHER (SIV)', 'PURCHASE REQUISITION VOUCHER (PR)', 'PURCHASE ORDER VOUCHER (PO)', 'STORE GOODS RECEIVING NOTE (GRN)']) {
+    assert.ok(actionsSrc.includes(title), `actions.js missing voucher title: ${title}`);
+}
+for (const id of ['req-purpose', 'setting-hotel-subtitle', 'setting-receiving-store', 'setting-voucher-theme', 'setting-hotel-logo-file']) {
+    assert.ok(indexHtml.includes(`id="${id}"`), `index.html missing #${id}`);
+}
+for (const tok of ['order-po-delivery-terms', 'receive-goods-store', 'item-spec', 'download-srv-pdf-btn', 'download-siv-pdf-btn', 'download-pr-pdf-btn', 'download-po-pdf-btn']) {
+    assert.ok(uiSrc.includes(tok), `ui.js missing ${tok}`);
+}
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 30-Perm RBAC & 5-Voucher Suite checks passed');

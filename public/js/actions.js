@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.17.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.18.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -20,11 +20,12 @@ import {
     validateDateRangeBounds, getLocalDateIsoString,
     computePaymentDueDateIso, computePaymentSummary, isCreditPaymentTerm, findUnpaidCreditPOs, validateSafeAttachmentUrl,
     validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
+    getVoucherPalette, isSafeLogoDataUrl, getDisplayVoucherCode, formatItemCode, computeGrnFinancials,
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.17.0';
+} from './config.js?v=3.18.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -32,7 +33,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.17.0';
+} from './firebase.js?v=3.18.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -52,14 +53,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.17.0';
+} from './ui.js?v=3.18.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.17.0';
+} from './backup.js?v=3.18.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -411,6 +412,7 @@ export async function handleRequestFormSubmit(e) {
 
     const items = Array.from(document.querySelectorAll('#items-container .item-row')).map(row => {
         const name = (row.querySelector('.item-name')?.value || '').trim();
+        const specification = (row.querySelector('.item-spec')?.value || '').trim();
         const quantity = Number(row.querySelector('.item-quantity')?.value) || 0;
         const unitSel = row.querySelector('.item-unit')?.value || 'Pcs';
         const customUnit = (row.querySelector('.item-unit-custom')?.value || '').trim();
@@ -427,7 +429,9 @@ export async function handleRequestFormSubmit(e) {
 
         return {
             itemId: matchedInv?.id || null,
+            itemCode: formatItemCode(matchedInv, null) === '—' ? '' : formatItemCode(matchedInv, null),
             name: matchedInv ? matchedInv.name : name,
+            specification,
             quantity,
             unit,
             _submittedUnitRaw: submittedUnitRaw,
@@ -450,6 +454,7 @@ export async function handleRequestFormSubmit(e) {
 
     const priority = document.getElementById('req-priority').value;
     const requiredBy = document.getElementById('req-date').value;
+    const purpose = (document.getElementById('req-purpose')?.value || '').trim();
     const notes = document.getElementById('req-notes').value.trim();
     const cfg = getHotelSettings();
     const defaultVatPct = Number(cfg.defaultTaxRate) > 0 ? Number(cfg.defaultTaxRate) : 15;
@@ -531,7 +536,9 @@ export async function handleRequestFormSubmit(e) {
         return {
             ...clean,
             itemId: invItem?.id || clean.itemId || null,
+            itemCode: clean.itemCode || (formatItemCode(invItem, null) === '—' ? '' : formatItemCode(invItem, null)),
             name: invItem?.name || clean.name,
+            specification: clean.specification || '',
             price: authoritativePrice,
             estimatedPrice: itemPriceUnknown ? null : authoritativePrice,
             priceUnknown: itemPriceUnknown
@@ -547,7 +554,7 @@ export async function handleRequestFormSubmit(e) {
         forDepartmentUse,
         isRestockOrder,
         requestedByDepartment: state.userDepartment || submittedDept,
-        department, priority, requiredBy, notes, items: sanitizedItems,
+        department, priority, requiredBy, purpose, notes, items: sanitizedItems,
         hasUnquotedItems,
         unquotedItemCount,
         subtotalCost: totals.subtotal,
@@ -1175,6 +1182,7 @@ export async function handleMarkAsOrdered(e) {
     const paymentTerms = normalizePaymentTerm(document.getElementById('order-po-payment-terms')?.value);
     const orderRef = document.getElementById('order-po-ref').value.trim();
     const deliveryDate = document.getElementById('order-po-delivery-date').value;
+    const deliveryTerms = (document.getElementById('order-po-delivery-terms')?.value || '').trim();
     const notes = document.getElementById('order-po-notes').value.trim();
     const amendReason = (document.getElementById('order-po-amend-reason')?.value || '').trim();
     const shortageReason = (document.getElementById('order-po-shortage-reason')?.value || '').trim();
@@ -1442,6 +1450,7 @@ export async function handleMarkAsOrdered(e) {
             isCreditPurchase: isCreditTerm,
             orderRef: orderRef || '',
             expectedDeliveryDate: deliveryDate,
+            deliveryTerms: deliveryTerms || '',
             purchasingNotes: notes || '',
             items: updatedItems,
             hasUnquotedItems: false,
@@ -2054,6 +2063,7 @@ export async function handleReceiveGoodsSubmit(e) {
     }
 
     const reqId = document.getElementById('receive-goods-po-id').value;
+    const receivingStore = (document.getElementById('receive-goods-store')?.value || getHotelSettings().receivingStoreName || 'Central Store').trim() || 'Central Store';
     const invoice = document.getElementById('receive-goods-invoice').value.trim();
     const receiveNotes = document.getElementById('receive-goods-notes').value.trim();
     const directIssueCb = document.getElementById('receive-goods-direct-issue');
@@ -2358,6 +2368,7 @@ export async function handleReceiveGoodsSubmit(e) {
                 lastReceivedAt: serverTimestamp(),
                 lastReceivedBy: state.userId,
                 lastReceivedByEmail: state.auth?.currentUser?.email || 'Storekeeper',
+                receivingStore,
                 deliveryNote: invoice || '',
                 receiveNotes: receiveNotes || '',
                 received: allFulfilled,
@@ -3167,218 +3178,656 @@ export async function downloadReportPdf() {
  * Generates an official printable Purchase Order (Flow B) or Store Issue Slip (Flow A)
  * with signature lines for vendor orders, receiving, and internal custody audit.
  */
+// Official 5-Voucher PDF Engine (SRV, SIV, PR, PO, GRN)
+// ============================================================================
+
+function renderUnicodeSubtitlePng(text, colorRgb = [255, 255, 255]) {
+    if (typeof document === 'undefined' || !text) return null;
+    try {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        const scale = 3;
+        const fontSize = 11 * scale;
+        ctx.font = `600 ${fontSize}px "Nyala", "Noto Sans Ethiopic", "Ebrima", "Segoe UI", sans-serif`;
+        const metrics = ctx.measureText(text);
+        const w = Math.min(1200, Math.ceil(metrics.width + 12 * scale));
+        const h = Math.ceil(18 * scale);
+        canvas.width = w;
+        canvas.height = h;
+        ctx.font = `600 ${fontSize}px "Nyala", "Noto Sans Ethiopic", "Ebrima", "Segoe UI", sans-serif`;
+        ctx.fillStyle = `rgb(${colorRgb[0]}, ${colorRgb[1]}, ${colorRgb[2]})`;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, 2 * scale, h / 2);
+        return { dataUrl: canvas.toDataURL('image/png'), widthMm: (w / scale) * 0.264583, heightMm: (h / scale) * 0.264583 };
+    } catch (_) {
+        return null;
+    }
+}
+
+function getImageFormatFromDataUrl(dataUrl) {
+    if (!dataUrl) return 'PNG';
+    if (dataUrl.startsWith('data:image/jpeg')) return 'JPEG';
+    if (dataUrl.startsWith('data:image/webp')) return 'WEBP';
+    return 'PNG';
+}
+
+function formatShortDate(val) {
+    if (!val) return '';
+    const d = val?.toDate ? val.toDate() : (val instanceof Date ? val : new Date(val));
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString();
+}
+
+function drawOfficialVoucherHeader(pdf, { cfg, palette, title, voucherCode, rightSubline, useGrnColor = false }) {
+    const margin = 14;
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const bannerRgb = useGrnColor ? palette.grnPrimary : palette.primary;
+    const bannerH = 31;
+
+    pdf.setFillColor(...bannerRgb);
+    pdf.rect(0, 0, pageWidth, bannerH, 'F');
+    pdf.setFillColor(...palette.accent);
+    pdf.rect(0, bannerH, pageWidth, 2.2, 'F');
+
+    let textStartX = margin;
+    if (cfg.hotelLogoDataUrl && isSafeLogoDataUrl(cfg.hotelLogoDataUrl)) {
+        try {
+            pdf.setFillColor(255, 255, 255);
+            pdf.roundedRect(margin, 4.5, 22, 22, 2, 2, 'F');
+            pdf.addImage(cfg.hotelLogoDataUrl, getImageFormatFromDataUrl(cfg.hotelLogoDataUrl), margin + 1.2, 5.7, 19.6, 19.6, undefined, 'FAST');
+            textStartX = margin + 26;
+        } catch (_) {
+            textStartX = margin;
+        }
+    }
+
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(15.5);
+    pdf.setTextColor(255, 255, 255);
+    pdf.text(String(cfg.hotelName || 'Hotel PO System').toUpperCase(), textStartX, 12);
+
+    let subY = 18;
+    if (cfg.hotelSubtitle) {
+        const hasNonAscii = /[^\x20-\x7E]/.test(cfg.hotelSubtitle);
+        if (hasNonAscii) {
+            const img = renderUnicodeSubtitlePng(cfg.hotelSubtitle, [250, 232, 182]);
+            if (img) {
+                const maxW = 82;
+                const drawW = Math.min(maxW, img.widthMm);
+                const drawH = drawW * (img.heightMm / img.widthMm);
+                pdf.addImage(img.dataUrl, 'PNG', textStartX - 0.5, 13.5, drawW, drawH);
+                subY = 23.5;
+            }
+        } else {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(9);
+            pdf.setTextColor(250, 232, 182);
+            pdf.text(cfg.hotelSubtitle, textStartX, 17.5);
+            subY = 23;
+        }
+    }
+
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(10.5);
+    pdf.setTextColor(255, 255, 255);
+    pdf.text(title, textStartX, Math.min(27, subY + 2));
+
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(9.5);
+    pdf.setTextColor(255, 255, 255);
+    pdf.text(voucherCode, pageWidth - margin, 12.5, { align: 'right' });
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.2);
+    pdf.setTextColor(240, 240, 240);
+    if (rightSubline) {
+        pdf.text(rightSubline, pageWidth - margin, 18.5, { align: 'right' });
+    }
+    if (cfg.hotelAddress) {
+        pdf.text(String(cfg.hotelAddress).slice(0, 58), pageWidth - margin, 25, { align: 'right' });
+    }
+    pdf.setTextColor(40);
+    return bannerH + 7;
+}
+
+function drawRejectedItemsSection(pdf, req, cursorY, margin) {
+    if (!Array.isArray(req.rejectedItems) || req.rejectedItems.length === 0) return cursorY;
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(180, 35, 35);
+    pdf.text(`Pinned-Out / Rejected Items (${req.rejectedItems.length}):`, margin, cursorY);
+    pdf.autoTable({
+        head: [['Rejected Item', 'Qty', 'Unit', 'Reason']],
+        body: req.rejectedItems.map(r => [r.name || '', Number(r.quantity || 0), r.unit || 'Each', r.rejectedReason || 'Excluded by Approver']),
+        startY: cursorY + 2.5,
+        headStyles: { fillColor: [180, 35, 35], fontSize: 7.5 },
+        styles: { fontSize: 7.5, cellPadding: 2 },
+        margin: { left: margin, right: margin }
+    });
+    return pdf.lastAutoTable.finalY + 5;
+}
+
+function ensureVoucherPageSpace(pdf, cursorY, neededMm = 36) {
+    const maxY = pdf.internal.pageSize.getHeight() - 16;
+    if (cursorY + neededMm > maxY) {
+        pdf.addPage();
+        return 18;
+    }
+    return cursorY;
+}
+
+function drawVoucherSignatures(pdf, sigs, cursorY, palette, { withDateLine = false } = {}) {
+    const margin = 14;
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const sigBlockHeight = withDateLine ? 28 : 22;
+    let y = ensureVoucherPageSpace(pdf, cursorY + 12, sigBlockHeight + 10);
+    y = Math.max(y, pageHeight - (withDateLine ? 46 : 40));
+
+    const colW = (pageWidth - margin * 2) / sigs.length;
+    sigs.forEach((sig, idx) => {
+        const x1 = margin + idx * colW + 2;
+        const x2 = margin + (idx + 1) * colW - 2;
+        const mid = (x1 + x2) / 2;
+
+        if (sig.stamp) {
+            pdf.setFont('helvetica', 'italic');
+            pdf.setFontSize(6.5);
+            pdf.setTextColor(70);
+            pdf.text(String(sig.stamp).slice(0, 28), mid, y - 2, { align: 'center' });
+        }
+        pdf.setDrawColor(120);
+        pdf.setLineWidth(0.3);
+        pdf.line(x1, y, x2, y);
+
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.2);
+        pdf.setTextColor(...palette.primary);
+        pdf.text(sig.label, mid, y + 4, { align: 'center' });
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(6.3);
+        pdf.setTextColor(130);
+        pdf.text(withDateLine ? 'Date: _______________' : 'Signature & Date', mid, y + 8.5, { align: 'center' });
+    });
+
+    // Bottom accent strip & footer
+    pdf.setFillColor(...palette.accent);
+    pdf.rect(0, pageHeight - 12.5, pageWidth, 1.2, 'F');
+}
+
+function drawVoucherFooter(pdf, cfg, label) {
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const pageCount = pdf.internal.getNumberOfPages();
+    for (let p = 1; p <= pageCount; p++) {
+        pdf.setPage(p);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(7.3);
+        pdf.setTextColor(120);
+        pdf.text(`${cfg.footerNote} — ${label} generated ${new Date().toLocaleString()} (Page ${p}/${pageCount})`, pageWidth / 2, pageHeight - 6, { align: 'center' });
+    }
+}
+
+function resolveRequestRowItemCode(it) {
+    const inv = findInventoryItem(it);
+    return formatItemCode(inv, it);
+}
+
+/**
+ * Voucher 1: Store Requisition Voucher (SRV) — Flow A request & approval stage.
+ */
+export function downloadSrvPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Request details not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF generation libraries not loaded. Please refresh the page.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const srvNo = getDisplayVoucherCode(req, 'SRV');
+
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'STORE REQUISITION VOUCHER (SRV)',
+            voucherCode: srvNo,
+            rightSubline: `Status: ${req.status || 'Pending'}`
+        });
+
+        const metaRows = [
+            ['Voucher No.:', srvNo, 'Date:', formatShortDate(req.createdAt) || 'N/A'],
+            ['Department:', req.department || 'N/A', 'Required Date:', req.requiredBy || 'N/A'],
+            ['Requested By:', req.createdByEmail || 'N/A', 'Priority:', req.priority || 'Normal']
+        ];
+        if (req.purpose) metaRows.push(['Purpose:', { content: req.purpose, colSpan: 3 }]);
+
+        pdf.autoTable({
+            body: metaRows, startY: y, theme: 'grid',
+            styles: { fontSize: 8.2, cellPadding: 2.3 },
+            columnStyles: {
+                0: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 28 },
+                1: { cellWidth: 63 },
+                2: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 28 },
+                3: { cellWidth: 63 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        const isApprovedOrMore = !['Pending', 'Rejected', 'Cancelled'].includes(req.status);
+        const body = (req.items || []).map((it, idx) => {
+            const reqQty = Number(it.originalRequestedQuantity ?? it.quantity ?? 0);
+            const appQty = isApprovedOrMore ? Number(it.quantity || 0) : '';
+            return [idx + 1, resolveRequestRowItemCode(it), `${it.name || ''}${it.specification ? `\n(${it.specification})` : ''}`, it.unit || 'Each', reqQty, appQty, it.notes || ''];
+        });
+        pdf.autoTable({
+            head: [['No.', 'Item Code', 'Description', 'Unit', 'Qty Req.', 'Qty Appr.', 'Remarks']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 8, textColor: [255, 255, 255] },
+            styles: { fontSize: 8, cellPadding: 2.2 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 9 },
+                1: { halign: 'center', cellWidth: 20, font: 'courier' },
+                3: { halign: 'center', cellWidth: 16 },
+                4: { halign: 'center', cellWidth: 18 },
+                5: { halign: 'center', cellWidth: 18, fontStyle: 'bold' },
+                6: { cellWidth: 32 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = drawRejectedItemsSection(pdf, req, pdf.lastAutoTable.finalY + 5, margin);
+
+        if (req.notes || req.approvalNotes) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8);
+            pdf.setTextColor(70);
+            if (req.notes) { pdf.text(`Notes: ${req.notes}`, margin, y, { maxWidth: 182 }); y += 6; }
+            if (req.approvalNotes) { pdf.text(`Approver Notes: ${req.approvalNotes}`, margin, y, { maxWidth: 182 }); y += 6; }
+        }
+
+        const approverStamp = req.processedByEmail ? `${req.processedByEmail.split('@')[0]} (${formatShortDate(req.processedAt)})` : '';
+        drawVoucherSignatures(pdf, [
+            { label: 'Requested By', stamp: req.createdByEmail ? req.createdByEmail.split('@')[0] : '' },
+            { label: 'Department Head', stamp: '' },
+            { label: 'Storekeeper', stamp: req.lastIssuedByEmail ? req.lastIssuedByEmail.split('@')[0] : '' },
+            { label: `Approved By`, stamp: approverStamp }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'SRV');
+        saveJsPdfDocument(pdf, `SRV_${srvNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Store Requisition Voucher (SRV) PDF downloaded!");
+    } catch (err) {
+        console.error('SRV PDF error:', err);
+        showNotification("Could not generate SRV PDF.", true);
+    }
+}
+
+/**
+ * Voucher 2: Store Issue Voucher (SIV) — Flow A physical issuance stage linked to SRV.
+ */
+export function downloadSivPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Request details not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF generation libraries not loaded. Please refresh the page.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const sivNo = getDisplayVoucherCode(req, 'SIV');
+        const srvNo = getDisplayVoucherCode(req, 'SRV');
+
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'STORE ISSUE VOUCHER (SIV)',
+            voucherCode: sivNo,
+            rightSubline: `Linked SRV: ${srvNo}`,
+            useGrnColor: true
+        });
+
+        pdf.autoTable({
+            body: [
+                ['Voucher No.:', sivNo, 'Date Issued:', formatShortDate(req.lastIssuedAt) || new Date().toLocaleDateString()],
+                ['SRV No.:', srvNo, 'Department:', req.department || 'N/A'],
+                ['Issued By:', req.lastIssuedByEmail || 'Storekeeper', 'Issued To:', req.lastIssuedRecipient || req.createdByEmail || 'N/A']
+            ],
+            startY: y, theme: 'grid',
+            styles: { fontSize: 8.2, cellPadding: 2.3 },
+            columnStyles: {
+                0: { fontStyle: 'bold', fillColor: palette.grnTint, cellWidth: 28 },
+                1: { cellWidth: 63 },
+                2: { fontStyle: 'bold', fillColor: palette.grnTint, cellWidth: 28 },
+                3: { cellWidth: 63 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        let totalIssuedValue = 0;
+        const body = (req.items || []).map((it, idx) => {
+            const issued = Number(it.issuedQuantity || 0);
+            const unitCost = Number((Number(it.actualPrice || 0) > 0 ? it.actualPrice : it.price) || 0);
+            const lineCost = roundQty(issued * unitCost, 2);
+            totalIssuedValue += lineCost;
+            return [idx + 1, resolveRequestRowItemCode(it), `${it.name || ''}${it.specification ? `\n(${it.specification})` : ''}`, it.unit || 'Each', issued, formatMoney(unitCost, cfg.currency), formatMoney(lineCost, cfg.currency)];
+        });
+        pdf.autoTable({
+            head: [['No.', 'Item Code', 'Description', 'Unit', 'Qty Issued', 'Unit Cost', 'Total Cost']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.grnPrimary, fontSize: 8, textColor: [255, 255, 255] },
+            styles: { fontSize: 8, cellPadding: 2.2 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 9 },
+                1: { halign: 'center', cellWidth: 20, font: 'courier' },
+                3: { halign: 'center', cellWidth: 16 },
+                4: { halign: 'center', cellWidth: 20, fontStyle: 'bold' },
+                5: { halign: 'right', cellWidth: 27 },
+                6: { halign: 'right', cellWidth: 28, fontStyle: 'bold' }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(10.5);
+        pdf.setTextColor(...palette.grnPrimary);
+        pdf.text(`Total Issued Value: ${formatMoney(roundQty(totalIssuedValue, 2), cfg.currency)}`, pageWidth - margin, y, { align: 'right' });
+        y += 7;
+
+        const remarks = [req.purpose ? `Purpose: ${req.purpose}` : '', req.notes ? `Notes: ${req.notes}` : ''].filter(Boolean).join(' | ');
+        pdf.setDrawColor(200);
+        pdf.setFillColor(250, 250, 250);
+        pdf.rect(margin, y, pageWidth - margin * 2, 16, 'FD');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(7.5);
+        pdf.setTextColor(90);
+        pdf.text('Remarks:', margin + 3, y + 4.5);
+        pdf.setFont('helvetica', 'normal');
+        if (remarks) pdf.text(remarks, margin + 3, y + 9.5, { maxWidth: pageWidth - margin * 2 - 6 });
+        y += 20;
+
+        drawVoucherSignatures(pdf, [
+            { label: 'Issued By', stamp: req.lastIssuedByEmail ? req.lastIssuedByEmail.split('@')[0] : '' },
+            { label: 'Received By', stamp: req.lastIssuedRecipient || '' },
+            { label: 'Verified By', stamp: '' },
+            { label: 'Approved By', stamp: req.processedByEmail ? req.processedByEmail.split('@')[0] : '' }
+        ], y, palette, { withDateLine: true });
+        drawVoucherFooter(pdf, cfg, 'SIV');
+        saveJsPdfDocument(pdf, `SIV_${sivNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Store Issue Voucher (SIV) PDF downloaded!");
+    } catch (err) {
+        console.error('SIV PDF error:', err);
+        showNotification("Could not generate SIV PDF.", true);
+    }
+}
+
+/**
+ * Voucher 3: Purchase Requisition Voucher (PR) — Flow B internal request & GM sign-off stage.
+ */
+export function downloadPrPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Request details not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF generation libraries not loaded. Please refresh the page.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const prNo = getDisplayVoucherCode(req, 'PR');
+
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'PURCHASE REQUISITION VOUCHER (PR)',
+            voucherCode: prNo,
+            rightSubline: `Status: ${req.status || 'Pending'}`
+        });
+
+        const metaRows = [
+            ['PR No.:', prNo, 'Date:', formatShortDate(req.createdAt) || 'N/A'],
+            ['Department:', req.department || 'N/A', 'Required Date:', req.requiredBy || 'N/A'],
+            ['Requested By:', req.createdByEmail || 'N/A', 'Priority:', req.priority || 'Normal'],
+            ['Purpose:', { content: req.purpose || req.notes || '—', colSpan: 3 }]
+        ];
+        pdf.autoTable({
+            body: metaRows, startY: y, theme: 'grid',
+            styles: { fontSize: 8.2, cellPadding: 2.3 },
+            columnStyles: {
+                0: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 28 },
+                1: { cellWidth: 63 },
+                2: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 28 },
+                3: { cellWidth: 63 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        let estSubtotal = 0;
+        const body = (req.items || []).map((it, idx) => {
+            const qty = Number(it.originalRequestedQuantity ?? it.quantity ?? 0);
+            const isUnknown = (Boolean(it.priceUnknown) || Boolean(it.wasPriceUnknown)) && (it.estimatedPrice === null || it.estimatedPrice === undefined);
+            const estUnit = isUnknown ? 0 : Number(it.estimatedPrice ?? it.price ?? 0);
+            const estLine = isUnknown ? 0 : roundQty(qty * estUnit, 2);
+            estSubtotal += estLine;
+            return [
+                idx + 1,
+                resolveRequestRowItemCode(it),
+                it.name || '',
+                it.specification || '—',
+                it.originalUnit || it.unit || 'Each',
+                qty,
+                isUnknown ? 'Quote TBD' : formatMoney(estUnit, cfg.currency),
+                isUnknown ? 'TBD' : formatMoney(estLine, cfg.currency)
+            ];
+        });
+        pdf.autoTable({
+            head: [['No.', 'Code', 'Description', 'Specification', 'Unit', 'Qty', 'Est. Unit Price', 'Est. Total']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 7.7, textColor: [255, 255, 255] },
+            styles: { fontSize: 7.7, cellPadding: 2.1 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 8 },
+                1: { halign: 'center', cellWidth: 16, font: 'courier' },
+                3: { cellWidth: 32 },
+                4: { halign: 'center', cellWidth: 15 },
+                5: { halign: 'center', cellWidth: 13 },
+                6: { halign: 'right', cellWidth: 25 },
+                7: { halign: 'right', cellWidth: 26, fontStyle: 'bold' }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = drawRejectedItemsSection(pdf, req, pdf.lastAutoTable.finalY + 5, margin);
+
+        const estTotal = req.estimatedTotalCost !== undefined ? Number(req.estimatedTotalCost) : roundQty(estSubtotal, 2);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(10.5);
+        pdf.setTextColor(...palette.primary);
+        const totalLabel = (req.hasUnquotedItems && estTotal <= 0) ? 'Quote TBD' : `${formatMoney(estTotal, cfg.currency)}${req.hasUnquotedItems ? ' + Quote TBD' : ''}`;
+        pdf.text(`Estimated Total: ${totalLabel}`, pageWidth - margin, y + 1, { align: 'right' });
+        y += 8;
+
+        if (req.notes && req.notes !== req.purpose) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8);
+            pdf.setTextColor(70);
+            pdf.text(`Notes: ${req.notes}`, margin, y, { maxWidth: 182 });
+            y += 6;
+        }
+
+        drawVoucherSignatures(pdf, [
+            { label: 'Requested By', stamp: req.createdByEmail ? req.createdByEmail.split('@')[0] : '' },
+            { label: 'Dept. Head', stamp: '' },
+            { label: 'Procurement', stamp: req.orderedByEmail ? req.orderedByEmail.split('@')[0] : '' },
+            { label: 'Finance', stamp: '' },
+            { label: 'General Manager', stamp: req.processedByEmail ? `${req.processedByEmail.split('@')[0]}` : '' }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'PR');
+        saveJsPdfDocument(pdf, `PR_${prNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Purchase Requisition Voucher (PR) PDF downloaded!");
+    } catch (err) {
+        console.error('PR PDF error:', err);
+        showNotification("Could not generate PR PDF.", true);
+    }
+}
+
+/**
+ * Voucher 4: Purchase Order Voucher (PO) — Flow B official vendor order linked to PR.
+ */
+export function downloadPoPdf(requestId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === requestId);
+    if (!req) { showNotification("Purchase Order details not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF generation libraries not loaded. Please refresh the page.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const poNo = getDisplayVoucherCode(req, 'PO');
+        const prNo = getDisplayVoucherCode(req, 'PR');
+        const vendorsList = extractRequestVendors(req);
+        const normTerms = normalizePaymentTerm(req.paymentTerms);
+        const termsLabel = (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(normTerms)) ? `${normTerms} [CREDIT]` : normTerms;
+
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'PURCHASE ORDER VOUCHER (PO)',
+            voucherCode: poNo,
+            rightSubline: `Linked PR: ${prNo} | ${req.status || 'Ordered'}`
+        });
+
+        const metaRows = [
+            ['PO No.:', poNo, 'Date:', formatShortDate(req.orderedAt || req.createdAt) || 'N/A'],
+            ['PR No.:', prNo, 'Vendor Name:', req.supplier || vendorsList.map(v => v.name).join(', ') || 'TBD'],
+            ['Vendor TIN:', req.supplierTin || 'N/A', 'Payment Terms:', termsLabel],
+            ['Delivery Terms:', req.deliveryTerms || (req.expectedDeliveryDate ? `Deliver by ${req.expectedDeliveryDate}` : 'TBD'), 'Order / Quote #:', req.orderRef || 'N/A'],
+            ['Department:', req.department || 'Store', 'Required Date:', req.requiredBy || 'N/A']
+        ];
+        pdf.autoTable({
+            body: metaRows, startY: y, theme: 'grid',
+            styles: { fontSize: 8.1, cellPadding: 2.2 },
+            columnStyles: {
+                0: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 28 },
+                1: { cellWidth: 63 },
+                2: { fontStyle: 'bold', fillColor: palette.tint, cellWidth: 28 },
+                3: { cellWidth: 63 }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 6;
+
+        const body = (req.items || []).map((it, idx) => {
+            const qty = Number(it.quantity || 0);
+            const unitPrice = Number((Number(it.actualPrice || 0) > 0 ? it.actualPrice : it.price) || 0);
+            const isUnknown = Boolean(it.priceUnknown) && unitPrice <= 0;
+            const desc = `${it.name || ''}${it.specification ? `\n(${it.specification})` : ''}${it.notPurchased ? ' [Not Bought]' : ''}`;
+            return [
+                idx + 1,
+                resolveRequestRowItemCode(it),
+                desc,
+                it.notPurchased ? '—' : (it.supplier || req.supplier || 'TBD'),
+                it.unit || 'Each',
+                qty,
+                isUnknown ? 'Quote TBD' : formatMoney(unitPrice, cfg.currency),
+                isUnknown ? 'TBD' : formatMoney(it.notPurchased ? 0 : roundQty(unitPrice * qty, 2), cfg.currency)
+            ];
+        });
+        pdf.autoTable({
+            head: [['No.', 'Code', 'Description', 'Vendor', 'Unit', 'Qty', 'Unit Price', 'Total']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 7.7, textColor: [255, 255, 255] },
+            styles: { fontSize: 7.7, cellPadding: 2.1 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 8 },
+                1: { halign: 'center', cellWidth: 16, font: 'courier' },
+                3: { cellWidth: 28 },
+                4: { halign: 'center', cellWidth: 15 },
+                5: { halign: 'center', cellWidth: 13 },
+                6: { halign: 'right', cellWidth: 24 },
+                7: { halign: 'right', cellWidth: 25, fontStyle: 'bold' }
+            },
+            margin: { left: margin, right: margin }
+        });
+        y = drawRejectedItemsSection(pdf, req, pdf.lastAutoTable.finalY + 5, margin);
+
+        const effectiveTotal = getEffectiveRequestCost(req);
+        const subtotal = Number(req.actualSubtotalCost ?? req.subtotalCost ?? effectiveTotal);
+        const discount = Number(req.discountAmount || 0);
+        const taxRate = Number(req.taxRate || 0);
+        const taxAmount = Number(req.actualTaxAmount ?? req.taxAmount ?? 0);
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8.8);
+        pdf.setTextColor(60);
+        pdf.text(`Subtotal: ${formatMoney(subtotal, cfg.currency)}`, pageWidth - margin, y, { align: 'right' }); y += 4.8;
+        if (discount > 0) {
+            pdf.text(`Discount: -${formatMoney(discount, cfg.currency)}`, pageWidth - margin, y, { align: 'right' }); y += 4.8;
+        }
+        if (taxRate > 0) {
+            pdf.text(`${req.taxLabel || 'VAT'} (${taxRate}%${req.taxIncluded ? ' Incl.' : ''}): ${formatMoney(taxAmount, cfg.currency)}${req.taxIncluded ? ' (incl.)' : ''}`, pageWidth - margin, y, { align: 'right' });
+            y += 5;
+        }
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(11);
+        pdf.setTextColor(...palette.primary);
+        const grandLabel = (req.hasUnquotedItems && effectiveTotal <= 0) ? 'Quote TBD' : `${formatMoney(effectiveTotal, cfg.currency)}${req.hasUnquotedItems ? ' + Quote TBD' : ''}`;
+        pdf.text(`Grand Total: ${grandLabel}`, pageWidth - margin, y + 1, { align: 'right' });
+        y += 8;
+
+        if (req.purchasingNotes || req.amendmentReason || req.approvalNotes) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(7.8);
+            pdf.setTextColor(70);
+            if (req.purchasingNotes) { pdf.text(`Purchasing Notes: ${req.purchasingNotes}`, margin, y, { maxWidth: 182 }); y += 5; }
+            if (req.amendmentReason) { pdf.text(`Amendment Note: ${req.amendmentReason}`, margin, y, { maxWidth: 182 }); y += 5; }
+            if (req.approvalNotes) { pdf.text(`Approval Note: ${req.approvalNotes}`, margin, y, { maxWidth: 182 }); y += 5; }
+        }
+
+        drawVoucherSignatures(pdf, [
+            { label: 'Prepared By', stamp: req.orderedByEmail ? req.orderedByEmail.split('@')[0] : '' },
+            { label: 'Finance', stamp: '' },
+            { label: 'Approved By', stamp: req.processedByEmail ? req.processedByEmail.split('@')[0] : '' },
+            { label: 'Vendor Acceptance', stamp: '' }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'PO');
+        saveJsPdfDocument(pdf, `PO_${poNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Purchase Order Voucher (PO) PDF downloaded!");
+    } catch (err) {
+        console.error('PO PDF error:', err);
+        showNotification("Could not generate PO PDF.", true);
+    }
+}
+
+/**
+ * Smart shortcut kept for compact table action buttons (Reports ledger, etc.).
+ * Dispatches to the exact official voucher matching the request's type & stage.
+ */
 export function downloadRequestVoucherPdf(requestId) {
     const req = (state.allRequestsCache || []).find(r => r.id === requestId);
     if (!req) {
         showNotification("Request details not found.", true);
         return;
     }
-
-    const jsPDF = getJsPdfInstance();
-    if (!jsPDF) {
-        showNotification("PDF generation libraries not loaded. Please refresh the page.", true);
-        return;
+    const isPO = isPurchaseRequest(req);
+    if (isPO) {
+        if (['Pending', 'Rejected', 'Cancelled'].includes(req.status)) {
+            return downloadPrPdf(requestId);
+        }
+        return downloadPoPdf(requestId);
     }
-
-    try {
-        const cfg = getHotelSettings();
-        const isPO = isPurchaseRequest(req);
-        const docTitle = isPO ? 'PURCHASE ORDER' : 'STORE REQUISITION & ISSUE SLIP';
-        const pdf = new jsPDF('p', 'mm', 'a4');
-        const margin = 15;
-        const pageWidth = pdf.internal.pageSize.getWidth();
-
-        // Top Banner
-        pdf.setFillColor(26, 54, 93);
-        pdf.rect(0, 0, pageWidth, 28, 'F');
-        pdf.setFontSize(16);
-        pdf.setTextColor(255, 255, 255);
-        pdf.text(cfg.hotelName, margin, 13);
-        pdf.setFontSize(10);
-        pdf.text(docTitle, margin, 21);
-        pdf.setFontSize(9);
-        pdf.text(`Ref: #${req.id.substring(0, 8).toUpperCase()}`, pageWidth - margin, 13, { align: 'right' });
-        pdf.text(`Status: ${req.status || 'Pending'}`, pageWidth - margin, 21, { align: 'right' });
-
-        if (cfg.hotelAddress) {
-            pdf.setTextColor(90);
-            pdf.setFontSize(8.5);
-            pdf.text(cfg.hotelAddress, margin, 34);
-        }
-
-        // Metadata Grid
-        const metaStartY = cfg.hotelAddress ? 40 : 36;
-        const createdStr = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleString() : 'N/A';
-        const vendorsList = isPO ? extractRequestVendors(req) : [];
-        const supplierLabel = isPO
-            ? (req.supplier || vendorsList.map(v => v.name).join(', ') || 'TBD')
-            : (req.lastIssuedRecipient || 'Pending Issue');
-        const metaRows = [
-            ['Department:', req.department || 'N/A', 'Priority:', req.priority || 'Normal'],
-            ['Requested By:', req.createdByEmail || 'N/A', 'Date Submitted:', createdStr],
-            ['Required By:', req.requiredBy || 'N/A', isPO ? (vendorsList.length > 1 ? 'Vendors:' : 'Supplier:') : 'Issued To:', supplierLabel]
-        ];
-        if (isPO && (req.supplierTin || req.paymentTerms)) {
-            const normTerms = normalizePaymentTerm(req.paymentTerms);
-            const termsLabel = (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(normTerms)) ? `${normTerms} [CREDIT]` : normTerms;
-            metaRows.push(['Supplier TIN:', req.supplierTin || 'N/A', 'Payment Terms:', termsLabel]);
-        }
-        if (isPO && (req.orderRef || req.deliveryNote || req.lastIssuedRecipient)) {
-            metaRows.push(['Order Ref:', req.orderRef || 'N/A', req.lastIssuedRecipient ? 'Issued To:' : 'Delivery Inv #:', req.lastIssuedRecipient || req.deliveryNote || 'Pending']);
-        }
-
-        pdf.autoTable({
-            body: metaRows,
-            startY: metaStartY,
-            theme: 'grid',
-            styles: { fontSize: 8.5, cellPadding: 2.5 },
-            columnStyles: {
-                0: { fontStyle: 'bold', fillColor: [244, 246, 249], cellWidth: 28 },
-                1: { cellWidth: 62 },
-                2: { fontStyle: 'bold', fillColor: [244, 246, 249], cellWidth: 28 },
-                3: { cellWidth: 62 }
-            },
-            margin: { left: margin, right: margin }
-        });
-
-        let cursorY = pdf.lastAutoTable.finalY + 8;
-
-        // Line Items
-        const head = isPO
-            ? [['#', 'Item Description', 'Vendor', 'Unit', 'Ordered', 'Received', 'Unit Price', 'Line Total']]
-            : [['#', 'Item Description', 'Unit', 'Requested', 'Issued', 'Est. Unit Price', 'Est. Total']];
-
-        const body = (req.items || []).map((it, idx) => {
-            const qty = Number(it.quantity || 0);
-            const fulfilled = isPO ? Number(it.receivedQuantity || 0) : Number(it.issuedQuantity || 0);
-            const unitPrice = Number((isPO && it.actualPrice > 0) ? it.actualPrice : (it.price || 0));
-            const isUnknown = Boolean(it.priceUnknown) && unitPrice <= 0;
-            const priceCell = isUnknown ? 'Quote TBD' : formatMoney(unitPrice, cfg.currency);
-            const totalCell = isUnknown ? 'TBD' : formatMoney(unitPrice * qty, cfg.currency);
-            if (isPO) {
-                return [idx + 1, `${it.name || ''}${it.notPurchased ? ' [Not Bought]' : ''}`, it.notPurchased ? '—' : (it.supplier || req.supplier || 'TBD'), it.unit || 'Each', qty, fulfilled, priceCell, totalCell];
-            }
-            return [idx + 1, it.name || '', it.unit || 'Each', qty, fulfilled, priceCell, totalCell];
-        });
-
-        pdf.autoTable({
-            head,
-            body,
-            startY: cursorY,
-            headStyles: { fillColor: [44, 82, 130], fontSize: 8.5 },
-            styles: { fontSize: 8.5 },
-            columnStyles: isPO ? {
-                0: { halign: 'center', cellWidth: 9 },
-                4: { halign: 'center' },
-                5: { halign: 'center' },
-                6: { halign: 'right' },
-                7: { halign: 'right', fontStyle: 'bold' }
-            } : {
-                0: { halign: 'center', cellWidth: 10 },
-                3: { halign: 'center' },
-                4: { halign: 'center' },
-                5: { halign: 'right' },
-                6: { halign: 'right', fontStyle: 'bold' }
-            },
-            margin: { left: margin, right: margin }
-        });
-
-        cursorY = pdf.lastAutoTable.finalY + 6;
-        if (Array.isArray(req.rejectedItems) && req.rejectedItems.length > 0) {
-            pdf.setFontSize(8.5);
-            pdf.setTextColor(180, 35, 35);
-            pdf.text(`Pinned-Out / Rejected Items (${req.rejectedItems.length}):`, margin, cursorY);
-            cursorY += 4;
-            pdf.autoTable({
-                head: [['Rejected Item', 'Qty', 'Unit', 'Reason']],
-                body: req.rejectedItems.map(r => [r.name || '', Number(r.quantity || 0), r.unit || 'Each', r.rejectedReason || 'Excluded by Approver']),
-                startY: cursorY,
-                headStyles: { fillColor: [180, 35, 35], fontSize: 8 },
-                styles: { fontSize: 8 },
-                margin: { left: margin, right: margin }
-            });
-            cursorY = pdf.lastAutoTable.finalY + 6;
-        }
-        const effectiveVoucherTotal = getEffectiveRequestCost(req);
-        const voucherEstimate = req.estimatedTotalCost !== undefined ? Number(req.estimatedTotalCost) : effectiveVoucherTotal;
-        const hasBreakdown = Number(req.taxRate || 0) > 0 || Number(req.discountAmount || 0) > 0 || Math.abs(effectiveVoucherTotal - voucherEstimate) > 0.01;
-        if (hasBreakdown) {
-            pdf.setFontSize(9);
-            pdf.setTextColor(70);
-            if (Math.abs(effectiveVoucherTotal - voucherEstimate) > 0.01) {
-                pdf.text(`Original Estimate: ${formatMoney(voucherEstimate, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
-                cursorY += 5;
-            }
-            pdf.text(`Items Subtotal: ${formatMoney(req.actualSubtotalCost ?? req.subtotalCost ?? 0, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
-            cursorY += 5;
-            if (Number(req.discountAmount || 0) > 0) {
-                pdf.text(`Discount: -${formatMoney(req.discountAmount, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
-                cursorY += 5;
-            }
-            if (Number(req.taxRate || 0) > 0) {
-                const taxDesc = req.taxIncluded
-                    ? `${req.taxLabel || 'VAT'} (${Number(req.taxRate)}% Incl.): ${formatMoney(req.actualTaxAmount ?? req.taxAmount ?? 0, cfg.currency)} (incl.)`
-                    : `${req.taxLabel || 'VAT'} (${Number(req.taxRate)}%): ${formatMoney(req.actualTaxAmount ?? req.taxAmount ?? 0, cfg.currency)}`;
-                pdf.text(taxDesc, pageWidth - margin, cursorY, { align: 'right' });
-                cursorY += 5;
-            }
-        }
-        pdf.setFontSize(11);
-        pdf.setTextColor(26, 54, 93);
-        const voucherTotalStr = (req.hasUnquotedItems && effectiveVoucherTotal <= 0)
-            ? 'Quote TBD (Unknown Prices)'
-            : `${formatMoney(effectiveVoucherTotal, cfg.currency)}${req.hasUnquotedItems ? ' + Quote TBD' : ''}`;
-        pdf.text(`Grand Total: ${voucherTotalStr}`, pageWidth - margin, cursorY, { align: 'right' });
-
-        if (req.notes || req.approvalNotes || req.amendmentReason) {
-            cursorY += 8;
-            pdf.setFontSize(8.5);
-            pdf.setTextColor(70);
-            if (req.notes) {
-                pdf.text(`Notes: ${req.notes}`, margin, cursorY, { maxWidth: pageWidth - margin * 2 });
-                cursorY += 6;
-            }
-            if (req.amendmentReason) {
-                pdf.text(`Price Amendment Note: ${req.amendmentReason}`, margin, cursorY, { maxWidth: pageWidth - margin * 2 });
-                cursorY += 6;
-            }
-            if (req.approvalNotes) {
-                pdf.text(`${req.processedByRole || 'Approver'} Notes: ${req.approvalNotes}`, margin, cursorY, { maxWidth: pageWidth - margin * 2 });
-            }
-        }
-
-        // Signature Block at bottom
-        const sigY = Math.max(cursorY + 24, 240);
-        const colW = (pageWidth - margin * 2) / 3;
-        pdf.setDrawColor(160);
-        pdf.setFontSize(8.5);
-        pdf.setTextColor(80);
-        const approverSigLabel = `Approved By (${req.processedByRole || (isPO ? 'General Manager' : 'Finance / GM')})`;
-        const labels = isPO
-            ? ['Prepared By (Purchasing)', approverSigLabel, 'Received By (Storekeeper)']
-            : ['Requested By (Dept Staff)', approverSigLabel, 'Issued By (Storekeeper) / Recipient'];
-        labels.forEach((lbl, idx) => {
-            const x1 = margin + idx * colW + 3;
-            const x2 = margin + (idx + 1) * colW - 3;
-            pdf.line(x1, sigY, x2, sigY);
-            pdf.text(lbl, (x1 + x2) / 2, sigY + 5, { align: 'center' });
-        });
-
-        pdf.setFontSize(8);
-        pdf.setTextColor(150);
-        pdf.text(`${cfg.footerNote} — Generated ${new Date().toLocaleString()}`, pageWidth / 2, pdf.internal.pageSize.getHeight() - 8, { align: 'center' });
-
-        const prefix = isPO ? 'PO' : 'Requisition_Slip';
-        saveJsPdfDocument(pdf, `${prefix}_${req.id.substring(0, 8)}.pdf`);
-        showNotification(`${isPO ? 'Purchase Order' : 'Requisition Slip'} PDF downloaded!`);
-    } catch (err) {
-        console.error('Voucher PDF error:', err);
-        showNotification("Could not generate voucher PDF.", true);
+    if (['Partially Issued', 'Issued'].includes(req.status)) {
+        return downloadSivPdf(requestId);
     }
+    return downloadSrvPdf(requestId);
 }
 
 /**
- * Generates an official Goods Received Note (GRN) PDF for inspected vendor deliveries.
+ * Voucher 5: Store Goods Receiving Note (GRN) PDF with Item Code, Rejected Qty, VAT Breakdown & 5 Signatures.
  */
 export function downloadGrnPdf(requestId) {
     const req = (state.allRequestsCache || []).find(r => r.id === requestId);
@@ -3394,109 +3843,124 @@ export function downloadGrnPdf(requestId) {
 
     try {
         const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
         const pdf = new jsPDF('p', 'mm', 'a4');
-        const margin = 15;
+        const margin = 14;
         const pageWidth = pdf.internal.pageSize.getWidth();
+        const grnNo = getDisplayVoucherCode(req, 'GRN');
+        const poNo = getDisplayVoucherCode(req, 'PO');
 
-        pdf.setFillColor(16, 85, 65);
-        pdf.rect(0, 0, pageWidth, 28, 'F');
-        pdf.setFontSize(16);
-        pdf.setTextColor(255, 255, 255);
-        pdf.text(cfg.hotelName, margin, 13);
-        pdf.setFontSize(10);
-        pdf.text('GOODS RECEIVED NOTE (GRN)', margin, 21);
-        pdf.setFontSize(9);
-        pdf.text(`GRN Ref: #GRN-${req.id.substring(0, 8).toUpperCase()}`, pageWidth - margin, 13, { align: 'right' });
-        pdf.text(`PO Status: ${req.status || 'Received'}`, pageWidth - margin, 21, { align: 'right' });
-
-        if (cfg.hotelAddress) {
-            pdf.setTextColor(90);
-            pdf.setFontSize(8.5);
-            pdf.text(cfg.hotelAddress, margin, 34);
-        }
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'STORE GOODS RECEIVING NOTE (GRN)',
+            voucherCode: grnNo,
+            rightSubline: `PO Ref: ${poNo} | ${req.status || 'Received'}`,
+            useGrnColor: true
+        });
 
         const receivedDate = req.lastReceivedAt?.toDate ? req.lastReceivedAt.toDate().toLocaleString() : new Date().toLocaleString();
         const grnNormTerms = normalizePaymentTerm(req.paymentTerms);
         const grnTermsLabel = (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(grnNormTerms)) ? `${grnNormTerms} [CREDIT]` : grnNormTerms;
         const metaRows = [
-            ['PO Reference:', `#${req.id.substring(0, 8).toUpperCase()}`, 'Date Received:', receivedDate],
-            ['Supplier:', req.supplier || 'Vendor', 'Supplier TIN:', req.supplierTin || 'N/A'],
-            ['Delivery Note / Inv #:', req.deliveryNote || 'N/A', 'Payment Terms:', grnTermsLabel],
-            ['Received By:', req.lastReceivedByEmail || 'Storekeeper', 'Ordered By:', req.orderedByEmail || req.createdByEmail || 'N/A']
+            ['GRN No.:', grnNo, 'Date:', receivedDate],
+            ['PO No.:', poNo, 'Delivery Note No.:', req.deliveryNote || 'N/A'],
+            ['Supplier Name:', req.supplier || 'Vendor', 'Receiving Store:', req.receivingStore || cfg.receivingStoreName || 'Central Store'],
+            ['Supplier TIN:', req.supplierTin || 'N/A', 'Payment Terms:', grnTermsLabel]
         ];
 
         pdf.autoTable({
             body: metaRows,
-            startY: cfg.hotelAddress ? 40 : 36,
+            startY: y,
             theme: 'grid',
-            styles: { fontSize: 8.5, cellPadding: 2.5 },
+            styles: { fontSize: 8.1, cellPadding: 2.2 },
             columnStyles: {
-                0: { fontStyle: 'bold', fillColor: [240, 249, 245], cellWidth: 34 },
-                1: { cellWidth: 56 },
-                2: { fontStyle: 'bold', fillColor: [240, 249, 245], cellWidth: 32 },
-                3: { cellWidth: 58 }
+                0: { fontStyle: 'bold', fillColor: palette.grnTint, cellWidth: 30 },
+                1: { cellWidth: 61 },
+                2: { fontStyle: 'bold', fillColor: palette.grnTint, cellWidth: 30 },
+                3: { cellWidth: 61 }
             },
             margin: { left: margin, right: margin }
         });
 
-        let totalAcceptedVal = 0;
-        const head = [['#', 'Item Description', 'Vendor', 'Unit', 'Ordered', 'Accepted', 'Dmg', 'Actual Price', 'Accepted Total']];
+        const head = [['No.', 'Item Code', 'Description', 'Unit', 'Qty Ord.', 'Qty Recv.', 'Qty Rej.', 'Remarks']];
         const body = (req.items || []).map((it, idx) => {
             const ord = Number(it.quantity || 0);
             const rec = Number(it.receivedQuantity || 0);
             const dmg = Number(it.damagedQuantity || 0);
-            const price = Number((it.actualPrice > 0 ? it.actualPrice : it.price) || 0);
-            const lineTotal = roundQty(rec * price, 2);
-            totalAcceptedVal += lineTotal;
-            return [idx + 1, `${it.name || ''}${it.notPurchased ? ' [Not Bought]' : ''}`, it.notPurchased ? '—' : (it.supplier || req.supplier || 'Vendor'), it.unit || 'Each', ord, rec, dmg, formatMoney(price, cfg.currency), formatMoney(lineTotal, cfg.currency)];
+            const remarkParts = [];
+            if (it.notPurchased) remarkParts.push('Not Bought');
+            if (it.supplier && req.supplier && req.supplier.includes(',')) remarkParts.push(it.supplier);
+            if (it.actualPrice > 0 && Math.abs(it.actualPrice - (it.price || 0)) > 0.01) remarkParts.push(`Act: ${formatMoney(it.actualPrice, cfg.currency)}`);
+            return [
+                idx + 1,
+                resolveRequestRowItemCode(it),
+                `${it.name || ''}${it.specification ? `\n(${it.specification})` : ''}`,
+                it.unit || 'Each',
+                ord,
+                rec,
+                dmg,
+                remarkParts.join(' • ') || (rec >= ord && !it.notPurchased ? 'OK' : '')
+            ];
         });
 
         pdf.autoTable({
             head,
             body,
-            startY: pdf.lastAutoTable.finalY + 8,
-            headStyles: { fillColor: [16, 85, 65], fontSize: 8 },
-            styles: { fontSize: 8 },
+            startY: pdf.lastAutoTable.finalY + 6,
+            theme: 'grid',
+            headStyles: { fillColor: palette.grnPrimary, fontSize: 7.8, textColor: [255, 255, 255] },
+            styles: { fontSize: 7.8, cellPadding: 2.1 },
             columnStyles: {
-                0: { halign: 'center', cellWidth: 9 },
-                4: { halign: 'center' },
-                5: { halign: 'center', fontStyle: 'bold' },
-                6: { halign: 'center' },
-                7: { halign: 'right' },
-                8: { halign: 'right', fontStyle: 'bold' }
+                0: { halign: 'center', cellWidth: 8 },
+                1: { halign: 'center', cellWidth: 18, font: 'courier' },
+                3: { halign: 'center', cellWidth: 15 },
+                4: { halign: 'center', cellWidth: 16 },
+                5: { halign: 'center', cellWidth: 17, fontStyle: 'bold' },
+                6: { halign: 'center', cellWidth: 15 },
+                7: { cellWidth: 32 }
             },
             margin: { left: margin, right: margin }
         });
 
-        let cursorY = pdf.lastAutoTable.finalY + 7;
+        const fin = computeGrnFinancials(req);
+        let cursorY = pdf.lastAutoTable.finalY + 6;
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8.8);
+        pdf.setTextColor(60);
+        pdf.text(`Subtotal: ${formatMoney(fin.subtotal, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
+        cursorY += 4.8;
+        if (fin.discountAmount > 0) {
+            pdf.text(`Discount: -${formatMoney(fin.discountAmount, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
+            cursorY += 4.8;
+        }
+        if (fin.taxRate > 0) {
+            pdf.text(`${fin.taxLabel} (${fin.taxRate}%${fin.taxIncluded ? ' Incl.' : ''}): ${formatMoney(fin.taxAmount, cfg.currency)}${fin.taxIncluded ? ' (incl.)' : ''}`, pageWidth - margin, cursorY, { align: 'right' });
+            cursorY += 5;
+        }
+        pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(11);
-        pdf.setTextColor(16, 85, 65);
-        pdf.text(`Total Accepted Delivery Value: ${formatMoney(totalAcceptedVal, cfg.currency)}`, pageWidth - margin, cursorY, { align: 'right' });
+        pdf.setTextColor(...palette.grnPrimary);
+        pdf.text(`Grand Total: ${formatMoney(fin.grandTotal, cfg.currency)}`, pageWidth - margin, cursorY + 1, { align: 'right' });
+        cursorY += 8;
 
         if (req.receiveNotes) {
-            cursorY += 8;
-            pdf.setFontSize(8.5);
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8);
             pdf.setTextColor(70);
             pdf.text(`Inspection / Storage Notes: ${req.receiveNotes}`, margin, cursorY, { maxWidth: pageWidth - margin * 2 });
+            cursorY += 6;
         }
 
-        const sigY = Math.max(cursorY + 24, 240);
-        const colW = (pageWidth - margin * 2) / 3;
-        pdf.setDrawColor(160);
-        pdf.setFontSize(8.5);
-        pdf.setTextColor(80);
-        ['Delivered By (Supplier / Driver)', 'Inspected & Received (Storekeeper)', 'Verified By (Purchasing / Finance)'].forEach((lbl, idx) => {
-            const x1 = margin + idx * colW + 3;
-            const x2 = margin + (idx + 1) * colW - 3;
-            pdf.line(x1, sigY, x2, sigY);
-            pdf.text(lbl, (x1 + x2) / 2, sigY + 5, { align: 'center' });
-        });
+        drawVoucherSignatures(pdf, [
+            { label: 'Delivered By', stamp: '' },
+            { label: 'Received By', stamp: req.lastReceivedByEmail ? req.lastReceivedByEmail.split('@')[0] : '' },
+            { label: 'Quality Checked', stamp: '' },
+            { label: 'Storekeeper', stamp: req.lastReceivedByEmail ? req.lastReceivedByEmail.split('@')[0] : '' },
+            { label: 'Finance', stamp: '' }
+        ], cursorY, palette);
+        drawVoucherFooter(pdf, cfg, 'GRN');
 
-        pdf.setFontSize(8);
-        pdf.setTextColor(150);
-        pdf.text(`${cfg.footerNote} — GRN Generated ${new Date().toLocaleString()}`, pageWidth / 2, pdf.internal.pageSize.getHeight() - 8, { align: 'center' });
-
-        saveJsPdfDocument(pdf, `GRN_${req.id.substring(0, 8)}.pdf`);
+        saveJsPdfDocument(pdf, `GRN_${grnNo.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
         showNotification("Goods Received Note (GRN) PDF downloaded!");
     } catch (err) {
         console.error('GRN PDF error:', err);
@@ -3995,6 +4459,57 @@ export function handleQuickOrderLowStock() {
 /**
  * Saves white-label hotel identity, currency, address, and voucher footer to Firestore settings/general.
  */
+export function handleHotelLogoFileSelect(e) {
+    const file = e?.target?.files?.[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/i.test(file.type || '')) {
+        showNotification("Please select a PNG, JPG, or WebP logo image.", true);
+        e.target.value = '';
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+            const maxW = 240;
+            const maxH = 120;
+            const scale = Math.min(1, maxW / img.width, maxH / img.height);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/png');
+            if (!isSafeLogoDataUrl(dataUrl)) {
+                showNotification("Logo image is too large after resizing. Please pick a simpler image.", true);
+                return;
+            }
+            const hidden = document.getElementById('setting-hotel-logo-data');
+            const preview = document.getElementById('setting-hotel-logo-preview');
+            const clearBtn = document.getElementById('clear-hotel-logo-btn');
+            if (hidden) hidden.value = dataUrl;
+            if (preview) { preview.src = dataUrl; preview.classList.remove('hidden'); }
+            if (clearBtn) clearBtn.classList.remove('hidden');
+            showNotification("Logo staged — click Save Settings to apply to all vouchers.");
+        };
+        img.onerror = () => showNotification("Could not read image file.", true);
+        img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+}
+
+export function handleClearHotelLogo() {
+    const hidden = document.getElementById('setting-hotel-logo-data');
+    const preview = document.getElementById('setting-hotel-logo-preview');
+    const fileInp = document.getElementById('setting-hotel-logo-file');
+    const clearBtn = document.getElementById('clear-hotel-logo-btn');
+    if (hidden) hidden.value = '';
+    if (fileInp) fileInp.value = '';
+    if (preview) { preview.removeAttribute('src'); preview.classList.add('hidden'); }
+    if (clearBtn) clearBtn.classList.add('hidden');
+}
+
 export async function handleSaveHotelSettings(e) {
     e.preventDefault();
     if (!hasPermission(state.userRole, 'manage_settings')) {
@@ -4003,8 +4518,12 @@ export async function handleSaveHotelSettings(e) {
     }
 
     const hotelName = (document.getElementById('setting-hotel-name')?.value || '').trim();
+    const hotelSubtitle = (document.getElementById('setting-hotel-subtitle')?.value || '').trim();
     const currency = (document.getElementById('setting-currency')?.value || '').trim();
     const hotelAddress = (document.getElementById('setting-hotel-address')?.value || '').trim();
+    const receivingStoreName = (document.getElementById('setting-receiving-store')?.value || 'Central Store').trim() || 'Central Store';
+    const voucherTheme = document.getElementById('setting-voucher-theme')?.value === 'green' ? 'green' : 'navy';
+    const hotelLogoDataUrl = (document.getElementById('setting-hotel-logo-data')?.value || '').trim();
     const footerNote = (document.getElementById('setting-footer-note')?.value || '').trim();
     const taxLabel = (document.getElementById('setting-tax-label')?.value || 'VAT').trim() || 'VAT';
     const defaultTaxRate = Math.max(0, Math.min(100, parseFloat(document.getElementById('setting-default-tax')?.value) || 0));
@@ -4018,13 +4537,21 @@ export async function handleSaveHotelSettings(e) {
         showNotification("Hotel Name and Currency Label are required.", true);
         return;
     }
+    if (!isSafeLogoDataUrl(hotelLogoDataUrl)) {
+        showNotification("Invalid or oversized hotel logo data.", true);
+        return;
+    }
 
     showLoadingOverlay();
     try {
         const payload = {
             hotelName,
+            hotelSubtitle,
             currency,
             hotelAddress,
+            receivingStoreName,
+            voucherTheme,
+            hotelLogoDataUrl,
             taxLabel,
             defaultTaxRate,
             priceAmendmentTolerancePct,
@@ -4036,7 +4563,12 @@ export async function handleSaveHotelSettings(e) {
             updatedBy: state.userId || 'admin'
         };
         await setDoc(doc(state.db, 'settings', 'general'), payload, { merge: true });
-        state.hotelSettings = { ...DEFAULT_HOTEL_SETTINGS, hotelName, currency, hotelAddress, taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled, footerNote: payload.footerNote };
+        state.hotelSettings = {
+            ...DEFAULT_HOTEL_SETTINGS,
+            hotelName, hotelSubtitle, currency, hotelAddress, receivingStoreName, voucherTheme, hotelLogoDataUrl,
+            taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled,
+            footerNote: payload.footerNote
+        };
         applyHotelBranding();
         syncReqTypeUI();
         renderBudgets(state.budgetsCache, state.allRequestsCache);

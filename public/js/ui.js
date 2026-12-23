@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.17.0';
-import { doc, getDoc } from './firebase.js?v=3.17.0';
+import state from './state.js?v=3.18.0';
+import { doc, getDoc } from './firebase.js?v=3.18.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -21,10 +21,10 @@ import {
     getLocalDateIsoString, isRequiredByDateValid,
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
     isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
-    getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
+    getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.17.0';
+} from './config.js?v=3.18.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isPurchaseRequest(req)) return '';
@@ -187,9 +187,15 @@ export function applyHotelBranding() {
     document.title = cfg.hotelName;
 
     const nameInput = document.getElementById('setting-hotel-name');
+    const subtitleInput = document.getElementById('setting-hotel-subtitle');
     const currInput = document.getElementById('setting-currency');
     const addrInput = document.getElementById('setting-hotel-address');
+    const storeInput = document.getElementById('setting-receiving-store');
+    const themeInput = document.getElementById('setting-voucher-theme');
     const footInput = document.getElementById('setting-footer-note');
+    const logoDataInput = document.getElementById('setting-hotel-logo-data');
+    const logoPreview = document.getElementById('setting-hotel-logo-preview');
+    const clearLogoBtn = document.getElementById('clear-hotel-logo-btn');
     const taxLabelInput = document.getElementById('setting-tax-label');
     const defaultTaxInput = document.getElementById('setting-default-tax');
     const priceToleranceInput = document.getElementById('setting-price-tolerance');
@@ -197,9 +203,24 @@ export function applyHotelBranding() {
     const budgetExcludeRestockInput = document.getElementById('setting-budget-exclude-restock');
     const budgetCarryoverInput = document.getElementById('setting-budget-carryover');
     if (nameInput && !nameInput.matches(':focus')) nameInput.value = cfg.hotelName;
+    if (subtitleInput && !subtitleInput.matches(':focus')) subtitleInput.value = cfg.hotelSubtitle || '';
     if (currInput && !currInput.matches(':focus')) currInput.value = cfg.currency;
     if (addrInput && !addrInput.matches(':focus')) addrInput.value = cfg.hotelAddress || '';
+    if (storeInput && !storeInput.matches(':focus')) storeInput.value = cfg.receivingStoreName || 'Central Store';
+    if (themeInput && !themeInput.matches(':focus')) themeInput.value = cfg.voucherTheme === 'green' ? 'green' : 'navy';
     if (footInput && !footInput.matches(':focus')) footInput.value = cfg.footerNote || '';
+    const safeLogo = cfg.hotelLogoDataUrl && isSafeLogoDataUrl(cfg.hotelLogoDataUrl) ? cfg.hotelLogoDataUrl : '';
+    if (logoDataInput) logoDataInput.value = safeLogo;
+    if (logoPreview) {
+        if (safeLogo) {
+            logoPreview.src = safeLogo;
+            logoPreview.classList.remove('hidden');
+        } else {
+            logoPreview.removeAttribute('src');
+            logoPreview.classList.add('hidden');
+        }
+    }
+    if (clearLogoBtn) clearLogoBtn.classList.toggle('hidden', !safeLogo);
     if (taxLabelInput && !taxLabelInput.matches(':focus')) taxLabelInput.value = cfg.taxLabel || 'VAT';
     if (defaultTaxInput && !defaultTaxInput.matches(':focus')) defaultTaxInput.value = Number(cfg.defaultTaxRate || 0);
     if (priceToleranceInput && !priceToleranceInput.matches(':focus')) priceToleranceInput.value = Number(cfg.priceAmendmentTolerancePct ?? 5);
@@ -2137,11 +2158,19 @@ export function showOrderPOModal(req) {
                     </div>
                 </div>
 
-                <div>
-                    <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
-                        Purchasing Notes &amp; Delivery Terms
-                    </label>
-                    <textarea id="order-po-notes" rows="2" placeholder="e.g. Vendor A delivers kitchen ware, Vendor B delivers dry foods..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors">${escapeHtml(req.purchasingNotes || '')}</textarea>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="order-po-delivery-terms" class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
+                            Delivery Terms <span class="font-normal normal-case text-[10px] text-gray-400">(printed on PO)</span>
+                        </label>
+                        <input type="text" id="order-po-delivery-terms" value="${escapeHtml(req.deliveryTerms || '')}" placeholder="e.g. Deliver to Central Store within 3 days" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors">
+                    </div>
+                    <div>
+                        <label for="order-po-notes" class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
+                            Purchasing Notes
+                        </label>
+                        <textarea id="order-po-notes" rows="2" placeholder="e.g. Vendor A delivers kitchen ware, Vendor B delivers dry foods..." class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors">${escapeHtml(req.purchasingNotes || '')}</textarea>
+                    </div>
                 </div>
 
                 <div class="p-3 bg-purple-50 dark:bg-purple-950/30 rounded-lg border border-purple-200 dark:border-purple-800 text-xs text-purple-900 dark:text-purple-200 flex items-start space-x-2">
@@ -2887,7 +2916,13 @@ export function showReceiveGoodsModal(req) {
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                        <label for="receive-goods-store" class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
+                            Receiving Store (GRN)
+                        </label>
+                        <input type="text" id="receive-goods-store" value="${escapeHtml(req.receivingStore || getHotelSettings().receivingStoreName || 'Central Store')}" placeholder="e.g. Central Store" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-emerald-500 focus:border-emerald-500 transition-colors">
+                    </div>
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
                             Delivery Note / Supplier Invoice #
@@ -3284,9 +3319,13 @@ export function showRequestDetailsModal(req) {
         const vendorLine = !isNotBought && isPO && i.supplier
             ? `<div class="text-[10px] text-purple-700 dark:text-purple-300 font-semibold">${escapeHtml(i.supplier)}</div>`
             : '';
+        const codeTag = i.itemCode ? `<span class="font-mono text-[10px] text-gray-400 mr-1">[${escapeHtml(i.itemCode)}]</span>` : '';
+        const specLine = i.specification
+            ? `<div class="text-[10px] text-gray-500 dark:text-gray-400 italic">${escapeHtml(i.specification)}</div>`
+            : '';
         return `
             <tr class="border-b border-gray-150 dark:border-gray-700/60 text-xs ${isNotBought ? 'opacity-60 bg-gray-50 dark:bg-gray-800/50' : ''}">
-                <td class="py-2 px-3 font-medium text-gray-900 dark:text-gray-100">${isNotBought ? `<span class="line-through text-gray-500">${escapeHtml(i.name)}</span> <span class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase">Not Bought</span>` : escapeHtml(i.name)}${vendorLine}</td>
+                <td class="py-2 px-3 font-medium text-gray-900 dark:text-gray-100">${codeTag}${isNotBought ? `<span class="line-through text-gray-500">${escapeHtml(i.name)}</span> <span class="ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase">Not Bought</span>` : escapeHtml(i.name)}${specLine}${vendorLine}</td>
                 <td class="py-2 px-3 text-center text-gray-700 dark:text-gray-300">${isNotBought ? `0 / ${origQty} ${escapeHtml(i.originalUnit || i.unit || '')}` : `${Number(i.quantity || 0)} ${escapeHtml(i.unit || '')}`}</td>
                 <td class="py-2 px-3 text-right text-gray-600 dark:text-gray-400">${isUnknownPrice ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Quote TBD</span>' : (isNotBought ? `<span class="text-gray-400">${money(activePrice)}</span>` : `${estSubHtml}${money(activePrice)}`)}</td>
                 <td class="py-2 px-3 text-right font-semibold text-gray-800 dark:text-gray-200">${isNotBought ? money(0) : (isUnknownPrice ? '<span class="text-amber-700 dark:text-amber-300">TBD</span>' : money(activePrice * (i.quantity || 0)))}</td>
@@ -3306,10 +3345,25 @@ export function showRequestDetailsModal(req) {
 
     const hasFinBreakdown = Number(req.taxRate || 0) > 0 || Number(req.discountAmount || 0) > 0 || hasPriceVariance;
     const grnBtnHtml = (isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status))
-        ? `<button type="button" class="download-grn-pdf-btn px-3.5 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
-               <i class="fas fa-clipboard-check mr-1.5"></i>Print / PDF GRN
+        ? `<button type="button" class="download-grn-pdf-btn px-3 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Goods Receiving Note (GRN)">
+               <i class="fas fa-clipboard-check mr-1"></i>GRN
            </button>`
         : '';
+    const officialVoucherBtnsHtml = isPO
+        ? `<button type="button" class="download-pr-pdf-btn px-3 py-2 border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Purchase Requisition Voucher (PR)">
+               <i class="fas fa-file-alt mr-1"></i>PR PDF
+           </button>
+           ${!['Pending', 'Rejected', 'Cancelled'].includes(req.status) ? `
+           <button type="button" class="download-po-pdf-btn px-3 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Official Purchase Order Voucher (PO)">
+               <i class="fas fa-file-invoice mr-1"></i>PO PDF
+           </button>` : ''}`
+        : `<button type="button" class="download-srv-pdf-btn px-3 py-2 border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-blue-800 dark:text-blue-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Requisition Voucher (SRV)">
+               <i class="fas fa-file-alt mr-1"></i>SRV PDF
+           </button>
+           ${['Partially Issued', 'Issued'].includes(req.status) ? `
+           <button type="button" class="download-siv-pdf-btn px-3 py-2 border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-200 rounded text-xs font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}" title="Store Issue Voucher (SIV)">
+               <i class="fas fa-dolly mr-1"></i>SIV PDF
+           </button>` : ''}`;
 
     const amendmentsList = Array.isArray(req.amendments) && req.amendments.length > 0
         ? `<div class="bg-amber-50/70 dark:bg-amber-950/20 p-3 rounded-lg border border-amber-200 dark:border-amber-800 text-xs space-y-1">
@@ -3444,6 +3498,7 @@ export function showRequestDetailsModal(req) {
                     ${req.createdAt?.toDate ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Created:</span> ${escapeHtml(req.createdAt.toDate().toLocaleString())}</div>` : ''}
                     ${req.processedByEmail ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Reviewed By:</span> ${escapeHtml(req.processedByEmail)} (${escapeHtml(req.processedByRole || 'Approver')})</div>` : ''}
                     ${req.lastIssuedRecipient ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Issued To:</span> ${escapeHtml(req.lastIssuedRecipient)}</div>` : ''}
+                    ${req.purpose ? `<div><span class="font-semibold text-gray-800 dark:text-gray-200">Purpose:</span> ${escapeHtml(req.purpose)}</div>` : ''}
                     <div><span class="font-semibold text-gray-800 dark:text-gray-200">Notes:</span> ${escapeHtml(req.notes || 'None')}</div>
                 </div>
 
@@ -3452,7 +3507,8 @@ export function showRequestDetailsModal(req) {
                         <div class="font-bold text-purple-900 dark:text-purple-300">Vendor Purchase Details:</div>
                         <div><span class="font-semibold">${vendors.length > 1 ? `Suppliers (${vendors.length}):` : 'Supplier:'}</span> ${escapeHtml(req.supplier || vendors.map(v => v.name).join(', ') || 'N/A')}${req.supplierTin ? ` &nbsp;|&nbsp; <span class="font-semibold">TIN:</span> ${escapeHtml(req.supplierTin)}` : ''}${req.paymentTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Terms:</span> ${escapeHtml(normalizePaymentTerm(req.paymentTerms))}` : ''}</div>
                         <div><span class="font-semibold">Order / Quote Ref:</span> ${escapeHtml(req.orderRef || 'N/A')}</div>
-                        <div><span class="font-semibold">Expected Delivery:</span> ${escapeHtml(req.expectedDeliveryDate || 'N/A')}</div>
+                        <div><span class="font-semibold">Expected Delivery:</span> ${escapeHtml(req.expectedDeliveryDate || 'N/A')}${req.deliveryTerms ? ` &nbsp;|&nbsp; <span class="font-semibold">Delivery Terms:</span> ${escapeHtml(req.deliveryTerms)}` : ''}</div>
+                        ${req.receivingStore ? `<div><span class="font-semibold">Receiving Store:</span> ${escapeHtml(req.receivingStore)}</div>` : ''}
                         ${req.deliveryNote ? `<div><span class="font-semibold">Last Delivery Note / Inv #:</span> ${escapeHtml(req.deliveryNote)}</div>` : ''}
                         ${req.purchasingNotes ? `<div><span class="font-semibold">Purchasing Notes:</span> ${escapeHtml(req.purchasingNotes)}</div>` : ''}
                     </div>
@@ -3515,9 +3571,7 @@ export function showRequestDetailsModal(req) {
             <div class="p-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 flex flex-wrap justify-between items-center gap-2">
                 <button type="button" id="footer-close-details-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">Close</button>
                 <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" class="download-voucher-pdf-btn px-3.5 py-2 border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 text-slate-700 dark:text-gray-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}">
-                        <i class="fas fa-print mr-1.5 text-slate-600 dark:text-slate-300"></i>${isPO ? 'Print / PDF PO' : 'Print / PDF Slip'}
-                    </button>
+                    ${officialVoucherBtnsHtml}
                     <a href="${escapeHtml(buildMailtoHref({ to: req.createdByEmail || '', subject: `${getHotelSettings().hotelName} — ${getDisplayRequestRef(req)} (${req.status})`, body: `Request ${getDisplayRequestRef(req)}\nDepartment: ${req.department || ''}\nStatus: ${req.status}\nTotal: ${money(effectiveTotal)}\n` }))}" class="px-3 py-2 border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 text-teal-800 dark:text-teal-200 rounded text-sm font-semibold transition-colors flex items-center" title="Send email via default mail app">
                         <i class="fas fa-envelope mr-1.5"></i>Email
                     </a>
@@ -3845,6 +3899,8 @@ export function duplicateRequestToForm(req) {
 
     const prioEl = document.getElementById('req-priority');
     if (prioEl) prioEl.value = draft.priority;
+    const purposeEl = document.getElementById('req-purpose');
+    if (purposeEl) purposeEl.value = draft.purpose || '';
     const notesEl = document.getElementById('req-notes');
     if (notesEl) notesEl.value = draft.notes;
     const dateEl = document.getElementById('req-date');
@@ -3869,11 +3925,13 @@ export function duplicateRequestToForm(req) {
             const rows = container.querySelectorAll('.item-row');
             const row = rows[rows.length - 1];
             const nameInput = row.querySelector('.item-name');
+            const specInput = row.querySelector('.item-spec');
             const qtyInput = row.querySelector('.item-quantity');
             const unitSelect = row.querySelector('.item-unit');
             const customUnitInp = row.querySelector('.item-unit-custom');
             const priceInput = row.querySelector('.item-price');
             if (nameInput) nameInput.value = it.name;
+            if (specInput) specInput.value = it.specification || '';
             if (qtyInput) qtyInput.value = it.quantity;
             if (unitSelect && it.unit) {
                 if (Array.from(unitSelect.options).some(o => o.value === it.unit)) {
@@ -3933,6 +3991,7 @@ export function addRequestItemRow() {
         <div class="col-span-12 md:col-span-4">
             <label class="block md:hidden text-xs font-semibold text-gray-500 mb-1">Item Name</label>
             <input type="text" class="item-name w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md transition-colors duration-300 text-sm" list="inventory-items-list" placeholder="Search item..." required autocomplete="off">
+            <input type="text" maxlength="120" class="item-spec w-full mt-1 p-1.5 border border-gray-200 dark:border-gray-700 dark:bg-gray-700/70 dark:text-gray-200 rounded text-xs" placeholder="Specification / brand / grade (optional)">
             <div class="item-stock-hint text-[11px] mt-1 font-medium hidden"></div>
         </div>
         <div class="col-span-6 md:col-span-2">
@@ -4829,13 +4888,16 @@ export function renderMyRequests(requests, searchTerm = '') {
             } else if (!po) {
                 // Flow A: Requisition
                 if ((req.status === 'Approved' || req.status === 'Partially Issued')) {
+                    const sivBtn = req.status === 'Partially Issued'
+                        ? `<button type="button" class="download-siv-pdf-btn px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1" data-id="${escapeHtml(req.id)}" title="Download Store Issue Voucher (SIV) PDF"><i class="fas fa-dolly mr-1"></i>SIV</button>`
+                        : '';
                     if (hasPermission(state.userRole, 'issue_store_stock')) {
-                        contextualAction = `<button class="issue-req-btn px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Issue items to department (decreases store stock)"><i class="fas fa-hand-holding-box mr-1"></i>Issue Items</button>`;
+                        contextualAction = `${sivBtn}<button class="issue-req-btn px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm" data-id="${escapeHtml(req.id)}" title="Issue items to department (decreases store stock)"><i class="fas fa-hand-holding-box mr-1"></i>Issue Items</button>`;
                     } else {
-                        contextualAction = `<span class="text-xs text-amber-700 dark:text-amber-400 italic">Awaiting Storekeeper</span>`;
+                        contextualAction = `${sivBtn}<span class="text-xs text-amber-700 dark:text-amber-400 italic">Awaiting Storekeeper</span>`;
                     }
                 } else if (req.status === 'Issued') {
-                    contextualAction = `<span class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center"><i class="fas fa-check-double mr-1"></i>Issued</span>`;
+                    contextualAction = `<button type="button" class="download-siv-pdf-btn px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-xs transition-colors inline-flex items-center shadow-sm mr-1.5" data-id="${escapeHtml(req.id)}" title="Download Store Issue Voucher (SIV) PDF"><i class="fas fa-dolly mr-1"></i>SIV</button><span class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center"><i class="fas fa-check-double mr-1"></i>Issued</span>`;
                 }
             } else {
                 // Flow B: Purchase Order

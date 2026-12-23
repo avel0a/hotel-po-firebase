@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.17.0';
-import { doc, getDoc } from './firebase.js?v=3.17.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.17.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.18.0';
+import { doc, getDoc } from './firebase.js?v=3.18.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.18.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -30,17 +30,18 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.17.0';
+} from './ui.js?v=3.18.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
     handleRequestFormSubmit, updateRequestStatus, handleCancelPendingRequest, markRequestAsReceived, handleQtyConsentDecision,
     handleItemFormSubmit, deleteInventoryItem, handleIssueStock, handleReceiveStock,
     handleMarkAsOrdered, handleIssueRequisitionSubmit, handleReceiveGoodsSubmit,
-    handleSetBudget, handleSyncBudgetYearSpend, handleApplyBudgetCarryover, downloadReportPdf, downloadReportCsv, downloadRequestVoucherPdf, downloadGrnPdf, downloadRtvPdf,
+    handleSetBudget, handleSyncBudgetYearSpend, handleApplyBudgetCarryover, downloadReportPdf, downloadReportCsv,
+    downloadRequestVoucherPdf, downloadSrvPdf, downloadSivPdf, downloadPrPdf, downloadPoPdf, downloadGrnPdf, downloadRtvPdf,
     handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock, handleGenerateReplenishmentPO,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
-    handleSaveHotelSettings, handleSaveAttachmentsConfig, handleSaveEmailConfig, handleToggleArchiveRequest, handleBulkArchiveRequests,
+    handleSaveHotelSettings, handleHotelLogoFileSelect, handleClearHotelLogo, handleSaveAttachmentsConfig, handleSaveEmailConfig, handleToggleArchiveRequest, handleBulkArchiveRequests,
     handleMarkAllNotificationsRead, handleNotificationClick,
     handleBaselineOpeningStock,
     loadMoreRequests, loadMoreStockMovements,
@@ -50,8 +51,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.17.0';
-import { initializeFirebase } from './auth.js?v=3.17.0';
+} from './actions.js?v=3.18.0';
+import { initializeFirebase } from './auth.js?v=3.18.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -97,6 +98,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Hotel Settings & Role Permissions Forms
     const hotelBrandingForm = document.getElementById('hotel-branding-form');
     if (hotelBrandingForm) hotelBrandingForm.addEventListener('submit', handleSaveHotelSettings);
+    const hotelLogoFile = document.getElementById('setting-hotel-logo-file');
+    if (hotelLogoFile) hotelLogoFile.addEventListener('change', handleHotelLogoFileSelect);
+    const clearLogoBtn = document.getElementById('clear-hotel-logo-btn');
+    if (clearLogoBtn) clearLogoBtn.addEventListener('click', handleClearHotelLogo);
     const attachCfgForm = document.getElementById('attachments-config-form');
     if (attachCfgForm) attachCfgForm.addEventListener('submit', handleSaveAttachmentsConfig);
     const emailCfgForm = document.getElementById('email-config-form');
@@ -843,10 +848,30 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // Print / Download official Voucher PDF (PO or Requisition Slip) & GRN PDF
+        // Print / Download official Voucher PDFs (SRV, SIV, PR, PO, GRN, RTV)
         const voucherPdfBtn = e.target.closest('.download-voucher-pdf-btn');
         if (voucherPdfBtn) {
             downloadRequestVoucherPdf(voucherPdfBtn.dataset.id);
+            return;
+        }
+        const srvPdfBtn = e.target.closest('.download-srv-pdf-btn');
+        if (srvPdfBtn) {
+            downloadSrvPdf(srvPdfBtn.dataset.id);
+            return;
+        }
+        const sivPdfBtn = e.target.closest('.download-siv-pdf-btn');
+        if (sivPdfBtn) {
+            downloadSivPdf(sivPdfBtn.dataset.id);
+            return;
+        }
+        const prPdfBtn = e.target.closest('.download-pr-pdf-btn');
+        if (prPdfBtn) {
+            downloadPrPdf(prPdfBtn.dataset.id);
+            return;
+        }
+        const poPdfBtn = e.target.closest('.download-po-pdf-btn');
+        if (poPdfBtn) {
+            downloadPoPdf(poPdfBtn.dataset.id);
             return;
         }
         const grnPdfBtn = e.target.closest('.download-grn-pdf-btn');

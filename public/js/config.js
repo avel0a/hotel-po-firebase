@@ -776,9 +776,13 @@ export function isPurchaseRequest(req) {
 /** Default hotel white-label configuration */
 export const DEFAULT_HOTEL_SETTINGS = {
     hotelName: 'Hotel PO System',
+    hotelSubtitle: '',
     currency: 'Birr',
     hotelAddress: '',
     footerNote: 'Official Hotel Procurement & Store Record',
+    voucherTheme: 'navy',
+    hotelLogoDataUrl: '',
+    receivingStoreName: 'Central Store',
     taxLabel: 'VAT',
     defaultTaxRate: 0,
     priceAmendmentTolerancePct: 5,
@@ -786,6 +790,95 @@ export const DEFAULT_HOTEL_SETTINGS = {
     budgetExcludeStoreRestock: true,
     budgetCarryoverEnabled: false
 };
+
+/** Printable PDF voucher color themes (Navy/Gold default or Momona Green/Gold) */
+export const VOUCHER_THEMES = {
+    navy: {
+        id: 'navy',
+        label: 'Classic Hotel Navy & Gold',
+        primary: [26, 54, 93],
+        secondary: [44, 82, 130],
+        accent: [191, 167, 111],
+        tint: [244, 246, 249],
+        grnPrimary: [16, 85, 65],
+        grnTint: [240, 249, 245]
+    },
+    green: {
+        id: 'green',
+        label: 'Momona Emerald Green & Gold',
+        primary: [21, 87, 36],
+        secondary: [30, 114, 49],
+        accent: [184, 134, 11],
+        tint: [240, 247, 242],
+        grnPrimary: [21, 87, 36],
+        grnTint: [240, 247, 242]
+    }
+};
+
+export function getVoucherPalette(themeId = 'navy') {
+    return themeId === 'green' ? VOUCHER_THEMES.green : VOUCHER_THEMES.navy;
+}
+
+/** Validates an optional inline base64 logo data URL stored in settings/general */
+export function isSafeLogoDataUrl(val) {
+    if (!val) return true;
+    if (typeof val !== 'string' || val.length > 250000) return false;
+    return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(val);
+}
+
+/** Formats a linked voucher code (SRV, SIV, PR, PO, GRN) from sequential requestNumber or doc ID */
+export function getDisplayVoucherCode(req, kind = '') {
+    const rawNum = String(req?.requestNumber || '').trim();
+    const k = String(kind || '').trim().toUpperCase();
+    const m = rawNum.match(/^(PO|REQ|SRV|SIV|PR|GRN)-(\d{4}-\d+)$/i);
+    if (m) {
+        return `${k || m[1].toUpperCase()}-${m[2]}`;
+    }
+    const shortId = String(req?.id || '00000000').substring(0, 8).toUpperCase();
+    return k ? `${k}-${shortId}` : `#${shortId}`;
+}
+
+/** Returns a concise display item code / SKU for official voucher tables */
+export function formatItemCode(invItem = null, reqItem = null) {
+    const explicit = String(reqItem?.itemCode || invItem?.sku || invItem?.itemCode || invItem?.code || '').trim();
+    if (explicit) return explicit;
+    const invId = String(invItem?.id || reqItem?.itemId || '').trim();
+    if (invId) return invId.substring(0, 6).toUpperCase();
+    return '—';
+}
+
+/** Computes GRN Subtotal / Discount / VAT / Grand Total based on accepted delivered quantities */
+export function computeGrnFinancials(req = {}) {
+    const items = Array.isArray(req?.items) ? req.items : [];
+    const acceptedItems = items.map(it => ({
+        quantity: Math.max(0, Number(it?.receivedQuantity || 0)),
+        price: Number((Number(it?.actualPrice || 0) > 0 ? it.actualPrice : it?.price) || 0)
+    }));
+    const orderedGross = items.reduce((sum, it) => {
+        if (it?.notPurchased) return sum;
+        const unitP = Number((Number(it?.actualPrice || 0) > 0 ? it.actualPrice : it?.price) || 0);
+        return sum + Math.max(0, Number(it?.quantity || 0)) * unitP;
+    }, 0);
+    const acceptedGross = acceptedItems.reduce((sum, it) => sum + it.quantity * it.price, 0);
+    const rawDiscount = Math.max(0, Number(req?.discountAmount || 0));
+    const ratio = orderedGross > 0 ? Math.min(1, acceptedGross / orderedGross) : 0;
+    const proportionalDiscount = roundQty(rawDiscount * ratio, 2);
+    const totals = computeRequestTotals({
+        items: acceptedItems,
+        taxRate: Math.max(0, Number(req?.taxRate || 0)),
+        discountAmount: proportionalDiscount,
+        taxIncluded: Boolean(req?.taxIncluded)
+    });
+    return {
+        subtotal: totals.subtotal,
+        discountAmount: totals.discountAmount,
+        taxRate: totals.taxRate,
+        taxIncluded: totals.taxIncluded,
+        taxLabel: req?.taxLabel || 'VAT',
+        taxAmount: totals.taxAmount,
+        grandTotal: totals.totalCost
+    };
+}
 
 /** Request statuses considered approved / committed for budgets and purchasing metrics */
 export const COMMITTED_STATUSES = ['Approved', 'Qty Consent Pending', 'Amendment Pending', 'Ordered', 'Partially Issued', 'Issued', 'Partially Received', 'Received'];
@@ -1550,6 +1643,8 @@ export function buildDuplicateRequestDraft(req = {}, { currentUserDepartment = '
     const items = rawItems
         .map(it => ({
             name: String(it?.name || '').trim(),
+            itemCode: String(it?.itemCode || '').trim(),
+            specification: String(it?.specification || '').trim(),
             quantity: Math.max(0.01, Number(it?.originalRequestedQuantity ?? it?.quantity ?? 1) || 1),
             unit: String(it?.unit || 'Pcs').trim() || 'Pcs',
             price: Number(it?.estimatedPrice ?? it?.price ?? 0) || 0,
@@ -1561,6 +1656,7 @@ export function buildDuplicateRequestDraft(req = {}, { currentUserDepartment = '
         department,
         shouldOverrideDept: Boolean(canOverrideDept && reqDept && reqDept !== currentUserDepartment),
         priority: ['Normal', 'High', 'Urgent'].includes(req?.priority) ? req.priority : 'Normal',
+        purpose: String(req?.purpose || '').trim(),
         notes: String(req?.notes || '').trim(),
         forDepartmentUse: isPO ? Boolean(req?.forDepartmentUse !== false) : true,
         taxIncluded: isPO ? (req?.taxIncluded !== false) : false,

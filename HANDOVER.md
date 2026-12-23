@@ -1,9 +1,9 @@
-# Hotel Purchase Order & Inventory System — Handover Document (`v3.17.0`)
+# Hotel Purchase Order & Inventory System — Handover Document (`v3.18.0`)
 
 **Project Name:** Hotel PO System  
 **Firebase Project ID:** `purchase-70a3f`  
 **Live Production URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Latest Release Version:** `v3.17.0` (Web + Android APK `Hotel-PO-System-v3.17.0.apk`)
+**Latest Release Version:** `v3.18.0` (Web + Android APK `Hotel-PO-System-v3.18.0.apk`)
 
 ---
 
@@ -33,7 +33,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
-## 3. Daily Operational Highlights (`v3.17.0`)
+## 3. Daily Operational Highlights (`v3.18.0`)
 
 ### Accessible Collapsible Navigation
 * Desktop screens (`>= 1024px`) keep the navy hotel sidebar docked on the left with a Collapse/Expand icon-rail toggle (`<` button in the sidebar header).
@@ -52,7 +52,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * Administrators open **Settings & Roles -> System Backup & Recovery** to download password-protected **AES-256-GCM encrypted `.json`** full database snapshots or optionally push encrypted backups to Cloudinary (unencrypted cloud uploads are blocked by policy in `backup.js`).
 
 ### Android APK Mobile Bridge
-* Official signed APK: `releases/Hotel-PO-System-v3.17.0.apk` (`versionCode 31700`).
+* Official signed APK: `releases/Hotel-PO-System-v3.18.0.apk` (`versionCode 31800`).
 * Supports permanent release signing via gitignored `android/key.properties` (`android/key.properties.example` included).
 * Uses `window.AndroidFileBridge` in `config.js` (`saveBlobFile`, `saveJsPdfDocument`) so PDFs (POs, GRNs, Reports), CSVs, and encrypted JSON backups save directly via Android Downloads/Files.
 
@@ -81,6 +81,11 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
   ```
 
 ---
+
+### 5 Official Branded PDF Vouchers (`SRV`, `SIV`, `PR`, `PO`, `GRN`) (`v3.18.0`)
+* **Dedicated Vouchers Per Stage:** Inside **Request Details** (and quick **SIV** / **GRN** buttons in **Orders** & **Reports**), staff download the exact official document: **SRV** & **SIV** for Store Requisitions; **PR**, **PO**, & **GRN** for Purchase Orders — linked with sequential codes (`SRV-/SIV-YYYY-NNNN`, `PR-/PO-/GRN-YYYY-NNNN`).
+* **Detailed Fields & Signatures:** Adds **Purpose**, per-item **Specification**, **Item Code**, PO **Delivery Terms**, GRN **Receiving Store**, proportional GRN `Subtotal / Discount / VAT / Grand Total`, and 4–5 hybrid digital+ink signature lines.
+* **Settings Branding:** Configure **Local / Amharic Subtitle & Stars**, **Default Receiving Store**, **PDF Color Theme** (**Navy & Gold** or **Emerald Green & Gold / Momona Style**), and upload a **Hotel Logo** (offline-safe PNG inside PDFs).
 
 ### Store Restock Budget Isolation & 30 Classified Permissions (`v3.17.0`)
 * **Central Store Restock vs Department Budgets:** Restock POs (`isRestockOrder: true`, `forDepartmentUse: false`, or `department: 'Store'`) are now normalized to `department: 'Store'` (with `requestedByDepartment` recorded for audit) and excluded from operating department budgets by default (`budgetExcludeStoreRestock: true`, adjustable in **Settings**). Departments are charged when they **requisition from Store** or receive a **Direct Dept PO** (`forDepartmentUse: true`), eliminating accidental budget hits and double-counting.
@@ -133,4 +138,4 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * **Inclusive 15% VAT Toggle:** Unmarked by default on POs (= item prices **include 15% VAT** without adding extra 15% on top); marking the checkbox adds `+15% VAT` on top.
 * **Department Privacy & Monthly Dashboard Reset:** Notifications stay strictly scoped to their target user/role (zero `'All'` leak); normal users see only their own department's Low Stock count/modal and a Dashboard that resets automatically on the 1st of every month.
 
-*Handover document updated to v3.17.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
+*Handover document updated to v3.18.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
