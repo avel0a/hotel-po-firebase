@@ -94,6 +94,8 @@ import {
     formatItemCode,
     computeGrnFinancials,
     SERVICE_CATEGORIES,
+    SERVICE_BILLING_CYCLES,
+    buildServiceRequestDraftFromCatalog,
     SERVICE_TYPES,
     SERVICE_STATUSES,
     isServiceRequest,
@@ -198,8 +200,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.19.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.19.0';
+// 5. Verify cache-buster consistency (?v=3.20.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.20.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -722,7 +724,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.19.0`), 'sw.js cache version must match 3.19.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.20.0`), 'sw.js cache version must match 3.20.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1113,7 +1115,7 @@ assert.equal(restockCountedImpact.remainingAfter, 5000);
 
 assert.equal(PERMISSION_LEVELS.length, 5);
 assert.deepEqual(PERMISSION_LEVELS, ['Basic', 'Operational', 'Supervisory', 'Executive', 'Critical']);
-assert.equal(AVAILABLE_PERMISSIONS.length, 31, 'Expected 31 classified functional permissions');
+assert.equal(AVAILABLE_PERMISSIONS.length, 32, 'Expected 32 classified functional permissions');
 for (const p of AVAILABLE_PERMISSIONS) {
     assert.ok(p.scope === 'UI + DB' || p.scope === 'UI', `Permission ${p.id} must define valid scope`);
 }
@@ -1246,4 +1248,35 @@ assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === 'complete_service_orders'), '
 assert.ok(rulesSrc.includes('isServiceDoc(') && rulesSrc.includes("'complete_service_orders'") && rulesSrc.includes("'WO'"), 'firestore.rules must enforce Flow C Service Orders & WO counter');
 assert.ok(actionsSrc.includes('export async function handleCompleteServiceSubmit(') && actionsSrc.includes('export function downloadWoPdf(') && actionsSrc.includes('export function downloadJccPdf('), 'actions.js must export Service completion & WO/JCC PDF generators');
 assert.ok(indexHtml.includes('id="req-type-service"') && indexHtml.includes('id="complete-service-modal"') && indexHtml.includes('id="service-renewals-banner"'), 'index.html missing Flow C Service UI');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 31-Perm RBAC, 5-Voucher Suite & Flow C Service Orders checks passed');
+
+// v3.20.0 Manageable Service Categories & Service Catalog CRUD (Vendor, Cycle, Cost & Inclusions)
+assert.deepEqual(SERVICE_BILLING_CYCLES, ['One-Time', 'Monthly', 'Quarterly', 'Semi-Annual', 'Annual']);
+assert.ok(BACKUP_COLLECTIONS.includes('service_catalog'), 'BACKUP_COLLECTIONS must include service_catalog');
+const catDraft = buildServiceRequestDraftFromCatalog({
+    name: 'Main Passenger Lift Quarterly AMC',
+    category: 'Elevator / Lift Service',
+    serviceType: 'Annual / Quarterly Contract',
+    assetReference: 'Main Lift #1',
+    billingCycle: 'Monthly',
+    vendorId: 'v-kone',
+    vendorName: 'Kone Lifts Ethiopia',
+    defaultCost: 15000,
+    paymentTerms: 'Pay Within 30 Days',
+    inclusions: 'Lubrication, safety sensor check, 24/7 emergency callout'
+});
+assert.equal(catDraft.requestType, 'Service Order');
+assert.equal(catDraft.unit, 'Month');
+assert.equal(catDraft.vendorId, 'v-kone');
+assert.equal(catDraft.supplier, 'Kone Lifts Ethiopia');
+assert.equal(catDraft.price, 15000);
+assert.equal(catDraft.priceUnknown, false);
+assert.ok(catDraft.specification.includes('Lubrication'));
+const unpricedDraft = buildServiceRequestDraftFromCatalog({ name: 'TV Fix', defaultCost: 0 });
+assert.equal(unpricedDraft.priceUnknown, true);
+
+assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === 'manage_services'), 'Missing manage_services permission');
+assert.ok(rulesSrc.includes('match /service_catalog/{itemId}') && rulesSrc.includes("settingId == 'service_categories'") && rulesSrc.includes("'manage_services'"), 'firestore.rules must enforce service_catalog & service_categories');
+assert.ok(!rulesSrc.includes('function isExternalDoc('), 'Unused isExternalDoc warning should be removed');
+assert.ok(indexHtml.includes('id="services"') && indexHtml.includes('id="add-service-category-form"') && indexHtml.includes('id="service-item-modal"') && indexHtml.includes('id="req-service-catalog-select"'), 'index.html missing Service Catalog CRUD UI');
+assert.ok(actionsSrc.includes('handleAddServiceCategory') && actionsSrc.includes('handleRenameServiceCategorySubmit') && actionsSrc.includes('handleDeleteServiceCategory') && actionsSrc.includes('handleSaveServiceItem') && actionsSrc.includes('handleDeleteServiceItem'), 'actions.js missing Service Catalog CRUD handlers');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders & Service Catalog CRUD checks passed');

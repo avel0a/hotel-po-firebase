@@ -3,12 +3,12 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.19.0';
-import { doc, getDoc } from './firebase.js?v=3.19.0';
+import state from './state.js?v=3.20.0';
+import { doc, getDoc } from './firebase.js?v=3.20.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
-    SERVICE_CATEGORIES, SERVICE_TYPES, computeUpcomingServiceRenewals,
+    SERVICE_CATEGORIES, SERVICE_TYPES, SERVICE_BILLING_CYCLES, buildServiceRequestDraftFromCatalog, computeUpcomingServiceRenewals,
     SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, isStoreRestockPO, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
@@ -25,7 +25,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.19.0';
+} from './config.js?v=3.20.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -1182,6 +1182,12 @@ export function showSection(sectionId) {
         const vSearch = document.getElementById('vendors-search');
         if (vSearch) vSearch.value = '';
         renderVendorsTable(state.vendorsCache);
+    }
+
+    if (sectionId === 'services') {
+        refreshServiceCategorySelects();
+        renderServiceCategoriesList();
+        renderServiceCatalogTable(state.serviceCatalogCache);
     }
 
     // Clear search inputs, reset UI table pages, and re-render
@@ -3666,6 +3672,7 @@ export function showRequestDetailsModal(req) {
                         <div><span class="font-semibold">Category:</span> ${escapeHtml(req.serviceCategory || 'N/A')} &nbsp;|&nbsp; <span class="font-semibold">Type:</span> ${escapeHtml(req.serviceType || 'N/A')}</div>
                         <div><span class="font-semibold">Asset / Ref:</span> ${escapeHtml(req.assetReference || 'N/A')}${req.currentMileage ? ` &nbsp;|&nbsp; <span class="font-semibold">Meter:</span> ${escapeHtml(req.currentMileage)}` : ''}</div>
                         ${req.nextServiceDue ? `<div><span class="font-semibold">Next Service / Renewal Due:</span> <strong>${escapeHtml(req.nextServiceDue)}</strong>${req.nextMileage ? ` (${escapeHtml(req.nextMileage)})` : ''}</div>` : ''}
+                        ${req.inclusions ? `<div><span class="font-semibold">Inclusions / Scope:</span> ${escapeHtml(req.inclusions)}</div>` : ''}
                         ${req.status === 'Completed' ? `<div class="pt-1 border-t border-indigo-200 dark:border-indigo-700"><span class="font-semibold">Completed:</span> ${escapeHtml(req.completionDate || '')} by <strong>${escapeHtml(req.technicianName || '')}</strong>${req.invoiceRef ? ` &bull; Inv: ${escapeHtml(req.invoiceRef)}` : ''}<div class="mt-0.5 text-gray-700 dark:text-gray-300">${escapeHtml(req.workPerformed || '')}</div>${req.warrantyNote ? `<div class="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">Warranty: ${escapeHtml(req.warrantyNote)}</div>` : ''}</div>` : ''}
                     </div>
                 ` : ''}
@@ -7881,6 +7888,337 @@ export function renderStocktakeRows() {
     });
 
     updateStocktakeSummaryCounter();
+}
+
+// ============================================================================
+// Service Categories & Service Catalog CRUD UI (Flow C — v3.20.0)
+// ============================================================================
+
+export function getActiveServiceCategories() {
+    return (Array.isArray(state.serviceCategoriesCache) && state.serviceCategoriesCache.length > 0)
+        ? state.serviceCategoriesCache
+        : [...SERVICE_CATEGORIES];
+}
+
+export function refreshServiceCategorySelects() {
+    const cats = getActiveServiceCategories();
+    const reqCatSel = document.getElementById('req-service-category');
+    if (reqCatSel) {
+        const prev = reqCatSel.value;
+        reqCatSel.innerHTML = cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+        if (prev && cats.includes(prev)) reqCatSel.value = prev;
+    }
+    const filterSel = document.getElementById('service-catalog-category-filter');
+    if (filterSel) {
+        const prev = filterSel.value;
+        filterSel.innerHTML = `<option value="">All Service Categories</option>` + cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+        if (prev && cats.includes(prev)) filterSel.value = prev;
+    }
+    refreshReqServiceCatalogDropdown();
+}
+
+export function refreshReqServiceCatalogDropdown() {
+    const sel = document.getElementById('req-service-catalog-select');
+    if (!sel) return;
+    const cat = (document.getElementById('req-service-category')?.value || '').trim();
+    const allActive = (state.serviceCatalogCache || []).filter(i => (i.status || 'Active') !== 'Inactive');
+    const filtered = cat ? allActive.filter(i => (i.category || '') === cat) : allActive;
+    const prev = sel.value;
+    const opts = filtered.map(i => {
+        const feeText = Number(i.defaultCost || 0) > 0 ? money(i.defaultCost) : 'Quote TBD';
+        const vendorText = i.vendorName ? ` • ${i.vendorName}` : '';
+        return `<option value="${escapeHtml(i.id)}">${escapeHtml(i.name)}${escapeHtml(vendorText)} (${escapeHtml(feeText)})</option>`;
+    }).join('');
+    sel.innerHTML = `<option value="">-- ${filtered.length > 0 ? `Select saved item (${filtered.length})` : 'No saved items in this category yet — enter manually'} --</option>${opts}`;
+    if (prev && filtered.some(i => i.id === prev)) sel.value = prev;
+}
+
+export function renderServiceCategoriesList() {
+    const container = document.getElementById('service-categories-list');
+    const countBadge = document.getElementById('service-cat-count-badge');
+    if (!container) return;
+    const cats = getActiveServiceCategories();
+    if (countBadge) countBadge.textContent = String(cats.length);
+    const canManage = hasPermission(state.userRole, 'manage_services');
+    const countsByCat = new Map();
+    (state.serviceCatalogCache || []).forEach(it => {
+        const k = String(it.category || '').trim();
+        if (k) countsByCat.set(k, (countsByCat.get(k) || 0) + 1);
+    });
+    container.innerHTML = cats.map(c => {
+        const cnt = countsByCat.get(c) || 0;
+        const safe = escapeHtml(c);
+        return `
+            <div class="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-gray-50 dark:hover:bg-gray-750/60">
+                <div class="min-w-0 flex-1">
+                    <div class="font-semibold text-gray-800 dark:text-gray-100 truncate" title="${safe}">${safe}</div>
+                    <div class="text-[10px] text-gray-400">${cnt} catalog item${cnt === 1 ? '' : 's'}</div>
+                </div>
+                ${canManage ? `
+                <div class="flex items-center gap-1 shrink-0">
+                    <button type="button" class="edit-service-cat-btn p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded" data-category="${safe}" title="Rename category"><i class="fas fa-edit"></i></button>
+                    <button type="button" class="delete-service-cat-btn p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded" data-category="${safe}" title="Delete category"><i class="fas fa-trash"></i></button>
+                </div>` : ''}
+            </div>
+        `;
+    }).join('');
+}
+
+export function renderServiceCatalogTable(items = state.serviceCatalogCache || []) {
+    const tbody = document.getElementById('service-catalog-table');
+    const emptyEl = document.getElementById('service-catalog-empty');
+    if (!tbody || !emptyEl) return;
+    const search = (document.getElementById('service-catalog-search')?.value || '').trim().toLowerCase();
+    const catFilter = (document.getElementById('service-catalog-category-filter')?.value || '').trim();
+    const canManage = hasPermission(state.userRole, 'manage_services');
+    const canCreate = hasPermission(state.userRole, 'create_request');
+
+    let list = Array.isArray(items) ? [...items] : [];
+    if (catFilter) list = list.filter(i => (i.category || '') === catFilter);
+    if (search) {
+        list = list.filter(i => [i.name, i.category, i.assetReference, i.vendorName, i.inclusions, i.serviceType]
+            .some(v => String(v || '').toLowerCase().includes(search)));
+    }
+
+    if (list.length === 0) {
+        tbody.innerHTML = '';
+        emptyEl.classList.remove('hidden');
+        return;
+    }
+    emptyEl.classList.add('hidden');
+    tbody.innerHTML = list.map(i => {
+        const isActive = (i.status || 'Active') !== 'Inactive';
+        const feeHtml = Number(i.defaultCost || 0) > 0 ? money(i.defaultCost) : '<span class="text-amber-600 font-semibold">Quote TBD</span>';
+        const safeId = escapeHtml(i.id);
+        return `
+            <tr class="hover:bg-gray-50 dark:hover:bg-gray-750/60 transition-colors">
+                <td class="px-3 py-2.5 align-top">
+                    <div class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(i.name || 'Service')}</div>
+                    <div class="text-[11px] text-gray-500 dark:text-gray-400">${escapeHtml(i.assetReference || '—')}${i.nextServiceDue ? ` &bull; Due ${escapeHtml(i.nextServiceDue)}` : ''}</div>
+                </td>
+                <td class="px-3 py-2.5 align-top">
+                    <span class="inline-block px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 font-semibold text-[10px]">${escapeHtml(i.category || 'Service')}</span>
+                    <div class="text-[10px] text-gray-500 mt-0.5">${escapeHtml(i.serviceType || '')} &bull; ${escapeHtml(i.billingCycle || 'One-Time')}</div>
+                </td>
+                <td class="px-3 py-2.5 align-top">
+                    <div class="font-semibold text-gray-800 dark:text-gray-200">${escapeHtml(i.vendorName || 'Unassigned')}</div>
+                    ${i.paymentTerms ? `<div class="text-[10px] text-gray-400">${escapeHtml(normalizePaymentTerm(i.paymentTerms))}</div>` : ''}
+                </td>
+                <td class="px-3 py-2.5 align-top text-right whitespace-nowrap font-bold">${feeHtml}</td>
+                <td class="px-3 py-2.5 align-top max-w-[200px]">
+                    <div class="text-[11px] text-gray-600 dark:text-gray-300 line-clamp-2" title="${escapeHtml(i.inclusions || '')}">${escapeHtml(i.inclusions || '—')}</div>
+                </td>
+                <td class="px-3 py-2.5 align-top text-center">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isActive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200' : 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300'}">${isActive ? 'Active' : 'Inactive'}</span>
+                </td>
+                <td class="px-3 py-2.5 align-top text-right whitespace-nowrap">
+                    <div class="inline-flex items-center gap-1">
+                        ${canCreate && isActive ? `<button type="button" class="request-service-item-btn px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold" data-id="${safeId}" title="Create Service Order prefilled with this item"><i class="fas fa-plus mr-0.5"></i>Request</button>` : ''}
+                        ${canManage ? `<button type="button" class="edit-service-item-btn p-1.5 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded" data-id="${safeId}" title="Edit service item"><i class="fas fa-edit"></i></button>
+                        <button type="button" class="delete-service-item-btn p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded" data-id="${safeId}" title="Delete service item"><i class="fas fa-trash"></i></button>` : ''}
+                    </div>
+                </td>
+            </tr>
+        `;
+    }).join('');
+}
+
+export function showServiceItemModal(item = null) {
+    const modal = document.getElementById('service-item-modal');
+    if (!modal) return;
+    const isEdit = Boolean(item?.id);
+    const cats = getActiveServiceCategories();
+    const activeVendors = (state.vendorsCache || []).filter(v => (v.status || 'Active') !== 'Inactive');
+    const selectedCat = item?.category || cats[0] || '';
+    const vendorOpts = [
+        `<option value="">-- Select from Vendor Directory or enter below --</option>`,
+        ...activeVendors.map(v => {
+            const sel = (item?.vendorId && item.vendorId === v.id) || (item?.vendorName && item.vendorName.toLowerCase() === (v.name || '').toLowerCase()) ? 'selected' : '';
+            return `<option value="${escapeHtml(v.id)}" data-name="${escapeHtml(v.name)}" data-terms="${escapeHtml(normalizePaymentTerm(v.paymentTerms))}" ${sel}>${escapeHtml(v.name)}</option>`;
+        })
+    ].join('');
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-xl mx-4 max-h-[90vh] flex flex-col overflow-hidden">
+            <div class="p-5 bg-indigo-700 text-white flex justify-between items-center">
+                <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-tools"></i>${isEdit ? 'Edit Service Item / Contract' : 'Add Service Item / Contract'}</h3>
+                <button type="button" id="close-service-item-modal-btn" class="text-white/80 hover:text-white" aria-label="Close modal"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <form id="service-item-form" class="p-5 space-y-3 overflow-y-auto flex-1 text-xs">
+                <input type="hidden" id="svc-cat-item-id" value="${escapeHtml(item?.id || '')}">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="sm:col-span-2">
+                        <label for="svc-cat-item-name" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Service Item / Asset Name *</label>
+                        <input type="text" id="svc-cat-item-name" required value="${escapeHtml(item?.name || '')}" placeholder="e.g. Main Passenger Lift Quarterly AMC, DSTV Premium Package..." class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-category" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Service Category *</label>
+                        <select id="svc-cat-item-category" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                            ${cats.map(c => `<option value="${escapeHtml(c)}" ${c === selectedCat ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-type" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Service Type *</label>
+                        <select id="svc-cat-item-type" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                            ${SERVICE_TYPES.map(t => `<option value="${escapeHtml(t)}" ${(item?.serviceType || '') === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-asset" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Asset / Room / Plate / Account #</label>
+                        <input type="text" id="svc-cat-item-asset" value="${escapeHtml(item?.assetReference || '')}" placeholder="e.g. Plate AA-2-48120, DSTV #4021983" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-cycle" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Billing / Renewal Cycle</label>
+                        <select id="svc-cat-item-cycle" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                            ${SERVICE_BILLING_CYCLES.map(cyc => `<option value="${escapeHtml(cyc)}" ${(item?.billingCycle || 'One-Time') === cyc ? 'selected' : ''}>${escapeHtml(cyc)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-vendor-select" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Linked Vendor (Directory)</label>
+                        <select id="svc-cat-item-vendor-select" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">${vendorOpts}</select>
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-vendor-name" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Default Vendor / Provider Name</label>
+                        <input type="text" id="svc-cat-item-vendor-name" value="${escapeHtml(item?.vendorName || '')}" placeholder="e.g. MultiChoice Ethiopia, Kone Lifts..." class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-cost" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Estimated / Contract Fee (${escapeHtml(getHotelSettings().currency)})</label>
+                        <input type="number" step="0.01" min="0" id="svc-cat-item-cost" value="${Number(item?.defaultCost || 0)}" placeholder="0 = Quote TBD" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 text-right font-semibold">
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-terms" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Default Payment Terms</label>
+                        <select id="svc-cat-item-terms" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                            ${buildPaymentTermsOptions(item?.paymentTerms)}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-next-due" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Next Service / Renewal Date</label>
+                        <input type="date" id="svc-cat-item-next-due" value="${escapeHtml(item?.nextServiceDue || '')}" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-mileage" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Meter / Mileage (Optional)</label>
+                        <input type="text" id="svc-cat-item-mileage" value="${escapeHtml(item?.currentMileage || '')}" placeholder="e.g. 48,200 km" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label for="svc-cat-item-inclusions" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Inclusions / Covered Scope &amp; Notes</label>
+                        <textarea id="svc-cat-item-inclusions" rows="3" placeholder="e.g. Engine oil, oil/air filter replacement, brake pad inspection, 24/7 callout, spare parts excluded..." class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">${escapeHtml(item?.inclusions || '')}</textarea>
+                    </div>
+                    <div>
+                        <label for="svc-cat-item-status" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Status</label>
+                        <select id="svc-cat-item-status" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                            <option value="Active" ${(item?.status || 'Active') !== 'Inactive' ? 'selected' : ''}>Active</option>
+                            <option value="Inactive" ${item?.status === 'Inactive' ? 'selected' : ''}>Inactive</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-service-item-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md font-bold shadow"><i class="fas fa-save mr-1.5"></i>${isEdit ? 'Save Changes' : 'Add Service Item'}</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-service-item-modal-btn')?.addEventListener('click', hideServiceItemModal);
+    document.getElementById('cancel-service-item-modal-btn')?.addEventListener('click', hideServiceItemModal);
+    document.getElementById('svc-cat-item-vendor-select')?.addEventListener('change', (ev) => {
+        const opt = ev.target.selectedOptions?.[0];
+        if (opt && opt.value) {
+            const nameEl = document.getElementById('svc-cat-item-vendor-name');
+            const termsEl = document.getElementById('svc-cat-item-terms');
+            if (nameEl && opt.dataset.name) nameEl.value = opt.dataset.name;
+            if (termsEl && opt.dataset.terms) termsEl.value = opt.dataset.terms;
+        }
+    });
+}
+
+export function hideServiceItemModal() {
+    const modal = document.getElementById('service-item-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+export function applyServiceCatalogItemToForm(item, { switchSection = false } = {}) {
+    if (!item) return;
+    if (switchSection) {
+        showSection('new-request');
+    }
+    const svcRadio = document.getElementById('req-type-service');
+    if (svcRadio) svcRadio.checked = true;
+    syncReqTypeUI('Service Order');
+
+    const draft = buildServiceRequestDraftFromCatalog(item);
+    const catEl = document.getElementById('req-service-category');
+    const typEl = document.getElementById('req-service-type');
+    const assetEl = document.getElementById('req-asset-ref');
+    const mileEl = document.getElementById('req-asset-mileage');
+    const dueEl = document.getElementById('req-next-service-due');
+    const inclEl = document.getElementById('req-service-inclusions');
+    const vIdEl = document.getElementById('req-service-vendor-id');
+    const vNameEl = document.getElementById('req-service-vendor-name');
+    const termsEl = document.getElementById('req-service-payment-terms');
+    const purposeEl = document.getElementById('req-purpose');
+
+    if (catEl) {
+        if (!Array.from(catEl.options).some(o => o.value === draft.serviceCategory) && draft.serviceCategory) {
+            const opt = document.createElement('option');
+            opt.value = draft.serviceCategory;
+            opt.textContent = draft.serviceCategory;
+            catEl.appendChild(opt);
+        }
+        catEl.value = draft.serviceCategory;
+        refreshReqServiceCatalogDropdown();
+    }
+    const catalogSel = document.getElementById('req-service-catalog-select');
+    if (catalogSel && item.id) catalogSel.value = item.id;
+    if (typEl) typEl.value = draft.serviceType;
+    if (assetEl) assetEl.value = draft.assetReference;
+    if (mileEl) mileEl.value = draft.currentMileage;
+    if (dueEl) dueEl.value = draft.nextServiceDue;
+    if (inclEl) inclEl.value = draft.specification;
+    if (vIdEl) vIdEl.value = draft.vendorId;
+    if (vNameEl) vNameEl.value = draft.supplier;
+    if (termsEl) termsEl.value = draft.paymentTerms;
+    if (purposeEl && !purposeEl.value.trim()) purposeEl.value = draft.purpose;
+
+    const container = document.getElementById('items-container');
+    if (container && draft.itemName) {
+        container.innerHTML = '';
+        addRequestItemRow();
+        const row = container.querySelector('.item-row');
+        if (row) {
+            const nameInp = row.querySelector('.item-name');
+            const specInp = row.querySelector('.item-spec');
+            const qtyInp = row.querySelector('.item-quantity');
+            const unitSel = row.querySelector('.item-unit');
+            const customUnitInp = row.querySelector('.item-unit-custom');
+            const priceInp = row.querySelector('.item-price');
+            if (nameInp) nameInp.value = draft.itemName;
+            if (specInp) specInp.value = draft.specification;
+            if (qtyInp) qtyInp.value = '1';
+            if (unitSel) {
+                if (Array.from(unitSel.options).some(o => o.value === draft.unit)) {
+                    unitSel.value = draft.unit;
+                } else {
+                    unitSel.value = '__other__';
+                    if (customUnitInp) {
+                        customUnitInp.classList.remove('hidden');
+                        customUnitInp.value = draft.unit;
+                    }
+                }
+            }
+            if (draft.priceUnknown) {
+                handleItemPriceUnknownToggle(row, true);
+            } else if (priceInp) {
+                priceInp.value = draft.price.toFixed(2);
+                row.dataset.basePrice = draft.price;
+            }
+            updateItemSubtotal(row);
+        }
+    }
+    updateTotalCost();
+    showNotification(`Loaded "${draft.itemName}"${draft.supplier ? ` (${draft.supplier})` : ''} into Service Order form.`);
 }
 
 

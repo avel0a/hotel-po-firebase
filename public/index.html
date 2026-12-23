@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.19.0">
+    <link rel="stylesheet" href="/css/styles.css?v=3.20.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -193,6 +193,14 @@
                                     <span class="nav-link-content flex items-center gap-3 min-w-0">
                                         <i class="fas fa-handshake w-5 text-center flex-shrink-0" aria-hidden="true"></i>
                                         <span class="nav-label truncate">Vendors &amp; Suppliers</span>
+                                    </span>
+                                </button>
+                            </li>
+                            <li>
+                                <button type="button" class="nav-link w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-left transition-colors" data-section="services" title="Services & Assets">
+                                    <span class="nav-link-content flex items-center gap-3 min-w-0">
+                                        <i class="fas fa-tools w-5 text-center flex-shrink-0" aria-hidden="true"></i>
+                                        <span class="nav-label truncate">Services &amp; Assets</span>
                                     </span>
                                 </button>
                             </li>
@@ -478,8 +486,13 @@
                                     </label>
                                 </div>
                                 <div id="req-service-fields-wrap" class="hidden mt-3 pt-3 border-t border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 rounded-lg space-y-3">
-                                    <div class="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
-                                        <i class="fas fa-wrench"></i> Service / Maintenance Details (Flow C — Never Touches Store Inventory)
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div class="text-xs font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                                            <i class="fas fa-wrench"></i> Service / Maintenance Details (Flow C — Never Touches Store Inventory)
+                                        </div>
+                                        <button type="button" id="open-services-catalog-btn" class="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline flex items-center gap-1">
+                                            <i class="fas fa-cog"></i> Manage Categories &amp; Service Items
+                                        </button>
                                     </div>
                                     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
                                         <div>
@@ -493,6 +506,12 @@
                                                 <option>HVAC / Plumbing / Electrical</option>
                                                 <option>Generator / Power</option>
                                                 <option>Other Service Contract</option>
+                                            </select>
+                                        </div>
+                                        <div class="md:col-span-2">
+                                            <label for="req-service-catalog-select" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Saved Service Item / Contract <span class="font-normal text-gray-400">(optional — auto-fills vendor, fee &amp; inclusions)</span></label>
+                                            <select id="req-service-catalog-select" class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                                <option value="">-- Choose a saved service item or enter manually below --</option>
                                             </select>
                                         </div>
                                         <div>
@@ -517,7 +536,14 @@
                                             <label for="req-next-service-due" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Renewal / Next Service Due <span class="font-normal text-gray-400">(optional)</span></label>
                                             <input type="date" id="req-next-service-due" class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
                                         </div>
+                                        <div class="md:col-span-2">
+                                            <label for="req-service-inclusions" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">Inclusions / Scope Notes <span class="font-normal text-gray-400">(optional — parts, coverage, terms)</span></label>
+                                            <input type="text" id="req-service-inclusions" maxlength="250" placeholder="e.g. Engine oil, oil filter, brake check, safety inspection..." class="w-full p-2 border border-indigo-300 dark:border-indigo-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                        </div>
                                     </div>
+                                    <input type="hidden" id="req-service-vendor-id" value="">
+                                    <input type="hidden" id="req-service-vendor-name" value="">
+                                    <input type="hidden" id="req-service-payment-terms" value="">
                                 </div>
                                 <div id="req-po-direct-issue-wrap" class="hidden mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
                                     <label class="flex items-start gap-2.5 text-xs text-gray-700 dark:text-gray-200 cursor-pointer">
@@ -825,6 +851,70 @@
                             <p class="text-sm font-medium">No vendors added yet. Add your regular hotel suppliers for faster PO creation.</p>
                         </div>
                         <div id="vendors-pagination" class="mt-3 md:pr-20"></div>
+                    </div>
+                </section>
+
+                <!-- ====== Services & Maintenance Catalog Section (Flow C CRUD) ====== -->
+                <section id="services" class="section-content hidden">
+                    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                        <!-- Service Categories Panel -->
+                        <div class="lg:col-span-4 min-w-0 bg-white dark:bg-gray-800 rounded-xl shadow p-5 transition-colors duration-200 flex flex-col">
+                            <div class="flex items-center justify-between mb-2">
+                                <h2 class="text-base font-bold text-gray-800 dark:text-gray-100 flex items-center">
+                                    <i class="fas fa-tags mr-2 text-indigo-500"></i> Service Categories
+                                </h2>
+                                <span id="service-cat-count-badge" class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200">0</span>
+                            </div>
+                            <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">Add, rename, or remove categories (TV, Printer, DSTV, Lift, Car, HVAC, etc.).</p>
+                            <form id="add-service-category-form" class="mb-3 flex gap-2 requires-role" data-permission="manage_services">
+                                <input type="text" id="new-service-category-name" maxlength="80" placeholder="New category name..." class="flex-1 min-w-0 p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" required>
+                                <button type="submit" class="shrink-0 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition-colors"><i class="fas fa-plus mr-1"></i>Add</button>
+                            </form>
+                            <div class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden flex-1">
+                                <div id="service-categories-list" class="divide-y divide-gray-200 dark:divide-gray-700 max-h-[55vh] overflow-y-auto bg-white dark:bg-gray-800"></div>
+                            </div>
+                        </div>
+
+                        <!-- Service Catalog Items Panel -->
+                        <div class="lg:col-span-8 min-w-0 bg-white dark:bg-gray-800 rounded-xl shadow p-5 transition-colors duration-200">
+                            <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4">
+                                <div>
+                                    <h2 class="text-xl font-bold text-gray-800 dark:text-gray-100 flex items-center">
+                                        <i class="fas fa-tools mr-2 text-indigo-500"></i> Service Items &amp; Contracts Catalog
+                                    </h2>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Save recurring contracts, vehicles, lifts, printers, DSTV accounts &amp; TVs with default vendor, fee, cycle, and inclusions.</p>
+                                </div>
+                                <button type="button" id="show-add-service-item-btn" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors flex items-center requires-role" data-permission="manage_services">
+                                    <i class="fas fa-plus mr-1.5"></i> Add Service Item
+                                </button>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 mb-4">
+                                <input type="text" id="service-catalog-search" placeholder="Search service item, asset/plate #, vendor, inclusions..." class="sm:col-span-7 p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                <select id="service-catalog-category-filter" class="sm:col-span-5 p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                                    <option value="">All Service Categories</option>
+                                </select>
+                            </div>
+                            <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+                                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                                    <thead class="bg-gray-50 dark:bg-gray-750 uppercase text-gray-500 dark:text-gray-400">
+                                        <tr>
+                                            <th class="px-3 py-2.5 text-left">Service Item / Asset</th>
+                                            <th class="px-3 py-2.5 text-left">Category / Cycle</th>
+                                            <th class="px-3 py-2.5 text-left">Default Vendor</th>
+                                            <th class="px-3 py-2.5 text-right">Est. Fee</th>
+                                            <th class="px-3 py-2.5 text-left">Inclusions / Scope</th>
+                                            <th class="px-3 py-2.5 text-center">Status</th>
+                                            <th class="px-3 py-2.5 text-right">Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="service-catalog-table" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700"></tbody>
+                                </table>
+                            </div>
+                            <div id="service-catalog-empty" class="text-center py-8 text-gray-500 dark:text-gray-400 hidden">
+                                <i class="fas fa-tools text-3xl mb-2 opacity-40"></i>
+                                <p class="text-sm font-medium">No service items saved yet. Click <strong>Add Service Item</strong> to add DSTV, Lift AMC, Car Service, Printer, or TV profiles.</p>
+                            </div>
+                        </div>
                     </div>
                 </section>
 
@@ -1540,6 +1630,7 @@
     <div id="stock-reconciliation-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="stocktake-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="vendor-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
+    <div id="service-item-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="user-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] hidden opacity-0 invisible"></div>
     <div id="confirm-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
     <div id="record-payment-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[65] hidden opacity-0 invisible"></div>
@@ -1550,6 +1641,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.19.0"></script>
+    <script type="module" src="/js/app.js?v=3.20.0"></script>
 </body>
 </html>

@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.19.0';
-import { doc, getDoc } from './firebase.js?v=3.19.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.19.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.20.0';
+import { doc, getDoc } from './firebase.js?v=3.20.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.20.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -30,8 +30,9 @@ import {
     validateRequestRowStock,
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
-    renderStoreOperations, duplicateRequestToForm
-} from './ui.js?v=3.19.0';
+    renderStoreOperations, duplicateRequestToForm,
+    refreshReqServiceCatalogDropdown, renderServiceCatalogTable, showServiceItemModal, hideServiceItemModal, applyServiceCatalogItemToForm
+} from './ui.js?v=3.20.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -51,9 +52,11 @@ import {
     handleInspectLocalBackupFile, handleLoadCloudinaryBackup,
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
+    handleAddServiceCategory, showRenameServiceCategoryModal, handleRenameServiceCategorySubmit, handleDeleteServiceCategory,
+    handleSaveServiceItem, handleDeleteServiceItem,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.19.0';
-import { initializeFirebase } from './auth.js?v=3.19.0';
+} from './actions.js?v=3.20.0';
+import { initializeFirebase } from './auth.js?v=3.20.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -119,6 +122,27 @@ document.addEventListener('DOMContentLoaded', () => {
     const addDeptForm = document.getElementById('add-dept-form');
     if (addDeptForm) addDeptForm.addEventListener('submit', handleAddDepartment);
 
+    // Service Categories & Catalog Controls (Flow C CRUD)
+    const addSvcCatForm = document.getElementById('add-service-category-form');
+    if (addSvcCatForm) addSvcCatForm.addEventListener('submit', handleAddServiceCategory);
+    const showAddSvcItemBtn = document.getElementById('show-add-service-item-btn');
+    if (showAddSvcItemBtn) showAddSvcItemBtn.addEventListener('click', () => showServiceItemModal(null));
+    const openSvcCatalogBtn = document.getElementById('open-services-catalog-btn');
+    if (openSvcCatalogBtn) openSvcCatalogBtn.addEventListener('click', () => showSection('services'));
+    const svcCatSearch = document.getElementById('service-catalog-search');
+    if (svcCatSearch) svcCatSearch.addEventListener('input', debounce(() => renderServiceCatalogTable(state.serviceCatalogCache), 150));
+    const svcCatFilter = document.getElementById('service-catalog-category-filter');
+    if (svcCatFilter) svcCatFilter.addEventListener('change', () => renderServiceCatalogTable(state.serviceCatalogCache));
+    const reqSvcCatSel = document.getElementById('req-service-category');
+    if (reqSvcCatSel) reqSvcCatSel.addEventListener('change', refreshReqServiceCatalogDropdown);
+    const reqSvcCatalogSel = document.getElementById('req-service-catalog-select');
+    if (reqSvcCatalogSel) {
+        reqSvcCatalogSel.addEventListener('change', () => {
+            const item = (state.serviceCatalogCache || []).find(i => i.id === reqSvcCatalogSel.value);
+            if (item) applyServiceCatalogItemToForm(item, { switchSection: false });
+        });
+    }
+
     const permissionsForm = document.getElementById('permissions-matrix-form');
     if (permissionsForm) permissionsForm.addEventListener('submit', handleSaveRolePermissions);
 
@@ -143,6 +167,10 @@ document.addEventListener('DOMContentLoaded', () => {
             handleReceiveGoodsSubmit(e);
         } else if (e.target.id === 'complete-service-form') {
             handleCompleteServiceSubmit(e);
+        } else if (e.target.id === 'service-item-form') {
+            handleSaveServiceItem(e);
+        } else if (e.target.id === 'rename-service-category-form') {
+            handleRenameServiceCategorySubmit(e);
         } else if (e.target.id === 'vendor-form') {
             handleSaveVendor(e);
         } else if (e.target.id === 'record-payment-form') {
@@ -904,6 +932,33 @@ document.addEventListener('DOMContentLoaded', () => {
             if (req) duplicateRequestToForm(req);
             return;
         }
+        const editSvcCatBtn = e.target.closest('.edit-service-cat-btn');
+        if (editSvcCatBtn) {
+            showRenameServiceCategoryModal(editSvcCatBtn.dataset.category);
+            return;
+        }
+        const delSvcCatBtn = e.target.closest('.delete-service-cat-btn');
+        if (delSvcCatBtn) {
+            handleDeleteServiceCategory(delSvcCatBtn.dataset.category);
+            return;
+        }
+        const editSvcItemBtn = e.target.closest('.edit-service-item-btn');
+        if (editSvcItemBtn) {
+            const item = (state.serviceCatalogCache || []).find(i => i.id === editSvcItemBtn.dataset.id);
+            if (item) showServiceItemModal(item);
+            return;
+        }
+        const delSvcItemBtn = e.target.closest('.delete-service-item-btn');
+        if (delSvcItemBtn) {
+            handleDeleteServiceItem(delSvcItemBtn.dataset.id);
+            return;
+        }
+        const reqSvcItemBtn = e.target.closest('.request-service-item-btn');
+        if (reqSvcItemBtn) {
+            const item = (state.serviceCatalogCache || []).find(i => i.id === reqSvcItemBtn.dataset.id);
+            if (item) applyServiceCatalogItemToForm(item, { switchSection: true });
+            return;
+        }
         const rtvPdfBtn = e.target.closest('.download-rtv-pdf-btn');
         if (rtvPdfBtn) {
             downloadRtvPdf(rtvPdfBtn.dataset.id);
@@ -1114,6 +1169,8 @@ document.addEventListener('DOMContentLoaded', () => {
         'issue-requisition-modal': hideIssueRequisitionModal,
         'order-po-modal': hideOrderPOModal,
         'receive-goods-modal': hideReceiveGoodsModal,
+        'complete-service-modal': hideCompleteServiceModal,
+        'service-item-modal': hideServiceItemModal,
         'stock-log-modal': hideStockLogModal,
         'stock-reconciliation-modal': hideStockReconciliationModal,
         'stocktake-modal': hideStocktakeModal,

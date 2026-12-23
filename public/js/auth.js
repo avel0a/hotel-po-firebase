@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.19.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.20.0';
 import {
-    normalizeRole, DEFAULT_HOTEL_SETTINGS,
+    normalizeRole, DEFAULT_HOTEL_SETTINGS, SERVICE_CATEGORIES,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS, CREDIT_PAYMENT_TERMS_QUERY,
     getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.19.0';
+} from './config.js?v=3.20.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.19.0';
+} from './firebase.js?v=3.20.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -24,8 +24,9 @@ import {
     refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
-    updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner, renderServiceRenewalsBanner
-} from './ui.js?v=3.19.0';
+    updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner, renderServiceRenewalsBanner,
+    refreshServiceCategorySelects, renderServiceCategoriesList, renderServiceCatalogTable
+} from './ui.js?v=3.20.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -77,6 +78,9 @@ function resetDataCaches() {
     state.inventoryItemsCache = [];
     state.budgetsCache = [];
     state.vendorsCache = [];
+    state.serviceCategoriesCache = [];
+    state.serviceCatalogCache = [];
+    state.serviceCatalogUiPage = 1;
 
     state.stockMovementsCache = [];
     state.stockMovementsRangeLoaded = false;
@@ -419,8 +423,28 @@ function attachFirestoreListeners() {
         state.vendorsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
         const searchVal = document.getElementById('vendors-search')?.value || '';
         renderVendorsTable(state.vendorsCache, searchVal);
+        renderServiceCatalogTable(state.serviceCatalogCache);
     }, error => console.error("Error listening to vendors:", error));
     state.unsubscribers.push(vendorsUnsub);
+
+    // Service Categories (single doc — 1 read) & Service Catalog Items (assets/contracts with vendor & inclusions)
+    const svcCatsUnsub = onSnapshot(doc(state.db, 'settings', 'service_categories'), (snapshot) => {
+        const list = snapshot.exists() && Array.isArray(snapshot.data()?.categories) && snapshot.data().categories.length > 0
+            ? snapshot.data().categories
+            : [...SERVICE_CATEGORIES];
+        state.serviceCategoriesCache = list.map(c => String(c || '').trim()).filter(Boolean);
+        refreshServiceCategorySelects();
+        renderServiceCategoriesList();
+    }, error => console.error("Error listening to service categories:", error));
+    state.unsubscribers.push(svcCatsUnsub);
+
+    const svcCatalogUnsub = onSnapshot(query(collection(state.db, 'service_catalog'), orderBy("name")), (snapshot) => {
+        state.serviceCatalogCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        refreshServiceCategorySelects();
+        renderServiceCategoriesList();
+        renderServiceCatalogTable(state.serviceCatalogCache);
+    }, error => console.error("Error listening to service catalog:", error));
+    state.unsubscribers.push(svcCatalogUnsub);
 
     // Stock Movements Audit Trail is queried on-demand by Date Range inside Stock Log & Reconciliation
     // (avoids 500 startup reads per login to stay safely under Spark plan daily read limits).

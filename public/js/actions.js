@@ -3,10 +3,11 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.19.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.20.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
+    SERVICE_CATEGORIES,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
@@ -25,7 +26,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.19.0';
+} from './config.js?v=3.20.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -33,7 +34,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.19.0';
+} from './firebase.js?v=3.20.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -53,15 +54,16 @@ import {
     renderAttachmentsConfigUI, renderEmailConfigUI, renderReplenishmentBanner, renderUnpaidCreditsBanner, renderServiceRenewalsBanner,
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
-    showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.19.0';
+    showStocktakeModal, hideStocktakeModal,
+    getActiveServiceCategories, hideServiceItemModal
+} from './ui.js?v=3.20.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.19.0';
+} from './backup.js?v=3.20.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -417,6 +419,10 @@ export async function handleRequestFormSubmit(e) {
     const assetReference = isService ? (document.getElementById('req-asset-ref')?.value || '').trim() : '';
     const currentMileage = isService ? (document.getElementById('req-asset-mileage')?.value || '').trim() : '';
     const nextServiceDue = isService ? (document.getElementById('req-next-service-due')?.value || '').trim() : '';
+    const inclusions = isService ? (document.getElementById('req-service-inclusions')?.value || '').trim() : '';
+    const preferredVendorId = isService ? (document.getElementById('req-service-vendor-id')?.value || '').trim() : '';
+    const preferredSupplier = isService ? (document.getElementById('req-service-vendor-name')?.value || '').trim() : '';
+    const preferredPaymentTerms = isService ? (document.getElementById('req-service-payment-terms')?.value || '').trim() : '';
     if (isService && !assetReference) {
         showNotification("Please enter the Asset / Room / Plate / Account # for the service order.", true);
         document.getElementById('req-asset-ref')?.focus();
@@ -572,7 +578,12 @@ export async function handleRequestFormSubmit(e) {
         isRestockOrder,
         requestedByDepartment: state.userDepartment || submittedDept,
         department, priority, requiredBy, purpose, notes, items: sanitizedItems,
-        ...(isService ? { serviceCategory, serviceType, assetReference, currentMileage, nextServiceDue } : {}),
+        ...(isService ? {
+            serviceCategory, serviceType, assetReference, currentMileage, nextServiceDue, inclusions,
+            ...(preferredVendorId ? { vendorId: preferredVendorId } : {}),
+            ...(preferredSupplier ? { supplier: preferredSupplier } : {}),
+            ...(preferredPaymentTerms ? { paymentTerms: preferredPaymentTerms } : {})
+        } : {}),
         hasUnquotedItems,
         unquotedItemCount,
         subtotalCost: totals.subtotal,
@@ -3964,9 +3975,10 @@ export function downloadWoPdf(requestId) {
             ['Work Order No.:', woNo, 'Date:', formatShortDate(req.createdAt) || 'N/A'],
             ['Department:', req.department || 'N/A', 'Required Date:', req.requiredBy || 'N/A'],
             ['Service Category:', req.serviceCategory || 'N/A', 'Service Type:', req.serviceType || 'N/A'],
-            ['Asset / Ref:', req.assetReference || 'N/A', 'Meter / Renewal:', [req.currentMileage, req.nextServiceDue ? `Due ${req.nextServiceDue}` : ''].filter(Boolean).join(' • ') || 'N/A'],
-            ['Service Provider:', req.supplier || 'TBD', 'Payment Terms:', termsLabel],
-            ['Purpose:', { content: req.purpose || req.notes || '—', colSpan: 3 }]
+        ['Asset / Ref:', req.assetReference || 'N/A', 'Meter / Renewal:', [req.currentMileage, req.nextServiceDue ? `Due ${req.nextServiceDue}` : ''].filter(Boolean).join(' • ') || 'N/A'],
+        ['Service Provider:', req.supplier || 'TBD', 'Payment Terms:', termsLabel],
+        ['Inclusions / Scope:', { content: req.inclusions || '—', colSpan: 3 }],
+        ['Purpose:', { content: req.purpose || req.notes || '—', colSpan: 3 }]
         ];
         pdf.autoTable({
             body: metaRows, startY: y, theme: 'grid',
@@ -6467,6 +6479,226 @@ export async function handlePostStocktakeAdjustments() {
                 showNotification("Failed to post stocktake adjustments.", true);
             } finally {
                 isPostingStocktake = false;
+                hideLoadingOverlay();
+            }
+        }
+    );
+}
+
+// ============================================================================
+// Service Categories & Service Catalog CRUD (Flow C — v3.20.0)
+// ============================================================================
+
+export async function handleAddServiceCategory(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_services')) {
+        showNotification("You don't have permission to manage service categories.", true);
+        return;
+    }
+    const input = document.getElementById('new-service-category-name');
+    const name = (input?.value || '').trim();
+    if (!name) return;
+    const current = getActiveServiceCategories();
+    if (current.some(c => c.toLowerCase() === name.toLowerCase())) {
+        showNotification(`Category "${name}" already exists.`, true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const next = [...current, name];
+        await setDoc(doc(state.db, 'settings', 'service_categories'), {
+            categories: next,
+            updatedAt: serverTimestamp(),
+            updatedBy: state.userId || ''
+        }, { merge: true });
+        if (input) input.value = '';
+        showNotification(`Added service category "${name}"!`);
+    } catch (err) {
+        console.error('Add service category error:', err);
+        showNotification("Failed to add service category.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function showRenameServiceCategoryModal(oldName) {
+    if (!hasPermission(state.userRole, 'manage_services')) {
+        showNotification("You don't have permission to rename service categories.", true);
+        return;
+    }
+    const modal = document.getElementById('service-item-modal');
+    if (!modal || !oldName) return;
+    const esc = String(oldName).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md mx-4 overflow-hidden">
+            <div class="p-4 bg-indigo-700 text-white flex justify-between items-center">
+                <h3 class="text-base font-bold"><i class="fas fa-edit mr-2"></i>Rename Service Category</h3>
+                <button type="button" id="close-rename-svc-cat-btn" class="text-white/80 hover:text-white"><i class="fas fa-times"></i></button>
+            </div>
+            <form id="rename-service-category-form" class="p-5 space-y-3 text-xs">
+                <input type="hidden" id="rename-svc-cat-old" value="${esc}">
+                <div>
+                    <label for="rename-svc-cat-new" class="block font-semibold text-gray-700 dark:text-gray-300 mb-1">New Category Name *</label>
+                    <input type="text" id="rename-svc-cat-new" maxlength="80" required value="${esc}" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+                    <p class="text-[11px] text-gray-400 mt-1">Updates all catalog items currently using this category.</p>
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" id="cancel-rename-svc-cat-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded text-gray-700 dark:text-gray-300">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold">Rename</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-rename-svc-cat-btn')?.addEventListener('click', hideServiceItemModal);
+    document.getElementById('cancel-rename-svc-cat-btn')?.addEventListener('click', hideServiceItemModal);
+    document.getElementById('rename-svc-cat-new')?.focus();
+}
+
+export async function handleRenameServiceCategorySubmit(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_services')) {
+        showNotification("You don't have permission to rename service categories.", true);
+        return;
+    }
+    const oldName = (document.getElementById('rename-svc-cat-old')?.value || '').trim();
+    const newName = (document.getElementById('rename-svc-cat-new')?.value || '').trim();
+    if (!oldName || !newName || oldName === newName) {
+        hideServiceItemModal();
+        return;
+    }
+    const current = getActiveServiceCategories();
+    if (current.some(c => c !== oldName && c.toLowerCase() === newName.toLowerCase())) {
+        showNotification(`Category "${newName}" already exists.`, true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const next = current.map(c => c === oldName ? newName : c);
+        const batch = writeBatch(state.db);
+        batch.set(doc(state.db, 'settings', 'service_categories'), {
+            categories: next,
+            updatedAt: serverTimestamp(),
+            updatedBy: state.userId || ''
+        }, { merge: true });
+        (state.serviceCatalogCache || []).filter(it => it.category === oldName).forEach(it => {
+            batch.update(doc(state.db, 'service_catalog', it.id), { category: newName, updatedAt: serverTimestamp() });
+        });
+        await batch.commit();
+        hideServiceItemModal();
+        showNotification(`Renamed "${oldName}" to "${newName}"!`);
+    } catch (err) {
+        console.error('Rename service category error:', err);
+        showNotification("Failed to rename service category.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function handleDeleteServiceCategory(catName) {
+    if (!hasPermission(state.userRole, 'manage_services')) {
+        showNotification("You don't have permission to delete service categories.", true);
+        return;
+    }
+    const current = getActiveServiceCategories();
+    if (current.length <= 1) {
+        showNotification("At least one service category must remain.", true);
+        return;
+    }
+    const usedCount = (state.serviceCatalogCache || []).filter(it => it.category === catName).length;
+    showConfirmModal(
+        'Delete Service Category',
+        `Delete "${catName}"?${usedCount > 0 ? ` (${usedCount} catalog item(s) still reference it; they will remain visible under All Categories until edited.)` : ''}`,
+        async () => {
+            showLoadingOverlay();
+            try {
+                const next = current.filter(c => c !== catName);
+                await setDoc(doc(state.db, 'settings', 'service_categories'), {
+                    categories: next,
+                    updatedAt: serverTimestamp(),
+                    updatedBy: state.userId || ''
+                }, { merge: true });
+                showNotification(`Deleted category "${catName}".`);
+            } catch (err) {
+                console.error('Delete service category error:', err);
+                showNotification("Failed to delete service category.", true);
+            } finally {
+                hideLoadingOverlay();
+            }
+        }
+    );
+}
+
+export async function handleSaveServiceItem(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_services')) {
+        showNotification("You don't have permission to manage service catalog items.", true);
+        return;
+    }
+    const itemId = (document.getElementById('svc-cat-item-id')?.value || '').trim();
+    const name = (document.getElementById('svc-cat-item-name')?.value || '').trim();
+    const category = (document.getElementById('svc-cat-item-category')?.value || SERVICE_CATEGORIES[0]).trim();
+    const serviceType = (document.getElementById('svc-cat-item-type')?.value || 'Repair / Breakdown').trim();
+    const assetReference = (document.getElementById('svc-cat-item-asset')?.value || '').trim();
+    const billingCycle = (document.getElementById('svc-cat-item-cycle')?.value || 'One-Time').trim();
+    const vendorSel = document.getElementById('svc-cat-item-vendor-select');
+    const vendorId = (vendorSel?.value || '').trim();
+    const vendorName = (document.getElementById('svc-cat-item-vendor-name')?.value || '').trim();
+    const defaultCost = Math.max(0, roundQty(parseFloat(document.getElementById('svc-cat-item-cost')?.value) || 0, 2));
+    const paymentTerms = normalizePaymentTerm(document.getElementById('svc-cat-item-terms')?.value);
+    const nextServiceDue = (document.getElementById('svc-cat-item-next-due')?.value || '').trim();
+    const currentMileage = (document.getElementById('svc-cat-item-mileage')?.value || '').trim();
+    const inclusions = (document.getElementById('svc-cat-item-inclusions')?.value || '').trim();
+    const status = document.getElementById('svc-cat-item-status')?.value === 'Inactive' ? 'Inactive' : 'Active';
+
+    if (!name || !category) {
+        showNotification("Service item name and category are required.", true);
+        return;
+    }
+    showLoadingOverlay();
+    try {
+        const payload = {
+            name, category, serviceType, assetReference, billingCycle,
+            vendorId, vendorName, defaultCost, paymentTerms,
+            nextServiceDue, currentMileage, inclusions, status,
+            updatedAt: serverTimestamp(),
+            updatedBy: state.userId || ''
+        };
+        if (itemId) {
+            await setDoc(doc(state.db, 'service_catalog', itemId), payload, { merge: true });
+            showNotification(`Updated "${name}"!`);
+        } else {
+            await addDoc(collection(state.db, 'service_catalog'), { ...payload, createdAt: serverTimestamp() });
+            showNotification(`Added "${name}" to Service Catalog!`);
+        }
+        hideServiceItemModal();
+    } catch (err) {
+        console.error('Save service item error:', err);
+        showNotification("Failed to save service item.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function handleDeleteServiceItem(itemId) {
+    if (!hasPermission(state.userRole, 'manage_services')) {
+        showNotification("You don't have permission to delete service items.", true);
+        return;
+    }
+    const item = (state.serviceCatalogCache || []).find(i => i.id === itemId);
+    if (!item) return;
+    showConfirmModal(
+        'Delete Service Item',
+        `Delete "${item.name}" from the Service Catalog? (Past Work Orders remain intact.)`,
+        async () => {
+            showLoadingOverlay();
+            try {
+                await deleteDoc(doc(state.db, 'service_catalog', itemId));
+                showNotification(`Deleted "${item.name}".`);
+            } catch (err) {
+                console.error('Delete service item error:', err);
+                showNotification("Failed to delete service item.", true);
+            } finally {
                 hideLoadingOverlay();
             }
         }

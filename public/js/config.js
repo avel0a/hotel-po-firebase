@@ -35,7 +35,7 @@ export const REQUEST_TYPES = {
     SERVICE: 'service'
 };
 
-/** Service & Maintenance categories (Flow C — never touches Store stock) */
+/** Default Service & Maintenance categories (Flow C — customizable in Firestore settings/service_categories) */
 export const SERVICE_CATEGORIES = [
     'TV / Electronics Maintenance',
     'IT / Printer Service',
@@ -46,6 +46,33 @@ export const SERVICE_CATEGORIES = [
     'Generator / Power',
     'Other Service Contract'
 ];
+
+/** Billing / recurrence cycles for Service Catalog items */
+export const SERVICE_BILLING_CYCLES = ['One-Time', 'Monthly', 'Quarterly', 'Semi-Annual', 'Annual'];
+
+/** Builds an auto-fill draft from a saved Service Catalog item into New Request (Flow C) */
+export function buildServiceRequestDraftFromCatalog(item = {}) {
+    const cycle = String(item?.billingCycle || 'One-Time').trim();
+    const defaultUnit = cycle === 'Monthly' ? 'Month' : (cycle === 'Annual' ? 'Year' : 'Service');
+    const fee = Math.max(0, Number(item?.defaultCost || 0) || 0);
+    return {
+        requestType: 'Service Order',
+        serviceCategory: String(item?.category || SERVICE_CATEGORIES[0]).trim(),
+        serviceType: String(item?.serviceType || SERVICE_TYPES[0]).trim(),
+        assetReference: String(item?.assetReference || item?.name || '').trim(),
+        currentMileage: String(item?.currentMileage || '').trim(),
+        nextServiceDue: String(item?.nextServiceDue || '').trim(),
+        vendorId: String(item?.vendorId || '').trim(),
+        supplier: String(item?.vendorName || '').trim(),
+        paymentTerms: String(item?.paymentTerms || '').trim(),
+        purpose: String(item?.inclusions || '').trim().slice(0, 200),
+        itemName: String(item?.name || '').trim(),
+        specification: String(item?.inclusions || '').trim().slice(0, 180),
+        unit: defaultUnit,
+        price: fee,
+        priceUnknown: fee <= 0
+    };
+}
 
 /** Service order engagement types */
 export const SERVICE_TYPES = [
@@ -663,6 +690,7 @@ export const LEGACY_PERMISSION_FALLBACK = {
     view_vendors: 'manage_vendors',
     upload_attachments: null,
     complete_service_orders: null,
+    manage_services: null,
     view_all_low_stock: null,
     issue_store_stock: 'manage_inventory',
     receive_po_goods: 'manage_inventory',
@@ -698,6 +726,7 @@ export const AVAILABLE_PERMISSIONS = [
     { id: 'manage_vendors', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Add, Edit & Manage Vendors', desc: 'Register new suppliers and update vendor contacts, terms, or active status' },
     { id: 'upload_attachments', category: 'purchasing', level: 'Basic', scope: 'UI + DB', label: 'Upload PO Invoices, Quotes & Receipts', desc: 'Attach Cloudinary PDF/image files or verified https:// document links inside PO details' },
     { id: 'complete_service_orders', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Sign Off Service & Maintenance Orders (JCC)', desc: 'Complete ordered TV/printer/DSTV/lift/car service orders and issue Job Completion Certificates without altering store stock' },
+    { id: 'manage_services', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Manage Service Categories & Catalog Items', desc: 'Add, rename, edit, and delete service categories, assets, default vendors, recurring cycles, fees, and inclusions' },
 
     // Category 4: Store & Warehouse Operations
     { id: 'view_all_low_stock', category: 'inventory', level: 'Basic', scope: 'UI', label: 'View Hotel-Wide Low Stock Alerts', desc: 'See low-stock items across the entire Central Store (otherwise restricted to own department)' },
@@ -731,7 +760,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'General Manager': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept', 'cancel_any_request',
         'approve_requisitions', 'approve_requests', 'override_qty_consent',
-        'view_vendors', 'manage_vendors', 'upload_attachments', 'complete_service_orders',
+        'view_vendors', 'manage_vendors', 'upload_attachments', 'complete_service_orders', 'manage_services',
         'view_all_low_stock',
         'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
         'view_audit_logs', 'archive_requests', 'manage_departments'
@@ -739,28 +768,28 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'Finance Manager': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
         'approve_requisitions',
-        'view_vendors', 'manage_vendors', 'upload_attachments',
+        'view_vendors', 'manage_vendors', 'upload_attachments', 'manage_services',
         'view_all_low_stock',
         'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
         'view_audit_logs'
     ],
     'Storekeeper': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
-        'view_vendors', 'upload_attachments', 'complete_service_orders',
+        'view_vendors', 'upload_attachments', 'complete_service_orders', 'manage_services',
         'view_all_low_stock', 'manage_inventory', 'issue_store_stock', 'receive_po_goods',
         'manage_rtv', 'adjust_inventory_stock', 'delete_inventory_items',
         'view_audit_logs'
     ],
     'Store Keeper': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
-        'view_vendors', 'upload_attachments', 'complete_service_orders',
+        'view_vendors', 'upload_attachments', 'complete_service_orders', 'manage_services',
         'view_all_low_stock', 'manage_inventory', 'issue_store_stock', 'receive_po_goods',
         'manage_rtv', 'adjust_inventory_stock', 'delete_inventory_items',
         'view_audit_logs'
     ],
     'Purchasing': [
         'create_request', 'view_all_requests', 'submit_on_behalf_dept',
-        'place_purchase_orders', 'view_vendors', 'manage_vendors', 'upload_attachments', 'complete_service_orders',
+        'place_purchase_orders', 'view_vendors', 'manage_vendors', 'upload_attachments', 'complete_service_orders', 'manage_services',
         'view_all_low_stock',
         'view_reports', 'export_reports'
     ],

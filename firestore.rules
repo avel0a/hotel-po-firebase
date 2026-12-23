@@ -57,10 +57,6 @@ service cloud.firestore {
       );
     }
 
-    function isExternalDoc(data) {
-      return isPurchaseDoc(data) || isServiceDoc(data);
-    }
-
     function permsPath() {
       return /databases/$(database)/documents/settings/permissions;
     }
@@ -361,6 +357,15 @@ service cloud.firestore {
       allow delete: if isAdminOrGM();
     }
 
+    // service_catalog: reusable hotel service items, contracts & assets (TV, Printer, DSTV, Lift, Car)
+    match /service_catalog/{itemId} {
+      allow read: if isActiveUser();
+      allow create, update, delete: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularPerm('manage_services', '', ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper'])
+      );
+    }
+
     match /settings/{settingId} {
       allow read: if isAdmin() || (isActiveUser() && settingId != 'backup');
       allow write: if isAdmin() || (
@@ -368,7 +373,9 @@ service cloud.firestore {
         settingId != 'backup' &&
         (settingId == 'permissions'
           ? hasGranularPerm('manage_roles_permissions', 'manage_settings', [])
-          : hasPerm('manage_settings', false))
+          : (settingId == 'service_categories'
+              ? hasGranularPerm('manage_services', '', ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper'])
+              : hasPerm('manage_settings', false)))
       );
     }
 
