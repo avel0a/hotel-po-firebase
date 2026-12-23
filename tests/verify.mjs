@@ -77,6 +77,7 @@ import {
     needsMdSecondStageApproval,
     computeVendorScorecard,
     buildVerifyQrUrl,
+    parseVoucherRefCandidates,
     validateSafeAttachmentUrl,
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
@@ -216,8 +217,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.23.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.23.0';
+// 5. Verify cache-buster consistency (?v=3.23.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.23.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -740,7 +741,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.23.0`), 'sw.js cache version must match 3.23.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.23.1`), 'sw.js cache version must match 3.23.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1443,4 +1444,14 @@ assert.ok(indexHtml.includes('qrcode-generator/1.4.4/qrcode.min.js') && indexHtm
 assert.ok(indexHtml.includes('id="lang-toggle-btn"') && indexHtml.includes('id="print-shelf-labels-btn"') && indexHtml.includes('id="setting-approval-tier1"') && indexHtml.includes('id="setting-show-ec-dates"'), 'index.html missing Tier 3 v3.23.0 UI controls');
 assert.ok(actionsSrc.includes('export function generateQrDataUrl(') && actionsSrc.includes('export function downloadShelfLabelsPdf('), 'actions.js missing QR helpers');
 assert.ok(uiSrc.includes('export function applyLanguagePreference(') && uiSrc.includes('computeVendorScorecard('), 'ui.js missing i18n toggle or vendor scorecard');
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1, Tier 2 & Tier 3 checks passed (v3.23.0)');
+
+// v3.23.1 Mobile Place Order Stability & Auto-Opening QR Deep-Link Verification
+assert.deepEqual(parseVoucherRefCandidates('GRN-2026-0005'), ['GRN-2026-0005', 'PO-2026-0005']);
+assert.deepEqual(parseVoucherRefCandidates('SIV-2026-0010'), ['SIV-2026-0010', 'REQ-2026-0010']);
+assert.deepEqual(parseVoucherRefCandidates('JCC-2026-0002'), ['JCC-2026-0002', 'WO-2026-0002']);
+assert.ok(parseVoucherRefCandidates('RSN-2026-0003').includes('PO-2026-0003') && parseVoucherRefCandidates('RSN-2026-0003').includes('REQ-2026-0003'));
+const cssSrc = fs.readFileSync(path.join(rootDir, 'public', 'css', 'styles.css'), 'utf8');
+assert.ok(cssSrc.includes('order-po-shell') && cssSrc.includes('order-po-items-table') && cssSrc.includes('order-po-scroll-body'), 'styles.css must contain mobile Place Order single-scroll & stacked card layout rules');
+assert.ok(uiSrc.includes('order-po-shell') && uiSrc.includes('order-po-scroll-body') && uiSrc.includes('Verified Authentic Live Record'), 'ui.js must expose mobile Place Order shell & QR verified banner');
+assert.ok(authSrc.includes('resolvePendingQrDeepLink') && authSrc.includes('parseVoucherRefCandidates'), 'auth.js must auto-open QR-scanned voucher/SKU after login');
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1, Tier 2, Tier 3 & v3.23.1 mobile/QR checks passed');

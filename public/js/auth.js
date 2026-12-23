@@ -4,18 +4,18 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.23.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.23.1';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS, SERVICE_CATEGORIES,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS, CREDIT_PAYMENT_TERMS_QUERY,
-    getPresetDateRangeIso, validateDateRangeBounds
-} from './config.js?v=3.23.0';
+    getPresetDateRangeIso, validateDateRangeBounds, parseVoucherRefCandidates
+} from './config.js?v=3.23.1';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.23.0';
+} from './firebase.js?v=3.23.1';
 import {
-    showLoadingOverlay, hideLoadingOverlay, showNotification,
+    showLoadingOverlay, hideLoadingOverlay, showNotification, showSection,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
     renderDashboard, renderDashboardCharts, updateStats,
     renderMyRequests, renderApprovals, renderInventory,
@@ -25,9 +25,9 @@ import {
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
     updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner, renderServiceRenewalsBanner,
-    renderExpiringBatchesBanner,
+    renderExpiringBatchesBanner, showRequestDetailsModal, showTransferHistoryModal,
     refreshServiceCategorySelects, renderServiceCategoriesList, renderServiceCatalogTable
-} from './ui.js?v=3.23.0';
+} from './ui.js?v=3.23.1';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -615,5 +615,65 @@ function attachFirestoreListeners() {
                 syncMergedNotifs();
             }, error => console.error("Error listening to role notifications:", error))
         );
+    }
+
+    // Automatically verify & open QR-scanned voucher (?ref=...) or shelf SKU (?sku=...) once signed in
+    setTimeout(() => { resolvePendingQrDeepLink(); }, 650);
+}
+
+let _qrDeepLinkHandled = false;
+async function resolvePendingQrDeepLink() {
+    if (_qrDeepLinkHandled || !state.userId || !state.db) return;
+    let params;
+    try { params = new URLSearchParams(window.location.search); } catch (_) { return; }
+    const qrRef = (params.get('ref') || '').trim();
+    const qrSku = (params.get('sku') || '').trim();
+    if (!qrRef && !qrSku) return;
+    _qrDeepLinkHandled = true;
+    try { window.history.replaceState({}, '', window.location.pathname); } catch (_) { /* ignore */ }
+
+    if (qrSku) {
+        showSection('inventory');
+        const invSearch = document.getElementById('inventory-search');
+        if (invSearch) invSearch.value = qrSku;
+        renderInventory(state.inventoryItemsCache, qrSku);
+        showNotification(`Verified Shelf SKU: ${qrSku}`);
+        return;
+    }
+
+    const candidates = parseVoucherRefCandidates(qrRef);
+    const upper = qrRef.toUpperCase();
+    try {
+        if (upper.startsWith('STV-')) {
+            const q = query(collection(state.db, 'store_transfers'), where('stvNo', '==', upper), limit(1));
+            const snap = await getDocs(q);
+            if (!snap.empty) {
+                const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                state.transfersCache = list;
+                showTransferHistoryModal(list);
+                showNotification(`Verified Store Transfer: ${upper}`);
+                return;
+            }
+        }
+        let matched = (state.allRequestsCache || []).find(r => candidates.includes(String(r.requestNumber || '').trim().toUpperCase()));
+        if (!matched) {
+            for (const cand of candidates) {
+                const q = query(collection(state.db, 'requests'), where('requestNumber', '==', cand), limit(1));
+                const snap = await getDocs(q);
+                if (!snap.empty) {
+                    matched = { id: snap.docs[0].id, ...snap.docs[0].data() };
+                    break;
+                }
+            }
+        }
+        if (matched) {
+            showRequestDetailsModal({ ...matched, _qrVerified: true, _qrScannedCode: upper });
+            showNotification(`Verified Authentic Record: ${matched.requestNumber || upper} (${matched.status})`);
+        } else {
+            showNotification(`Could not find "${qrRef}" — check your access or search in My Requests / Reports.`, true);
+        }
+    } catch (err) {
+        console.warn('QR lookup error:', err?.message || err);
+        showNotification(`Unable to verify "${qrRef}" (permission denied or offline).`, true);
     }
 }

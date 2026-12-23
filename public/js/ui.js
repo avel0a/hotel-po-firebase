@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.23.0';
-import { doc, getDoc } from './firebase.js?v=3.23.0';
+import state from './state.js?v=3.23.1';
+import { doc, getDoc } from './firebase.js?v=3.23.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -27,7 +27,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.23.0';
+} from './config.js?v=3.23.1';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -2024,23 +2024,23 @@ export function showOrderPOModal(req) {
         const isInitiallyBought = !item.notPurchased;
         return `
             <tr class="order-po-item-row border-b border-gray-150 dark:border-gray-700/60 align-top transition-opacity ${isInitiallyBought ? '' : 'opacity-60 bg-gray-50 dark:bg-gray-800/50'}" data-index="${idx}">
-                <td class="py-2 px-1.5 text-center align-top">
+                <td class="po-cell-buy py-2 px-1.5 text-center align-top">
                     <input type="checkbox"
-                        class="order-po-bought-cb mt-1 h-4 w-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+                        class="order-po-bought-cb mt-1 h-5 w-5 sm:h-4 sm:w-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
                         data-index="${idx}"
                         aria-label="Mark ${escapeHtml(item.name)} as bought"
                         title="Uncheck if not bought (no need to set price to 0)"
                         ${isInitiallyBought ? 'checked' : ''}>
                 </td>
-                <td class="py-2 px-2">
-                    <div class="font-medium text-gray-900 dark:text-gray-100">
+                <td class="po-cell-item py-2 px-2">
+                    <div class="font-semibold sm:font-medium text-sm sm:text-xs text-gray-900 dark:text-gray-100">
                         <span class="order-po-item-name ${isInitiallyBought ? '' : 'line-through text-gray-500 dark:text-gray-400'}">${escapeHtml(item.name)}</span>
                         <span class="order-po-not-bought-badge ${isInitiallyBought ? 'hidden' : ''} ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-200 text-[9px] font-bold uppercase align-middle">Not Bought</span>
                     </div>
                     <div class="text-[11px] text-gray-500 dark:text-gray-400">Approved: ${approvedQty} ${escapeHtml(formatUnitLabel(origUnit))}</div>
                 </td>
-                <td class="py-2 px-2 text-right whitespace-nowrap">
-                    <div class="flex items-center justify-end gap-1">
+                <td class="po-cell-qty py-2 px-2 text-right whitespace-nowrap" data-label="Order Qty &amp; Purchase Unit">
+                    <div class="order-po-qty-pair flex items-center justify-end gap-1">
                         <input type="number" step="any" data-step-hint="${qtyStep}" min="0"
                             class="order-po-qty-input w-16 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500 disabled:opacity-50"
                             data-index="${idx}" data-approved="${approvedQty}" data-prev-qty="${approvedQty}" data-approved-unit="${escapeHtml(origUnit)}" data-base-unit="${escapeHtml(baseUnit)}" data-approved-factor="${approvedBaseFactor}" data-pkg-size="${Number(invItem?.packageSize || 1)}" data-name="${escapeHtml(item.name)}" data-unit="${escapeHtml(curUnit)}" value="${isInitiallyBought ? approvedQty : 0}" ${isInitiallyBought ? '' : 'disabled'}>
@@ -2059,12 +2059,12 @@ export function showOrderPOModal(req) {
                     <input type="text" class="order-po-factor-unit-custom ${isCustomFactorUnit && showFactor && isInitiallyBought ? '' : 'hidden'} mt-1 w-full p-1 text-[10px] border border-purple-300 dark:border-purple-700 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" data-index="${idx}" value="${isCustomFactorUnit ? escapeHtml(initialFactorUnit) : ''}" placeholder="Custom measure unit..." ${isInitiallyBought ? '' : 'disabled'}>
                     <div class="order-po-qty-delta text-[10px] mt-0.5" data-index="${idx}"></div>
                 </td>
-                <td class="py-2 px-2 text-right text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                    ${isUnknownEst
+                <td class="po-cell-est py-2 px-2 text-right text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap" data-label="Est. Unit Price">
+                    <span>${isUnknownEst
                         ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">Unknown</span>'
-                        : `${money(estPrice)}<div class="text-[9px] text-gray-400">/${escapeHtml(origUnit)}</div>`}
+                        : `${money(estPrice)}<span class="text-[10px] text-gray-400 sm:block">/${escapeHtml(origUnit)}</span>`}</span>
                 </td>
-                <td class="py-2 px-2 min-w-[140px]">
+                <td class="po-cell-vendor py-2 px-2 min-w-[140px]" data-label="Vendor / Supplier">
                     <select class="order-po-item-vendor-select w-full p-1 text-[11px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 disabled:opacity-50" data-index="${idx}" ${isInitiallyBought ? '' : 'disabled'}>
                         ${itemVendorOpts}
                     </select>
@@ -2074,13 +2074,13 @@ export function showOrderPOModal(req) {
                         value="${isCustomVendor ? escapeHtml(itemSupplier) : ''}"
                         placeholder="Vendor name for item..." ${isInitiallyBought ? '' : 'disabled'}>
                 </td>
-                <td class="py-2 px-2 text-right">
+                <td class="po-cell-price py-2 px-2 text-right" data-label="Vendor Price (${curr})">
                     <input type="number" step="0.01" min="0"
                         class="order-po-price-input w-24 p-1.5 text-xs font-semibold text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-purple-500 focus:border-purple-500 disabled:opacity-50"
                         data-index="${idx}" data-qty="${approvedQty}" data-est="${estPrice}" data-prev="${curPrice}" data-unknown="${item.priceUnknown ? '1' : '0'}" value="${curPrice.toFixed(2)}" ${isInitiallyBought ? '' : 'disabled'}>
                     <div class="order-po-price-unit-hint text-[9px] text-gray-400 mt-0.5" data-index="${idx}">per ${escapeHtml(curUnit)}</div>
                 </td>
-                <td class="py-2 px-2 text-right text-xs font-bold text-gray-800 dark:text-gray-200 whitespace-nowrap">
+                <td class="po-cell-total py-2 px-2 text-right text-xs font-bold text-gray-800 dark:text-gray-200 whitespace-nowrap" data-label="Line Total">
                     <span class="order-po-line-total" data-index="${idx}">${money(isInitiallyBought ? lineTotal : 0)}</span>
                     <div class="order-po-line-delta text-[10px]" data-index="${idx}"></div>
                 </td>
@@ -2093,19 +2093,20 @@ export function showOrderPOModal(req) {
     const defaultDateStr = d.toISOString().split('T')[0];
 
     modal.innerHTML = `
-        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-3xl transition-colors duration-300 overflow-hidden mx-4 max-h-[92vh] flex flex-col">
-            <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750 shrink-0">
-                <div>
-                    <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
-                        <i class="fas fa-shopping-cart mr-2 text-purple-600"></i> Place Purchase Order / Assign Vendors
+        <div class="order-po-shell bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-3xl transition-colors duration-300 overflow-hidden sm:mx-4 max-h-[92vh] flex flex-col">
+            <div class="p-4 sm:p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-start gap-3 bg-gray-50 dark:bg-gray-750 shrink-0">
+                <div class="min-w-0">
+                    <h3 class="text-base sm:text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
+                        <i class="fas fa-shopping-cart mr-2 text-purple-600 shrink-0"></i><span class="truncate">Place Order / Assign Vendors</span>
                     </h3>
-                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Uncheck any item not bought (no need to set price to 0). Assign one or multiple vendors and enter actual supplier prices, VAT, or discounts.</p>
+                    <p class="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 mt-0.5">Uncheck any item not bought. Assign one or multiple vendors and enter actual supplier prices.</p>
                 </div>
-                <button id="close-order-po-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close modal">
-                    <i class="fas fa-times"></i>
+                <button type="button" id="close-order-po-modal-btn" class="p-2 -mr-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors shrink-0 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg" aria-label="Close modal">
+                    <i class="fas fa-times text-lg"></i>
                 </button>
             </div>
-            <form id="order-po-form" class="p-5 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
+            <form id="order-po-form" class="flex flex-col flex-1 min-h-0 overflow-hidden">
+                <div class="order-po-scroll-body p-4 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
                 <input type="hidden" id="order-po-id" value="${escapeHtml(req.id)}">
                 <input type="hidden" id="order-po-vendor-id" value="${escapeHtml(req.vendorId || '')}">
 
@@ -2114,12 +2115,12 @@ export function showOrderPOModal(req) {
                     <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
                         Primary / Default Vendor (Applies to unassigned items)
                     </label>
-                    <div class="flex gap-2">
-                        <select id="order-po-vendor-select" class="flex-1 p-2.5 text-sm border border-purple-300 dark:border-purple-700 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500">
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <select id="order-po-vendor-select" class="flex-1 min-w-0 p-2.5 text-sm border border-purple-300 dark:border-purple-700 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500">
                             <option value="">-- Choose from Vendor Directory or enter below --</option>
                             ${vendorOptionsHtml}
                         </select>
-                        <button type="button" id="apply-header-vendor-all-btn" class="px-3 py-2 text-xs font-semibold bg-purple-100 hover:bg-purple-200 dark:bg-purple-900/50 text-purple-800 dark:text-purple-200 rounded-md border border-purple-300 dark:border-purple-700 whitespace-nowrap" title="Reset all item rows to use the default vendor">
+                        <button type="button" id="apply-header-vendor-all-btn" class="px-3 py-2.5 text-xs font-semibold bg-purple-100 hover:bg-purple-200 dark:bg-purple-900/50 text-purple-800 dark:text-purple-200 rounded-md border border-purple-300 dark:border-purple-700 whitespace-nowrap" title="Reset all item rows to use the default vendor">
                             Apply to All
                         </button>
                     </div>
@@ -2133,16 +2134,16 @@ export function showOrderPOModal(req) {
                     <input type="text" id="order-po-supplier" placeholder="e.g. Bole Wholesale Food Trading PLC (or assign per item below)" value="${escapeHtml(req.supplier || '')}" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-purple-500 focus:border-purple-500 transition-colors" required>
                 </div>
 
-                <div class="bg-purple-50/50 dark:bg-purple-950/20 p-3 rounded-lg border border-purple-200/70 dark:border-purple-900/40 space-y-2.5">
+                <div class="bg-purple-50/50 dark:bg-purple-950/20 p-2.5 sm:p-3 rounded-lg border border-purple-200/70 dark:border-purple-900/40 space-y-2.5">
                     <div class="flex flex-wrap justify-between items-center gap-2 text-xs">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="font-bold text-gray-800 dark:text-gray-200">PO #${escapeHtml(req.id.substring(0, 8))} — ${escapeHtml(req.department || 'Hotel')}</span>
+                            <span class="font-bold text-gray-800 dark:text-gray-200">${escapeHtml(getDisplayRequestRef(req))} — ${escapeHtml(req.department || 'Hotel')}</span>
                             <span id="order-po-selection-summary" class="text-[11px] text-gray-500 dark:text-gray-400"></span>
                         </div>
                         <span class="text-gray-600 dark:text-gray-300">Orig. Est.: <strong>${hasUnquotedPending && origEstimateTotal <= 0 ? 'Quote TBD' : money(origEstimateTotal)}</strong>${req.amendmentApprovedAt ? ` &nbsp;|&nbsp; Approved Quote: <strong>${money(approvedCeiling)}</strong>` : ''}</span>
                     </div>
-                    <div class="overflow-x-auto rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
-                        <table class="min-w-full text-xs">
+                    <div class="order-po-items-wrap overflow-x-auto rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
+                        <table class="order-po-items-table min-w-full text-xs">
                             <thead class="bg-gray-50 dark:bg-gray-750 text-[11px] uppercase text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
                                 <tr>
                                     <th class="py-2 px-1.5 text-center w-12" title="Check items bought; uncheck items not bought">
@@ -2163,27 +2164,27 @@ export function showOrderPOModal(req) {
                         </table>
                     </div>
                     <div id="order-po-vendor-summary" class="text-[11px] text-purple-900 dark:text-purple-200 flex flex-wrap gap-1.5 items-center"></div>
-                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 items-start text-xs pt-1">
+                    <div class="grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-start text-xs pt-1">
                         <div>
                             <label class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5">Discount (${curr})</label>
-                            <input type="number" step="0.01" min="0" id="order-po-discount" value="${currentDiscount.toFixed(2)}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                            <input type="number" step="0.01" min="0" id="order-po-discount" value="${currentDiscount.toFixed(2)}" class="w-full p-2 sm:p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
                         </div>
                         <div>
                             <label class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5">${escapeHtml(cfg.taxLabel || 'VAT')} (%)</label>
-                            <input type="number" step="0.1" min="0" max="100" id="order-po-tax-rate" value="${currentTaxRate}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
-                            <label class="inline-flex items-center gap-1 mt-1 text-[10px] text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+                            <input type="number" step="0.1" min="0" max="100" id="order-po-tax-rate" value="${currentTaxRate}" class="w-full p-2 sm:p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                            <label class="inline-flex items-center gap-1.5 mt-1 text-[11px] sm:text-[10px] text-gray-600 dark:text-gray-300 cursor-pointer select-none">
                                 <input type="checkbox" id="order-po-tax-included" class="rounded text-purple-600" ${req.taxIncluded ? 'checked' : ''}>
                                 <span>Prices include VAT</span>
                             </label>
                         </div>
                         <div>
                             <label for="order-po-wht-rate" class="block text-[10px] font-semibold uppercase text-gray-500 dark:text-gray-400 mb-0.5" title="Withholding Tax % deducted on pre-VAT base">WHT (%)</label>
-                            <input type="number" step="0.1" min="0" max="100" id="order-po-wht-rate" value="${Number(req.whtRate ?? cfg.defaultWhtRate ?? 0)}" class="w-full p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
+                            <input type="number" step="0.1" min="0" max="100" id="order-po-wht-rate" value="${Number(req.whtRate ?? cfg.defaultWhtRate ?? 0)}" class="w-full p-2 sm:p-1.5 text-right border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-semibold">
                             <div id="order-po-wht-preview" class="text-[10px] text-teal-700 dark:text-teal-300 mt-0.5 text-right font-semibold"></div>
                         </div>
-                        <div class="col-span-2 text-right">
+                        <div class="sm:col-span-2 text-right bg-white/80 dark:bg-gray-800/70 sm:bg-transparent p-2.5 sm:p-0 rounded-lg border border-purple-200 sm:border-0 dark:border-purple-800/60">
                             <div class="text-[11px] text-gray-500 dark:text-gray-400">Quoted Order Total:</div>
-                            <div id="order-po-grand-total" class="text-base font-extrabold text-purple-700 dark:text-purple-300">${money(req.totalCost || 0)}</div>
+                            <div id="order-po-grand-total" class="text-lg sm:text-base font-extrabold text-purple-700 dark:text-purple-300">${money(req.totalCost || 0)}</div>
                             <div id="order-po-net-payable" class="text-[11px] font-bold text-teal-700 dark:text-teal-300"></div>
                             <div id="order-po-variance-summary" class="text-[11px] font-semibold"></div>
                         </div>
@@ -2215,7 +2216,7 @@ export function showOrderPOModal(req) {
                     <div id="order-po-escalation-text"></div>
                 </div>
 
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
                             Supplier TIN / Tax ID
@@ -2234,7 +2235,7 @@ export function showOrderPOModal(req) {
 
                 <div id="order-po-credit-warning" class="hidden p-3 rounded-lg border text-xs space-y-1.5"></div>
 
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">
                             Supplier Order / Quote #
@@ -2271,9 +2272,10 @@ export function showOrderPOModal(req) {
                     </div>
                 </div>
 
-                <div class="flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700">
-                    <button type="button" id="cancel-order-po-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">Cancel</button>
-                    <button type="submit" id="order-po-submit-btn" class="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold rounded-md transition-colors shadow">Mark as Ordered</button>
+                </div>
+                <div class="shrink-0 flex justify-end space-x-3 px-4 py-3 sm:px-6 sm:py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750">
+                    <button type="button" id="cancel-order-po-modal-btn" class="px-4 py-2.5 sm:py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors min-h-[44px] sm:min-h-0">Cancel</button>
+                    <button type="submit" id="order-po-submit-btn" class="flex-1 sm:flex-none px-5 py-2.5 sm:py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold rounded-md transition-colors shadow min-h-[44px] sm:min-h-0">Mark as Ordered</button>
                 </div>
             </form>
         </div>
@@ -3715,6 +3717,14 @@ export function showRequestDetailsModal(req) {
                 <button id="close-request-details-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close details modal"><i class="fas fa-times"></i></button>
             </div>
             <div class="p-6 space-y-4 overflow-y-auto flex-1">
+                ${req._qrVerified ? `
+                <div class="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-400 dark:border-emerald-700 text-xs text-emerald-950 dark:text-emerald-100 flex items-start gap-2.5">
+                    <i class="fas fa-check-circle text-emerald-600 dark:text-emerald-400 text-base mt-0.5 shrink-0"></i>
+                    <div>
+                        <div class="font-bold">Verified Authentic Live Record (${escapeHtml(req._qrScannedCode || getDisplayRequestRef(req))})</div>
+                        <div class="text-[11px] opacity-90">Compare the paper voucher's <strong>Status</strong>, <strong>Vendor</strong>, and <strong>Total Cost</strong> below against this live database record to confirm it has not been altered or cancelled.</div>
+                    </div>
+                </div>` : ''}
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-gray-50 dark:bg-gray-750 p-3.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs">
                     <div>
                         <span class="text-gray-500 dark:text-gray-400 block">Department</span>

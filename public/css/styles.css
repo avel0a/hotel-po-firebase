@@ -267,6 +267,158 @@ html.dark .sidebar .sidebar-group-heading {
         -webkit-overflow-scrolling: touch;
     }
 
+    /* Stable single-scroll full-height shell & stacked line-item cards for Place Order modal on phones */
+    #order-po-modal {
+        padding: max(0.5rem, env(safe-area-inset-top, 0px)) 0.5rem max(0.5rem, env(safe-area-inset-bottom, 0px));
+        overscroll-behavior: contain;
+    }
+    #order-po-modal > .order-po-shell {
+        height: calc(100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+        max-height: calc(100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+        overflow: hidden !important;
+        display: flex !important;
+        flex-direction: column !important;
+    }
+    #order-po-modal #order-po-form {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden !important;
+        padding: 0 !important;
+    }
+    #order-po-modal .order-po-scroll-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y;
+    }
+    #order-po-modal .order-po-items-wrap {
+        overflow-x: visible !important;
+        border: none !important;
+        background: transparent !important;
+    }
+    #order-po-modal table.order-po-items-table,
+    #order-po-modal table.order-po-items-table tbody {
+        display: block;
+        width: 100%;
+    }
+    #order-po-modal table.order-po-items-table thead {
+        display: none;
+    }
+    #order-po-modal tr.order-po-item-row {
+        display: grid;
+        grid-template-columns: 28px minmax(0, 1fr);
+        gap: 0.45rem 0.5rem;
+        padding: 0.75rem;
+        margin-bottom: 0.65rem;
+        border: 1px solid #cbd5e1;
+        border-radius: 0.75rem;
+        background: #ffffff;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    html.dark #order-po-modal tr.order-po-item-row {
+        border-color: #475569;
+        background: #1f2937;
+    }
+    #order-po-modal tr.order-po-item-row > td {
+        display: block;
+        padding: 0 !important;
+        text-align: left !important;
+        white-space: normal !important;
+        min-width: 0 !important;
+    }
+    #order-po-modal tr.order-po-item-row > td.po-cell-buy {
+        grid-column: 1;
+        grid-row: 1;
+        padding-top: 2px !important;
+    }
+    #order-po-modal tr.order-po-item-row > td.po-cell-item {
+        grid-column: 2;
+        grid-row: 1;
+    }
+    #order-po-modal tr.order-po-item-row > td.po-cell-qty,
+    #order-po-modal tr.order-po-item-row > td.po-cell-est,
+    #order-po-modal tr.order-po-item-row > td.po-cell-vendor,
+    #order-po-modal tr.order-po-item-row > td.po-cell-price,
+    #order-po-modal tr.order-po-item-row > td.po-cell-total {
+        grid-column: 1 / -1;
+    }
+    #order-po-modal tr.order-po-item-row > td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        font-size: 0.65rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #64748b;
+        margin-bottom: 0.2rem;
+    }
+    html.dark #order-po-modal tr.order-po-item-row > td[data-label]::before {
+        color: #94a3b8;
+    }
+    #order-po-modal .order-po-qty-pair {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+        gap: 0.4rem;
+    }
+    #order-po-modal .order-po-qty-input,
+    #order-po-modal .order-po-unit-select,
+    #order-po-modal .order-po-price-input,
+    #order-po-modal .order-po-item-vendor-select {
+        width: 100% !important;
+        min-height: 40px;
+        text-align: left !important;
+    }
+    #order-po-modal .order-po-qty-input,
+    #order-po-modal .order-po-price-input {
+        text-align: right !important;
+    }
+    #order-po-modal .order-po-factor-wrap {
+        justify-content: flex-start !important;
+        margin-top: 0.4rem;
+    }
+    #order-po-modal .order-po-factor-input {
+        width: 5.5rem !important;
+        min-height: 36px;
+    }
+    #order-po-modal .order-po-factor-unit-select {
+        width: auto !important;
+        min-width: 6rem;
+        min-height: 36px;
+    }
+    #order-po-modal tr.order-po-item-row > td.po-cell-est {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-top: 0.25rem !important;
+        border-top: 1px dashed #e2e8f0;
+    }
+    html.dark #order-po-modal tr.order-po-item-row > td.po-cell-est {
+        border-top-color: #334155;
+    }
+    #order-po-modal tr.order-po-item-row > td.po-cell-est::before,
+    #order-po-modal tr.order-po-item-row > td.po-cell-total::before {
+        margin-bottom: 0;
+    }
+    #order-po-modal tr.order-po-item-row > td.po-cell-total {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        padding-top: 0.35rem !important;
+        border-top: 1px solid #e2e8f0;
+        font-size: 0.875rem;
+    }
+    html.dark #order-po-modal tr.order-po-item-row > td.po-cell-total {
+        border-top-color: #334155;
+    }
+    #order-po-modal .order-po-mobile-select-all {
+        display: inline-flex;
+    }
+
     .notification {
         bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
         right: 0.75rem;

@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.0';
-import { doc, getDoc } from './firebase.js?v=3.23.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.1';
+import { doc, getDoc } from './firebase.js?v=3.23.1';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.1';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -35,7 +35,7 @@ import {
     showRfqModal, hideRfqModal, hideAssetHistoryModal,
     showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal,
     applyLanguagePreference
-} from './ui.js?v=3.23.0';
+} from './ui.js?v=3.23.1';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -62,8 +62,8 @@ import {
     handleStoreTransferSubmit, handleLoadTransferHistory, downloadStvPdf,
     downloadShelfLabelsPdf,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.23.0';
-import { initializeFirebase } from './auth.js?v=3.23.0';
+} from './actions.js?v=3.23.1';
+import { initializeFirebase } from './auth.js?v=3.23.1';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -77,19 +77,7 @@ document.addEventListener('DOMContentLoaded', () => {
     addRequestItemRow();
     syncReqDateMin();
 
-    // QR deep-link notification (?ref=... or ?sku=...)
-    try {
-        const params = new URLSearchParams(window.location.search);
-        const qrRef = (params.get('ref') || '').trim();
-        const qrSku = (params.get('sku') || '').trim();
-        if (qrRef) {
-            setTimeout(() => showNotification(`Scanned Voucher Ref: ${qrRef} — open My Requests / Reports to verify.`), 1200);
-        } else if (qrSku) {
-            const invSearch = document.getElementById('inventory-search');
-            if (invSearch) invSearch.value = qrSku;
-            setTimeout(() => showNotification(`Scanned Shelf SKU: ${qrSku}`), 1200);
-        }
-    } catch (_) { /* ignore URL parse issues */ }
+    // QR deep-link handled automatically by auth.js once signed in (opens verified voucher or shelf SKU)
 
     const langToggleBtn = document.getElementById('lang-toggle-btn');
     if (langToggleBtn) {

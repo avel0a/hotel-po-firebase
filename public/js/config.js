@@ -2110,6 +2110,26 @@ export function buildVerifyQrUrl(refCode = '', paramName = 'ref') {
     return `https://purchase-70a3f.web.app/?${paramName}=${encodeURIComponent(clean)}`;
 }
 
+/** Expands a scanned voucher code (e.g. GRN-2026-0005, JCC-2026-0002, SIV-2026-0010) to canonical requestNumber candidates. */
+export function parseVoucherRefCandidates(rawRef = '') {
+    const clean = String(rawRef || '').trim().toUpperCase();
+    if (!clean) return [];
+    const set = new Set([clean]);
+    const m = clean.match(/^(PO|PR|GRN|REQ|SRV|SIV|RSN|WO|JCC|STV)-(\d{4}-\d+)$/);
+    if (m) {
+        const [, prefix, tail] = m;
+        if (['PR', 'GRN', 'PO', 'RSN'].includes(prefix)) {
+            set.add(`PO-${tail}`);
+            if (prefix === 'RSN') set.add(`REQ-${tail}`);
+        } else if (['SRV', 'SIV', 'REQ'].includes(prefix)) {
+            set.add(`REQ-${tail}`);
+        } else if (['WO', 'JCC'].includes(prefix)) {
+            set.add(`WO-${tail}`);
+        }
+    }
+    return Array.from(set);
+}
+
 /**
  * Computes monthly budget spend map keyed by `${YYYY-MM}::${department}`.
  */
