@@ -3,12 +3,13 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.21.0';
-import { doc, getDoc } from './firebase.js?v=3.21.0';
+import state from './state.js?v=3.22.0';
+import { doc, getDoc } from './firebase.js?v=3.22.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     SERVICE_CATEGORIES, SERVICE_TYPES, SERVICE_BILLING_CYCLES, buildServiceRequestDraftFromCatalog, computeUpcomingServiceRenewals,
+    DEFAULT_STORE_LOCATIONS, WASTE_REASONS, computeExpiringBatches, computeWasteSummary,
     SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, isStoreRestockPO, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
@@ -25,7 +26,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.21.0';
+} from './config.js?v=3.22.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -244,6 +245,7 @@ export function applyHotelBranding() {
     const currInput = document.getElementById('setting-currency');
     const addrInput = document.getElementById('setting-hotel-address');
     const storeInput = document.getElementById('setting-receiving-store');
+    const storeLocsInput = document.getElementById('setting-store-locations');
     const themeInput = document.getElementById('setting-voucher-theme');
     const footInput = document.getElementById('setting-footer-note');
     const logoDataInput = document.getElementById('setting-hotel-logo-data');
@@ -262,6 +264,10 @@ export function applyHotelBranding() {
     if (currInput && !currInput.matches(':focus')) currInput.value = cfg.currency;
     if (addrInput && !addrInput.matches(':focus')) addrInput.value = cfg.hotelAddress || '';
     if (storeInput && !storeInput.matches(':focus')) storeInput.value = cfg.receivingStoreName || 'Central Store';
+    if (storeLocsInput && !storeLocsInput.matches(':focus')) {
+        const locs = Array.isArray(cfg.storeLocations) && cfg.storeLocations.length > 0 ? cfg.storeLocations : DEFAULT_STORE_LOCATIONS;
+        storeLocsInput.value = locs.join(', ');
+    }
     if (themeInput && !themeInput.matches(':focus')) themeInput.value = cfg.voucherTheme === 'green' ? 'green' : 'navy';
     if (footInput && !footInput.matches(':focus')) footInput.value = cfg.footerNote || '';
     const safeLogo = cfg.hotelLogoDataUrl && isSafeLogoDataUrl(cfg.hotelLogoDataUrl) ? cfg.hotelLogoDataUrl : '';
@@ -2878,6 +2884,10 @@ export function showReceiveGoodsModal(req) {
                     <div class="text-xs text-gray-500 dark:text-gray-400">${safeUnit}</div>
                     ${packageNote}
                     ${vendorNote}
+                    ${!isNotBought ? `<div class="mt-1.5 flex flex-wrap gap-1.5">
+                        <input type="text" class="receive-goods-batch-input w-24 p-1 text-[10px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700" data-index="${idx}" placeholder="Batch #" title="Optional Batch / Lot # for FEFO tracking">
+                        <input type="date" class="receive-goods-expiry-input w-30 p-1 text-[10px] border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700" data-index="${idx}" title="Optional Expiry Date for 30-day Expiring Soon alerts">
+                    </div>` : ''}
                 </td>
                 <td class="py-3 px-2 text-center font-semibold text-gray-700 dark:text-gray-300">
                     ${orderedQty}
@@ -3566,6 +3576,17 @@ export function showRequestDetailsModal(req) {
     const canRecordRtv = isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status) &&
         hasPermission(state.userRole, 'manage_rtv') &&
         (req.items || []).some(it => Number(it.receivedQuantity || 0) > Number(it.returnedQuantity || 0));
+    const canRecordRsn = !isSvc && ['Partially Issued', 'Issued'].includes(req.status) &&
+        hasPermission(state.userRole, 'issue_store_stock') &&
+        (req.items || []).some(it => Number(it.issuedQuantity || 0) > Number(it.returnedToStoreQuantity || 0));
+    const rsnBox = Array.isArray(req.rsnHistory) && req.rsnHistory.length > 0 ? `
+        <div class="bg-teal-50/70 dark:bg-teal-950/25 p-3 rounded-lg border border-teal-200 dark:border-teal-800 text-xs space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-teal-900 dark:text-teal-200"><i class="fas fa-undo mr-1.5"></i>Returns to Store (RSN) — Credited: ${money(req.returnedToStoreTotal || 0)}</div>
+                <button type="button" class="download-rsn-pdf-btn px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded text-[11px] font-semibold" data-id="${escapeHtml(req.id)}"><i class="fas fa-file-pdf mr-1"></i>RSN PDF</button>
+            </div>
+            ${req.rsnHistory.map(r => `<div class="text-[11px] text-teal-900/90 dark:text-teal-200"><strong>${escapeHtml(r.rsnNo || 'RSN')}</strong> (${escapeHtml(r.date || '')}): ${escapeHtml(r.summary || '')} — <strong>-${money(r.returnValue || 0)}</strong>${r.reason ? ` <em>("${escapeHtml(r.reason)}")</em>` : ''}</div>`).join('')}
+        </div>` : '';
     const canAddAttachment = isExt && hasPermission(state.userRole, 'upload_attachments');
 
     const apPaymentBox = showApBox ? `
@@ -3739,6 +3760,7 @@ export function showRequestDetailsModal(req) {
                 ${apPaymentBox}
                 ${rfqBox}
                 ${rtvBox}
+                ${rsnBox}
                 ${attachmentsBox}
 
                 ${req.shortagePending || req.shortageConsentDecision || req.shortageReason ? `
@@ -3807,6 +3829,7 @@ export function showRequestDetailsModal(req) {
                     </button>` : ''}
                     ${grnBtnHtml}
                     ${canRecordRtv ? `<button type="button" class="modal-detail-action-rtv-btn px-3.5 py-2 border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-undo-alt mr-1.5"></i>Return / RTV</button>` : ''}
+                    ${canRecordRsn ? `<button type="button" class="open-rsn-modal-btn px-3.5 py-2 border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-teal-800 dark:text-teal-200 rounded text-sm font-semibold transition-colors shadow-sm flex items-center" data-id="${escapeHtml(req.id)}"><i class="fas fa-undo mr-1.5"></i>Return to Store</button>` : ''}
                     ${actionBtnHtml}
                 </div>
             </div>
@@ -5643,9 +5666,19 @@ export function renderInventory(items, searchTerm = '') {
                     ${canDeleteSku ? `<button data-id="${safeId}" class="delete-item-btn p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/50 rounded transition-colors" aria-label="Delete item" title="Delete Item"><i class="fas fa-trash"></i></button>` : ''}
                 </div>
             </td>` : '';
+        const locsSummary = item.stockByLocation && typeof item.stockByLocation === 'object'
+            ? Object.entries(item.stockByLocation).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${k}: ${Number(v)}`).join(' · ')
+            : '';
+        const soonBatch = Array.isArray(item.batches)
+            ? [...item.batches].filter(b => b?.expiryDate && Number(b.qty || 0) > 0).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0]
+            : null;
         return `
             <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/60 transition-colors">
-                <td class="px-3 md:px-4 py-2.5 font-medium text-gray-900 dark:text-gray-100 max-w-[200px] truncate" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</td>
+                <td class="px-3 md:px-4 py-2.5 font-medium text-gray-900 dark:text-gray-100 max-w-[220px]" title="${escapeHtml(item.name)}">
+                    <div class="truncate">${escapeHtml(item.name)}</div>
+                    ${soonBatch ? `<div class="text-[10px] font-semibold ${soonBatch.expiryDate < getLocalDateIsoString() ? 'text-rose-600' : 'text-amber-600'}"><i class="fas fa-hourglass-half mr-0.5"></i>Exp: ${escapeHtml(soonBatch.expiryDate)} (${Number(soonBatch.qty)})</div>` : ''}
+                    ${locsSummary && Object.keys(item.stockByLocation || {}).length > 1 ? `<div class="text-[10px] text-cyan-700 dark:text-cyan-300 truncate" title="${escapeHtml(locsSummary)}">${escapeHtml(locsSummary)}</div>` : ''}
+                </td>
                 <td class="px-3 md:px-4 py-2.5 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">${escapeHtml(item.category)}</td>
                 <td class="px-3 md:px-4 py-2.5 whitespace-nowrap text-xs font-semibold text-gray-800 dark:text-gray-200">
                     <div>${money(item.price || 0)}${item.unit ? ' / ' + escapeHtml(item.unit) : ''}</div>
@@ -8482,6 +8515,284 @@ export function renderAuditLogsTable(logs = []) {
             </tr>
         `;
     }).join('');
+}
+
+// ============================================================================
+// Tier 2 (v3.22.0): Expiry/FEFO Banner, RSN Return-to-Store, Waste/Staff-Meal & STV Transfers
+// ============================================================================
+
+export function getActiveStoreLocations() {
+    const raw = getHotelSettings().storeLocations;
+    const list = Array.isArray(raw)
+        ? raw.map(s => String(s || '').trim()).filter(Boolean)
+        : String(raw || '').split(',').map(s => s.trim()).filter(Boolean);
+    return list.length > 0 ? Array.from(new Set(list)) : [...DEFAULT_STORE_LOCATIONS];
+}
+
+export function renderExpiringBatchesBanner(inventoryItems = state.inventoryItemsCache || []) {
+    const dashEl = document.getElementById('expiring-batches-banner');
+    const invEl = document.getElementById('inventory-expiring-banner');
+    if (!dashEl && !invEl) return;
+    const canSee = hasHotelWideStockVisibility(state.userRole) || hasPermission(state.userRole, 'issue_store_stock');
+    if (!canSee) {
+        if (dashEl) { dashEl.classList.add('hidden'); dashEl.innerHTML = ''; }
+        if (invEl) { invEl.classList.add('hidden'); invEl.innerHTML = ''; }
+        return;
+    }
+    const batches = computeExpiringBatches(inventoryItems, { withinDays: 30 });
+    if (batches.length === 0) {
+        if (dashEl) { dashEl.classList.add('hidden'); dashEl.innerHTML = ''; }
+        if (invEl) { invEl.classList.add('hidden'); invEl.innerHTML = ''; }
+        return;
+    }
+    const expiredCount = batches.filter(b => b.isExpired).length;
+    const wrapCls = expiredCount > 0
+        ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
+        : 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100';
+    const chips = batches.slice(0, 6).map(b => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-700 bg-white/90 dark:bg-gray-800 text-[11px] font-semibold">
+        <span>${escapeHtml(b.itemName)} (${b.qty} ${escapeHtml(b.unit)})</span>
+        <span class="text-[10px] ${b.isExpired ? 'text-rose-600 font-bold' : 'text-amber-700 dark:text-amber-300'}">${b.isExpired ? `EXPIRED ${Math.abs(b.daysUntilExpiry)}d` : (b.daysUntilExpiry === 0 ? 'EXP TODAY' : `In ${b.daysUntilExpiry}d`)}</span>
+    </span>`).join('');
+    const html = `<div class="rounded-xl border-2 p-3.5 shadow-sm ${wrapCls}">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold">
+            <span class="flex items-center gap-2"><i class="fas fa-hourglass-end"></i>FEFO Expiry Alert: ${batches.length} Batch${batches.length === 1 ? '' : 'es'} Expiring Soon${expiredCount > 0 ? ` <span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">${expiredCount} EXPIRED</span>` : ''}</span>
+            <span class="text-[11px] font-normal opacity-80">First-Expired, First-Out (Next 30 days)</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5 mt-2">${chips}</div>
+    </div>`;
+    if (dashEl) { dashEl.innerHTML = html; dashEl.classList.remove('hidden'); }
+    if (invEl) { invEl.innerHTML = html; invEl.classList.remove('hidden'); }
+}
+
+export function showRsnModal(req) {
+    const modal = document.getElementById('rsn-modal');
+    if (!modal || !req) return;
+    const rows = (req.items || []).map((it, idx) => {
+        const issued = Number(it.issuedQuantity || 0);
+        const alreadyRet = Number(it.returnedToStoreQuantity || 0);
+        const maxRet = Math.max(0, roundQty(issued - alreadyRet));
+        if (maxRet <= 0.0001) return '';
+        return `<tr class="border-b border-gray-150 dark:border-gray-700/60">
+            <td class="py-2 px-2 font-medium">${escapeHtml(it.name)}<div class="text-[10px] text-gray-500">Issued: ${issued} ${escapeHtml(it.unit || '')}${alreadyRet > 0 ? ` · Returned: ${alreadyRet}` : ''}</div></td>
+            <td class="py-2 px-2 text-center font-bold text-teal-700 dark:text-teal-300">${maxRet}</td>
+            <td class="py-2 px-2 text-center"><input type="number" step="any" min="0" max="${maxRet}" value="0" class="rsn-qty-input w-20 p-1.5 text-center border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 font-bold" data-index="${idx}"></td>
+        </tr>`;
+    }).filter(Boolean).join('');
+
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-xl mx-4 max-h-[90vh] flex flex-col overflow-hidden">
+            <div class="p-5 bg-teal-700 text-white flex justify-between items-center">
+                <div>
+                    <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-undo"></i>Return Unused Items to Store (RSN)</h3>
+                    <p class="text-xs text-teal-100 mt-0.5">${escapeHtml(getDisplayRequestRef(req))} &bull; ${escapeHtml(req.department || '')} (Credits dept budget)</p>
+                </div>
+                <button type="button" id="close-rsn-modal-btn" class="text-white/80 hover:text-white"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <form id="rsn-form" class="p-5 space-y-3 overflow-y-auto flex-1 text-xs">
+                <input type="hidden" id="rsn-request-id" value="${escapeHtml(req.id)}">
+                <div class="overflow-x-auto rounded border border-gray-200 dark:border-gray-700">
+                    <table class="min-w-full text-xs">
+                        <thead class="bg-gray-50 dark:bg-gray-750 uppercase text-gray-500"><tr><th class="py-2 px-2 text-left">Item</th><th class="py-2 px-2 text-center">Returnable</th><th class="py-2 px-2 text-center">Return Qty</th></tr></thead>
+                        <tbody>${rows || '<tr><td colspan="3" class="py-4 text-center text-gray-500">No issued items eligible for return.</td></tr>'}</tbody>
+                    </table>
+                </div>
+                <div>
+                    <label for="rsn-reason" class="block text-[10px] font-semibold uppercase text-gray-500 mb-0.5">Return Reason *</label>
+                    <input type="text" id="rsn-reason" required placeholder="e.g. Unused banquet supplies returned unopened" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-rsn-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-md font-bold shadow">Record Return (RSN)</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-rsn-modal-btn')?.addEventListener('click', hideRsnModal);
+    document.getElementById('cancel-rsn-modal-btn')?.addEventListener('click', hideRsnModal);
+}
+
+export function hideRsnModal() {
+    const modal = document.getElementById('rsn-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+export function showWasteModal() {
+    const modal = document.getElementById('waste-modal');
+    if (!modal) return;
+    const itemOpts = (state.inventoryItemsCache || []).map(i => `<option value="${escapeHtml(i.id)}" data-stock="${Number(i.stock || 0)}" data-unit="${escapeHtml(i.unit || 'Each')}">${escapeHtml(i.name)} (${Number(i.stock || 0)} ${escapeHtml(i.unit || '')})</option>`).join('');
+    const reasonOpts = WASTE_REASONS.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('');
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden">
+            <div class="p-5 bg-rose-700 text-white flex justify-between items-center">
+                <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-trash-alt"></i>Log Spoilage / Waste / Staff Meal</h3>
+                <button type="button" id="close-waste-modal-btn" class="text-white/80 hover:text-white"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <form id="waste-form" class="p-5 space-y-3 text-xs">
+                <div>
+                    <label for="waste-item-id" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Inventory Item *</label>
+                    <select id="waste-item-id" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700"><option value="">-- Select Store Item --</option>${itemOpts}</select>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="waste-quantity" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Write-Off Qty *</label>
+                        <input type="number" step="any" min="0.001" id="waste-quantity" required placeholder="0" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-right font-bold">
+                    </div>
+                    <div>
+                        <label for="waste-reason" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Reason Category *</label>
+                        <select id="waste-reason" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">${reasonOpts}</select>
+                    </div>
+                </div>
+                <div>
+                    <label for="waste-department" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Originating Department</label>
+                    <select id="waste-department" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">${getActiveDepartments().map(d => `<option value="${escapeHtml(d)}" ${d === (state.userDepartment || 'Store') ? 'selected' : ''}>${escapeHtml(d)}</option>`).join('')}</select>
+                </div>
+                <div>
+                    <label for="waste-notes" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Details / Supervisor Approval Note *</label>
+                    <input type="text" id="waste-notes" required placeholder="e.g. Expired batch #B-102 discarded in presence of Chef" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">
+                </div>
+                <div>
+                    <label for="waste-photo-file" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Photo Proof (Optional Cloudinary Upload or https:// URL)</label>
+                    <input type="file" id="waste-photo-file" accept="image/jpeg,image/png,image/webp" class="w-full text-[11px] mb-1.5">
+                    <input type="url" id="waste-photo-url" placeholder="https://... (optional)" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-waste-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-md font-bold shadow">Record Write-Off</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-waste-modal-btn')?.addEventListener('click', hideWasteModal);
+    document.getElementById('cancel-waste-modal-btn')?.addEventListener('click', hideWasteModal);
+}
+
+export function hideWasteModal() {
+    const modal = document.getElementById('waste-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+export function renderWasteSummary(movements = []) {
+    const body = document.getElementById('waste-summary-body');
+    if (!body) return;
+    const sum = computeWasteSummary(movements);
+    if (sum.totalCount === 0) {
+        body.innerHTML = '<div class="text-gray-500">No waste, spoilage, or staff-meal write-offs recorded in this date range.</div>';
+        return;
+    }
+    const chips = Object.entries(sum.byReason).map(([reason, d]) =>
+        `<div class="p-2 rounded bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800">
+            <div class="font-bold text-rose-800 dark:text-rose-200">${escapeHtml(reason)}</div>
+            <div>${d.count} entry(s) &bull; Qty ${d.qty} &bull; <strong>${money(d.value)}</strong></div>
+        </div>`
+    ).join('');
+    body.innerHTML = `<div class="font-bold text-rose-900 dark:text-rose-100 mb-2">Total Write-Offs: ${sum.totalCount} &bull; Value: ${money(sum.totalValue)}</div><div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${chips}</div>`;
+}
+
+export function showTransferModal() {
+    const modal = document.getElementById('transfer-modal');
+    if (!modal) return;
+    const locs = getActiveStoreLocations();
+    const locOpts = (selIdx) => locs.map((l, i) => `<option value="${escapeHtml(l)}" ${i === selIdx ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('');
+    const itemOpts = (state.inventoryItemsCache || []).map(i => `<option value="${escapeHtml(i.id)}">${escapeHtml(i.name)} (Total: ${Number(i.stock || 0)} ${escapeHtml(i.unit || '')})</option>`).join('');
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden">
+            <div class="p-5 bg-cyan-800 text-white flex justify-between items-center">
+                <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-exchange-alt"></i>Internal Store Transfer (STV)</h3>
+                <button type="button" id="close-transfer-modal-btn" class="text-white/80 hover:text-white"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <form id="transfer-form" class="p-5 space-y-3 text-xs">
+                <div>
+                    <label for="transfer-item-id" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Inventory Item *</label>
+                    <select id="transfer-item-id" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700"><option value="">-- Select Item --</option>${itemOpts}</select>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="transfer-from-store" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">From Store *</label>
+                        <select id="transfer-from-store" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">${locOpts(0)}</select>
+                    </div>
+                    <div>
+                        <label for="transfer-to-store" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">To Sub-Store *</label>
+                        <select id="transfer-to-store" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">${locOpts(Math.min(1, locs.length - 1))}</select>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="transfer-qty" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Quantity *</label>
+                        <input type="number" step="any" min="0.001" id="transfer-qty" required placeholder="0" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-right font-bold">
+                    </div>
+                    <div>
+                        <label for="transfer-recipient" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Received By *</label>
+                        <input type="text" id="transfer-recipient" required placeholder="e.g. Sous Chef / Barman" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">
+                    </div>
+                </div>
+                <div>
+                    <label for="transfer-notes" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Transfer Notes</label>
+                    <input type="text" id="transfer-notes" placeholder="e.g. Weekend replenishment for Main Bar" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">
+                </div>
+                <div class="flex justify-end gap-2 pt-3 border-t border-gray-200 dark:border-gray-700">
+                    <button type="button" id="cancel-transfer-modal-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md">Cancel</button>
+                    <button type="submit" class="px-4 py-2 bg-cyan-700 hover:bg-cyan-800 text-white rounded-md font-bold shadow">Transfer &amp; Print STV</button>
+                </div>
+            </form>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-transfer-modal-btn')?.addEventListener('click', hideTransferModal);
+    document.getElementById('cancel-transfer-modal-btn')?.addEventListener('click', hideTransferModal);
+}
+
+export function hideTransferModal() {
+    const modal = document.getElementById('transfer-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
+}
+
+export function showTransferHistoryModal(transfers = []) {
+    const modal = document.getElementById('transfer-history-modal');
+    if (!modal) return;
+    const rows = (Array.isArray(transfers) ? transfers : []).map(t => `<tr class="hover:bg-gray-50 dark:hover:bg-gray-750/60">
+        <td class="px-3 py-2 font-mono text-[11px] font-bold">${escapeHtml(t.stvNo || t.id?.slice(0, 8) || 'STV')}</td>
+        <td class="px-3 py-2 whitespace-nowrap">${escapeHtml(t.date || '')}</td>
+        <td class="px-3 py-2 font-semibold">${escapeHtml(t.itemName || '')} (${Number(t.quantity || 0)} ${escapeHtml(t.unit || '')})</td>
+        <td class="px-3 py-2 whitespace-nowrap">${escapeHtml(t.fromStore || '')} &rarr; <strong>${escapeHtml(t.toStore || '')}</strong></td>
+        <td class="px-3 py-2 text-right"><button type="button" class="download-stv-pdf-btn px-2 py-1 bg-cyan-700 text-white rounded text-[10px] font-bold" data-id="${escapeHtml(t.id)}"><i class="fas fa-file-pdf mr-1"></i>STV</button></td>
+    </tr>`).join('');
+    modal.innerHTML = `
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl mx-4 max-h-[85vh] flex flex-col overflow-hidden">
+            <div class="p-5 bg-cyan-800 text-white flex justify-between items-center">
+                <h3 class="text-lg font-bold flex items-center gap-2"><i class="fas fa-list-ul"></i>Store Transfer Voucher (STV) Log</h3>
+                <button type="button" id="close-transfer-history-modal-btn" class="text-white/80 hover:text-white"><i class="fas fa-times text-lg"></i></button>
+            </div>
+            <div class="p-5 overflow-y-auto flex-1">
+                <div class="overflow-x-auto rounded border border-gray-200 dark:border-gray-700">
+                    <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">
+                        <thead class="bg-gray-50 dark:bg-gray-750 text-gray-500 uppercase"><tr><th class="px-3 py-2 text-left">STV #</th><th class="px-3 py-2 text-left">Date</th><th class="px-3 py-2 text-left">Item</th><th class="px-3 py-2 text-left">Route</th><th class="px-3 py-2 text-right">PDF</th></tr></thead>
+                        <tbody class="divide-y divide-gray-200 dark:divide-gray-700">${rows || '<tr><td colspan="5" class="py-6 text-center text-gray-500">No store transfers recorded yet.</td></tr>'}</tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="p-4 border-t border-gray-200 dark:border-gray-700 flex justify-end">
+                <button type="button" id="footer-close-transfer-history-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-xs font-semibold">Close</button>
+            </div>
+        </div>
+    `;
+    modal.classList.remove('hidden', 'opacity-0', 'invisible');
+    document.getElementById('close-transfer-history-modal-btn')?.addEventListener('click', hideTransferHistoryModal);
+    document.getElementById('footer-close-transfer-history-btn')?.addEventListener('click', hideTransferHistoryModal);
+}
+
+export function hideTransferHistoryModal() {
+    const modal = document.getElementById('transfer-history-modal');
+    if (!modal) return;
+    modal.classList.add('opacity-0', 'invisible');
+    setTimeout(() => modal.classList.add('hidden'), 300);
 }
 
 

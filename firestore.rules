@@ -227,6 +227,13 @@ service cloud.firestore {
          request.resource.data.get('creditNoteTotal', 0) is number &&
          request.resource.data.get('creditNoteTotal', 0) >= 0 &&
          invImmutableOk) ||
+        (!isService &&
+         resource.data.status in ['Partially Issued', 'Issued'] &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'returnedToStoreTotal', 'rsnHistory']) &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'issue_store_stock', 'manage_inventory', ['Storekeeper']) &&
+         request.resource.data.get('returnedToStoreTotal', 0) is number &&
+         request.resource.data.get('returnedToStoreTotal', 0) >= 0 &&
+         invImmutableOk) ||
         (isExt &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attachments']) &&
          request.resource.data.get('attachments', []) is list &&
@@ -384,11 +391,26 @@ service cloud.firestore {
       );
     }
 
-    // counters: monotonic sequential PO/Requisition/Service WO number counters (no resets, no decrements, no deletes)
+    // store_transfers: multi-store / sub-store internal transfer vouchers (STV) — immutable audit trail
+    match /store_transfers/{transferId} {
+      allow read: if isActiveUser() && (
+        isAdminRole() ||
+        hasAnySimplePerm(['view_audit_logs', 'manage_inventory', 'issue_store_stock', 'receive_po_goods', 'view_all_requests'], ['Storekeeper', 'General Manager', 'Finance Manager', 'Purchasing'])
+      );
+      allow create: if isActiveUser() && (
+        isAdminRole() ||
+        hasGranularAny(['issue_store_stock', 'manage_inventory'], 'manage_inventory', 'manage_inventory', ['Storekeeper'])
+      ) &&
+        request.resource.data.get('quantity', 0) is number &&
+        request.resource.data.get('quantity', 0) > 0;
+      allow update, delete: if isAdmin();
+    }
+
+    // counters: monotonic sequential PO/Requisition/Service WO/STV number counters (no resets, no decrements, no deletes)
     match /counters/{counterId} {
       allow read: if isActiveUser();
       allow create: if isActiveUser() &&
-        request.resource.data.keys().hasOnly(['PO', 'REQ', 'WO', 'year', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['PO', 'REQ', 'WO', 'STV', 'year', 'updatedAt']) &&
         request.resource.data.get('PO', 0) is int &&
         request.resource.data.get('PO', 0) >= 0 &&
         request.resource.data.get('PO', 0) <= 1 &&
@@ -397,21 +419,28 @@ service cloud.firestore {
         request.resource.data.get('REQ', 0) <= 1 &&
         request.resource.data.get('WO', 0) is int &&
         request.resource.data.get('WO', 0) >= 0 &&
-        request.resource.data.get('WO', 0) <= 1;
+        request.resource.data.get('WO', 0) <= 1 &&
+        request.resource.data.get('STV', 0) is int &&
+        request.resource.data.get('STV', 0) >= 0 &&
+        request.resource.data.get('STV', 0) <= 1;
       allow update: if isActiveUser() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['PO', 'REQ', 'WO', 'year', 'updatedAt']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['PO', 'REQ', 'WO', 'STV', 'year', 'updatedAt']) &&
         request.resource.data.get('PO', 0) is int &&
         request.resource.data.get('REQ', 0) is int &&
         request.resource.data.get('WO', 0) is int &&
+        request.resource.data.get('STV', 0) is int &&
         request.resource.data.get('PO', 0) >= resource.data.get('PO', 0) &&
         request.resource.data.get('PO', 0) <= resource.data.get('PO', 0) + 1 &&
         request.resource.data.get('REQ', 0) >= resource.data.get('REQ', 0) &&
         request.resource.data.get('REQ', 0) <= resource.data.get('REQ', 0) + 1 &&
         request.resource.data.get('WO', 0) >= resource.data.get('WO', 0) &&
         request.resource.data.get('WO', 0) <= resource.data.get('WO', 0) + 1 &&
+        request.resource.data.get('STV', 0) >= resource.data.get('STV', 0) &&
+        request.resource.data.get('STV', 0) <= resource.data.get('STV', 0) + 1 &&
         ((request.resource.data.get('PO', 0) - resource.data.get('PO', 0)) +
          (request.resource.data.get('REQ', 0) - resource.data.get('REQ', 0)) +
-         (request.resource.data.get('WO', 0) - resource.data.get('WO', 0))) == 1;
+         (request.resource.data.get('WO', 0) - resource.data.get('WO', 0)) +
+         (request.resource.data.get('STV', 0) - resource.data.get('STV', 0))) == 1;
       allow delete: if false;
     }
 

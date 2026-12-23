@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.21.0';
-import { doc, getDoc } from './firebase.js?v=3.21.0';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.21.0';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.22.0';
+import { doc, getDoc } from './firebase.js?v=3.22.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.22.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -32,8 +32,9 @@ import {
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations, duplicateRequestToForm,
     refreshReqServiceCatalogDropdown, renderServiceCatalogTable, showServiceItemModal, hideServiceItemModal, applyServiceCatalogItemToForm,
-    showRfqModal, hideRfqModal, hideAssetHistoryModal
-} from './ui.js?v=3.21.0';
+    showRfqModal, hideRfqModal, hideAssetHistoryModal,
+    showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal
+} from './ui.js?v=3.22.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -56,9 +57,11 @@ import {
     handleAddServiceCategory, showRenameServiceCategoryModal, handleRenameServiceCategorySubmit, handleDeleteServiceCategory,
     handleSaveServiceItem, handleDeleteServiceItem,
     handleSaveRfqQuotes, handleOpenAssetHistory, handleLoadAuditLogs,
+    handleReturnToStoreSubmit, downloadRsnPdf, handleWasteLogSubmit, handleLoadWasteReport,
+    handleStoreTransferSubmit, handleLoadTransferHistory, downloadStvPdf,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.21.0';
-import { initializeFirebase } from './auth.js?v=3.21.0';
+} from './actions.js?v=3.22.0';
+import { initializeFirebase } from './auth.js?v=3.22.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -196,6 +199,12 @@ document.addEventListener('DOMContentLoaded', () => {
             handleAddAttachmentSubmit(e);
         } else if (e.target.id === 'rfq-form') {
             handleSaveRfqQuotes(e);
+        } else if (e.target.id === 'rsn-form') {
+            handleReturnToStoreSubmit(e);
+        } else if (e.target.id === 'waste-form') {
+            handleWasteLogSubmit(e);
+        } else if (e.target.id === 'transfer-form') {
+            handleStoreTransferSubmit(e);
         }
     });
 
@@ -811,6 +820,22 @@ document.addEventListener('DOMContentLoaded', () => {
             showStocktakeModal();
             return;
         }
+        if (e.target.closest('#open-waste-modal-btn')) {
+            showWasteModal();
+            return;
+        }
+        if (e.target.closest('#load-waste-summary-btn')) {
+            handleLoadWasteReport();
+            return;
+        }
+        if (e.target.closest('#open-transfer-modal-btn')) {
+            showTransferModal();
+            return;
+        }
+        if (e.target.closest('#view-transfers-history-btn')) {
+            handleLoadTransferHistory();
+            return;
+        }
         if (e.target.closest('#stocktake-print-pdf-btn')) {
             downloadStocktakeSheetPdf();
             return;
@@ -995,6 +1020,22 @@ document.addEventListener('DOMContentLoaded', () => {
         const assetHistBtn = e.target.closest('.view-asset-history-btn');
         if (assetHistBtn) {
             handleOpenAssetHistory(assetHistBtn.dataset.asset || '', assetHistBtn.dataset.name || '');
+            return;
+        }
+        const rsnModalBtn = e.target.closest('.open-rsn-modal-btn');
+        if (rsnModalBtn) {
+            const req = (state.allRequestsCache || []).find(r => r.id === rsnModalBtn.dataset.id);
+            if (req) showRsnModal(req);
+            return;
+        }
+        const rsnPdfBtn = e.target.closest('.download-rsn-pdf-btn');
+        if (rsnPdfBtn) {
+            downloadRsnPdf(rsnPdfBtn.dataset.id);
+            return;
+        }
+        const stvPdfBtn = e.target.closest('.download-stv-pdf-btn');
+        if (stvPdfBtn) {
+            downloadStvPdf(stvPdfBtn.dataset.id);
             return;
         }
 
@@ -1215,7 +1256,11 @@ document.addEventListener('DOMContentLoaded', () => {
         'attachments-modal': hideAttachmentsModal,
         'low-stock-modal': hideLowStockModal,
         'rfq-modal': hideRfqModal,
-        'asset-history-modal': hideAssetHistoryModal
+        'asset-history-modal': hideAssetHistoryModal,
+        'rsn-modal': hideRsnModal,
+        'waste-modal': hideWasteModal,
+        'transfer-modal': hideTransferModal,
+        'transfer-history-modal': hideTransferHistoryModal
     };
 
     window.handleAndroidBack = () => {

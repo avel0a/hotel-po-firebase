@@ -64,6 +64,12 @@ import {
     computeWhtAmount,
     evaluateRfqCompliance,
     computeAssetLifetimeStats,
+    DEFAULT_STORE_LOCATIONS,
+    WASTE_REASONS,
+    mergeInventoryBatches,
+    computeExpiringBatches,
+    computeWasteSummary,
+    computeLocationStockAfterTransfer,
     validateSafeAttachmentUrl,
     AP_TRACKABLE_STATUSES,
     isApTrackablePO,
@@ -203,8 +209,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.21.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.21.0';
+// 5. Verify cache-buster consistency (?v=3.22.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.22.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -727,7 +733,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.21.0`), 'sw.js cache version must match 3.21.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.22.0`), 'sw.js cache version must match 3.22.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1330,4 +1336,49 @@ assert.ok(rulesSrc.includes("'rfqQuotes'"), 'firestore.rules must allow RFQ upda
 assert.ok(indexHtml.includes('id="setting-default-wht"') && indexHtml.includes('id="setting-rfq-threshold"') && indexHtml.includes('id="audit-logs-card"') && indexHtml.includes('id="rfq-modal"') && indexHtml.includes('id="asset-history-modal"'), 'index.html missing Tier 1 v3.21.0 UI elements');
 assert.ok(actionsSrc.includes('export async function writeAuditLog(') && actionsSrc.includes('export async function handleSaveRfqQuotes(') && actionsSrc.includes('export function downloadRfqPdf(') && actionsSrc.includes('export async function handleOpenAssetHistory(') && actionsSrc.includes('export async function handleLoadAuditLogs('), 'actions.js missing Tier 1 v3.21.0 handlers');
 assert.ok(uiSrc.includes('order-po-wht-rate') && uiSrc.includes('view-asset-history-btn') && uiSrc.includes('open-rfq-modal-btn') && uiSrc.includes('renderAuditLogsTable'), 'ui.js missing Tier 1 v3.21.0 UI hooks');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders, Service Catalog CRUD & Tier 1 WHT/RFQ/Asset/Audit checks passed');
+
+// v3.22.0 Tier 2 — Store, Kitchen & F&B Control (Expiry/FEFO, RSN, Waste/Staff-Meal, Multi-Store STV)
+const mergedBatches = mergeInventoryBatches(
+    [{ batchNo: 'B2', expiryDate: '2027-02-01', qty: 4 }],
+    { batchNo: 'B1', expiryDate: '2026-12-28', qty: 6 }
+);
+assert.equal(mergedBatches.length, 2);
+assert.equal(mergedBatches[0].batchNo, 'B1', 'Batches must sort FEFO (earliest expiry first)');
+const mergedSame = mergeInventoryBatches(mergedBatches, { batchNo: 'B1', expiryDate: '2026-12-28', qty: 3 });
+assert.equal(mergedSame[0].qty, 9);
+
+const expiring = computeExpiringBatches([
+    { id: 'i1', name: 'Milk', unit: 'Liter', batches: [{ batchNo: 'M1', expiryDate: '2026-12-20', qty: 2 }, { batchNo: 'M2', expiryDate: '2027-01-10', qty: 5 }, { batchNo: 'M3', expiryDate: '2027-06-01', qty: 10 }] }
+], { withinDays: 30, refDate: new Date(2026, 11, 23) });
+assert.deepEqual(expiring.map(e => e.batchNo), ['M1', 'M2']);
+assert.equal(expiring[0].isExpired, true);
+assert.equal(expiring[1].isExpired, false);
+
+const wasteSum = computeWasteSummary([
+    { type: 'OUT', entryKind: 'WASTE', wasteReason: 'Expired', quantity: 2, unitPrice: 100 },
+    { type: 'OUT', entryKind: 'WASTE', wasteReason: 'Staff Meal', quantity: 5, wasteValue: 350 },
+    { type: 'OUT', quantity: 10, unitPrice: 50 }
+]);
+assert.equal(wasteSum.totalCount, 2);
+assert.equal(wasteSum.totalValue, 550);
+assert.equal(wasteSum.byReason['Expired'].value, 200);
+assert.equal(wasteSum.byReason['Staff Meal'].value, 350);
+
+const rsnBudgetMap = computeMonthlyBudgetSpendMap([
+    { id: 'r1', requestType: 'Requisition', department: 'Kitchen', status: 'Issued', totalCost: 1000, returnedToStoreTotal: 250, createdAt: new Date(2026, 11, 10) }
+], { budgetIncludeRequisitions: true });
+assert.equal(rsnBudgetMap.get('2026-12::Kitchen'), 750, 'RSN returns must credit back department monthly budget spend');
+
+const xferOk = computeLocationStockAfterTransfer({}, 20, 'Central Store', 'Kitchen Store', 8, 'Central Store');
+assert.equal(xferOk.valid, true);
+assert.equal(xferOk.stockByLocation['Central Store'], 12);
+assert.equal(xferOk.stockByLocation['Kitchen Store'], 8);
+const xferFail = computeLocationStockAfterTransfer(xferOk.stockByLocation, 20, 'Kitchen Store', 'Bar Store', 10, 'Central Store');
+assert.equal(xferFail.valid, false);
+assert.equal(formatRequestNumber('STV', 2026, 7), 'STV-2026-0007');
+assert.equal(getDisplayVoucherCode({ id: 'abc', requestNumber: 'RSN-2026-0003' }, 'RSN'), 'RSN-2026-0003');
+assert.ok(BACKUP_COLLECTIONS.includes('store_transfers'), 'BACKUP_COLLECTIONS must include store_transfers');
+assert.ok(rulesSrc.includes('match /store_transfers/{transferId}') && rulesSrc.includes("'returnedToStoreTotal'") && rulesSrc.includes("'STV'"), 'firestore.rules must enforce store_transfers, RSN & STV counter');
+assert.ok(indexHtml.includes('id="expiring-batches-banner"') && indexHtml.includes('id="waste-modal"') && indexHtml.includes('id="transfer-modal"') && indexHtml.includes('id="rsn-modal"') && indexHtml.includes('id="setting-store-locations"'), 'index.html missing Tier 2 v3.22.0 elements');
+assert.ok(actionsSrc.includes('export async function handleReturnToStoreSubmit(') && actionsSrc.includes('export async function handleWasteLogSubmit(') && actionsSrc.includes('export async function handleStoreTransferSubmit(') && actionsSrc.includes('export function downloadStvPdf(') && actionsSrc.includes('export function downloadRsnPdf('), 'actions.js missing Tier 2 v3.22.0 handlers');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget, 32-Perm RBAC, 5-Voucher Suite, Flow C Service Orders, Service Catalog CRUD, Tier 1 & Tier 2 Store/F&B checks passed');

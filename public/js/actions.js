@@ -3,11 +3,12 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.21.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.22.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     SERVICE_CATEGORIES,
+    DEFAULT_STORE_LOCATIONS, WASTE_REASONS, mergeInventoryBatches, computeWasteSummary, computeLocationStockAfterTransfer,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, normalizeRole,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
@@ -26,7 +27,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.21.0';
+} from './config.js?v=3.22.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -34,7 +35,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.21.0';
+} from './firebase.js?v=3.22.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -56,15 +57,16 @@ import {
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal,
     getActiveServiceCategories, hideServiceItemModal,
-    hideRfqModal, showAssetHistoryModal, renderAuditLogsTable
-} from './ui.js?v=3.21.0';
+    hideRfqModal, showAssetHistoryModal, renderAuditLogsTable,
+    hideRsnModal, hideWasteModal, renderWasteSummary, hideTransferModal, showTransferHistoryModal
+} from './ui.js?v=3.22.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.21.0';
+} from './backup.js?v=3.22.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -2174,6 +2176,14 @@ export async function handleReceiveGoodsSubmit(e) {
             receiveMap[idx].price = price;
         }
     });
+    document.querySelectorAll('#receive-goods-form .receive-goods-batch-input').forEach(input => {
+        const idx = parseInt(input.dataset.index, 10);
+        if (receiveMap[idx]) receiveMap[idx].batchNo = (input.value || '').trim();
+    });
+    document.querySelectorAll('#receive-goods-form .receive-goods-expiry-input').forEach(input => {
+        const idx = parseInt(input.dataset.index, 10);
+        if (receiveMap[idx]) receiveMap[idx].expiryDate = (input.value || '').trim();
+    });
 
     if (totalReceivedThisTime <= 0) {
         showNotification("Please specify at least 1 unit received from supplier.", true);
@@ -2277,6 +2287,19 @@ export async function handleReceiveGoodsSubmit(e) {
                     invState.runningPrice = newPrice;
                     invState.lastSupplier = itemSupplier;
                     invState.lastVendorPrice = actualBaseUnitPrice > 0 ? Number(actualBaseUnitPrice.toFixed(2)) : currentPrice;
+                    if (entry.batchNo || entry.expiryDate) {
+                        invState.batches = mergeInventoryBatches(invState.batches ?? invData.batches ?? [], {
+                            batchNo: entry.batchNo,
+                            expiryDate: entry.expiryDate,
+                            qty: receivedBaseQty
+                        });
+                    }
+                    const defaultStoreLoc = getHotelSettings().receivingStoreName || 'Central Store';
+                    const baseLocMap = invState.stockByLocation
+                        ? { ...invState.stockByLocation }
+                        : (invData.stockByLocation && typeof invData.stockByLocation === 'object' ? { ...invData.stockByLocation } : (currentStock > 0 ? { [defaultStoreLoc]: currentStock } : {}));
+                    baseLocMap[receivingStore] = roundQty(Number(baseLocMap[receivingStore] || 0) + receivedBaseQty, 3);
+                    invState.stockByLocation = baseLocMap;
 
                     movementsToWrite.push(buildMovementEntry({
                         itemId: invState.ref.id,
@@ -2318,7 +2341,9 @@ export async function handleReceiveGoodsSubmit(e) {
                         runningStock: receivedBaseQty,
                         runningPrice: newPrice,
                         lastSupplier: itemSupplier,
-                        lastVendorPrice: newPrice
+                        lastVendorPrice: newPrice,
+                        batches: (entry.batchNo || entry.expiryDate) ? mergeInventoryBatches([], { batchNo: entry.batchNo, expiryDate: entry.expiryDate, qty: receivedBaseQty }) : [],
+                        stockByLocation: { [receivingStore]: receivedBaseQty }
                     };
                     liveInventory.set(newRef.id, invState);
                     createdByNormName.set(normName, invState);
@@ -2393,7 +2418,9 @@ export async function handleReceiveGoodsSubmit(e) {
             liveInventory.forEach((invState) => {
                 const supplierMeta = {
                     ...(invState.lastSupplier ? { lastSupplier: invState.lastSupplier } : { lastSupplier: reqData.supplier || '' }),
-                    ...(invState.lastVendorPrice !== undefined ? { lastVendorPrice: invState.lastVendorPrice } : { lastVendorPrice: invState.runningPrice })
+                    ...(invState.lastVendorPrice !== undefined ? { lastVendorPrice: invState.lastVendorPrice } : { lastVendorPrice: invState.runningPrice }),
+                    ...(Array.isArray(invState.batches) ? { batches: invState.batches } : {}),
+                    ...(invState.stockByLocation ? { stockByLocation: invState.stockByLocation } : {})
                 };
                 if (invState.isNew) {
                     transaction.set(invState.ref, {
@@ -4869,6 +4896,10 @@ export async function handleSaveHotelSettings(e) {
     const currency = (document.getElementById('setting-currency')?.value || '').trim();
     const hotelAddress = (document.getElementById('setting-hotel-address')?.value || '').trim();
     const receivingStoreName = (document.getElementById('setting-receiving-store')?.value || 'Central Store').trim() || 'Central Store';
+    const rawStoreLocs = (document.getElementById('setting-store-locations')?.value || '').trim();
+    const storeLocations = rawStoreLocs
+        ? Array.from(new Set(rawStoreLocs.split(',').map(s => s.trim()).filter(Boolean)))
+        : [...DEFAULT_STORE_LOCATIONS];
     const voucherTheme = document.getElementById('setting-voucher-theme')?.value === 'green' ? 'green' : 'navy';
     const hotelLogoDataUrl = (document.getElementById('setting-hotel-logo-data')?.value || '').trim();
     const footerNote = (document.getElementById('setting-footer-note')?.value || '').trim();
@@ -4900,6 +4931,7 @@ export async function handleSaveHotelSettings(e) {
             currency,
             hotelAddress,
             receivingStoreName,
+            storeLocations,
             voucherTheme,
             hotelLogoDataUrl,
             taxLabel,
@@ -4917,7 +4949,7 @@ export async function handleSaveHotelSettings(e) {
         await setDoc(doc(state.db, 'settings', 'general'), payload, { merge: true });
         state.hotelSettings = {
             ...DEFAULT_HOTEL_SETTINGS,
-            hotelName, hotelSubtitle, currency, hotelAddress, receivingStoreName, voucherTheme, hotelLogoDataUrl,
+            hotelName, hotelSubtitle, currency, hotelAddress, receivingStoreName, storeLocations, voucherTheme, hotelLogoDataUrl,
             taxLabel, defaultTaxRate, defaultWhtRate, rfqThresholdAmount, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled,
             footerNote: payload.footerNote
         };
@@ -6984,6 +7016,452 @@ export async function handleLoadAuditLogs() {
         if (statusEl) statusEl.textContent = 'Error loading audit logs.';
     } finally {
         hideLoadingOverlay();
+    }
+}
+
+// ============================================================================
+// Tier 2 (v3.22.0): RSN Return-to-Store, Waste/Staff-Meal Log & STV Transfers
+// ============================================================================
+
+export async function handleReturnToStoreSubmit(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'issue_store_stock')) {
+        showNotification("You don't have permission to receive returned stock into Store.", true);
+        return;
+    }
+    const reqId = (document.getElementById('rsn-request-id')?.value || '').trim();
+    const reason = (document.getElementById('rsn-reason')?.value || '').trim();
+    if (!reqId || !reason) {
+        showNotification("Please enter a return reason.", true);
+        return;
+    }
+    const qtyMap = {};
+    let totalCount = 0;
+    document.querySelectorAll('#rsn-form .rsn-qty-input').forEach(inp => {
+        const q = roundQty(Math.max(0, parseFloat(inp.value) || 0), 3);
+        if (q > 0) {
+            qtyMap[parseInt(inp.dataset.index, 10)] = q;
+            totalCount += q;
+        }
+    });
+    if (totalCount <= 0) {
+        showNotification("Enter at least 1 item quantity to return to Store.", true);
+        return;
+    }
+
+    const reqRef = doc(state.db, 'requests', reqId);
+    const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+    const rsnNo = `RSN-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`;
+    showLoadingOverlay();
+    try {
+        const preSnap = await getDoc(reqRef);
+        if (!preSnap.exists()) { showNotification("Request not found.", true); return; }
+        const preItems = preSnap.data().items || [];
+        const resolvedRefs = new Map();
+        for (let i = 0; i < preItems.length; i++) {
+            if (!qtyMap[i]) continue;
+            const ref = await resolveInventoryDocRef(preItems[i]);
+            if (ref) resolvedRefs.set(i, ref);
+        }
+
+        const result = await runTransaction(state.db, async (tx) => {
+            const snap = await tx.get(reqRef);
+            if (!snap.exists()) throw new ValidationError("Request not found.");
+            const live = snap.data();
+            if (!['Partially Issued', 'Issued'].includes(live.status)) {
+                throw new ValidationError(`Status "${live.status}" is not eligible for Return-to-Store.`);
+            }
+            const uniqueInv = new Map();
+            for (const ref of resolvedRefs.values()) {
+                if (!uniqueInv.has(ref.id)) {
+                    const invSnap = await tx.get(ref);
+                    if (!invSnap.exists()) throw new ValidationError("Referenced Store item no longer exists.");
+                    uniqueInv.set(ref.id, { ref, data: invSnap.data(), stock: Number(invSnap.data().stock || 0) });
+                }
+            }
+            const items = (live.items || []).map(it => ({ ...it }));
+            const movements = [];
+            const summaryParts = [];
+            let returnValue = 0;
+            for (let i = 0; i < items.length; i++) {
+                const retQty = qtyMap[i];
+                if (!retQty) continue;
+                const it = items[i];
+                const issued = Number(it.issuedQuantity || 0);
+                const prevRet = Number(it.returnedToStoreQuantity || 0);
+                if (retQty > (issued - prevRet + 0.0001)) {
+                    throw new ValidationError(`Cannot return ${retQty} of ${it.name} (max returnable: ${roundQty(issued - prevRet, 3)}).`);
+                }
+                const invRef = resolvedRefs.get(i);
+                const invState = invRef ? uniqueInv.get(invRef.id) : null;
+                if (!invState) throw new ValidationError(`Store SKU not linked for "${it.name}".`);
+                const factor = Number(it.conversionFactor) || getUnitConversionFactor(it.unit, invState.data.unit, invState.data.packageSize);
+                const baseQty = roundQty(retQty * factor, 3);
+                const prevStock = invState.stock;
+                invState.stock = roundQty(prevStock + baseQty, 3);
+                const unitPrice = Number((it.actualPrice > 0 ? it.actualPrice : it.price) || invState.data.price || 0);
+                const val = roundQty(retQty * unitPrice, 2);
+                returnValue = roundQty(returnValue + val, 2);
+                it.returnedToStoreQuantity = roundQty(prevRet + retQty, 3);
+                summaryParts.push(`${retQty}x ${it.name}`);
+                movements.push(buildMovementEntry({
+                    itemId: invState.ref.id,
+                    itemName: it.name,
+                    category: invState.data.category || 'General',
+                    type: 'IN',
+                    quantity: baseQty,
+                    previousStock: prevStock,
+                    newStock: invState.stock,
+                    unitPrice,
+                    department: live.department || 'Department',
+                    recipient: 'Central Store',
+                    reason: `RSN ${rsnNo}: ${reason} (Ref #${reqId.substring(0, 8)})`
+                }));
+            }
+            const nextReturnedTotal = roundQty(Number(live.returnedToStoreTotal || 0) + returnValue, 2);
+            const nextHistory = [
+                ...(Array.isArray(live.rsnHistory) ? live.rsnHistory : []),
+                { rsnNo, date: getLocalDateIsoString(), summary: summaryParts.join(', '), reason, returnValue, recordedByEmail: userEmail, recordedAt: new Date().toISOString() }
+            ];
+            uniqueInv.forEach(s => tx.update(s.ref, { stock: s.stock, updatedAt: serverTimestamp() }));
+            movements.forEach(m => tx.set(doc(collection(state.db, 'stock_movements')), m));
+            const patch = { items, returnedToStoreTotal: nextReturnedTotal, rsnHistory: nextHistory };
+            tx.update(reqRef, patch);
+            return { patch, returnValue };
+        });
+
+        hideRsnModal();
+        patchRequestInCaches(reqId, result.patch);
+        renderBudgets(state.budgetsCache, state.allRequestsCache);
+        writeAuditLog({ action: 'RSN_RECORDED', entityType: 'request', entityId: reqId, summary: `RSN ${rsnNo} (+Store, -${formatMoney(result.returnValue, getHotelSettings().currency)} dept spend): ${reason}` });
+        const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
+        if (updatedReq) showRequestDetailsModal(updatedReq);
+        showNotification(`Return-to-Store Slip ${rsnNo} recorded! Dept budget credited ${formatMoney(result.returnValue, getHotelSettings().currency)}.`);
+    } catch (err) {
+        if (err instanceof ValidationError) showNotification(err.message, true);
+        else {
+            console.error('RSN submit error:', err);
+            showNotification("Failed to record return to store.", true);
+        }
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function downloadRsnPdf(reqId) {
+    const req = (state.allRequestsCache || []).find(r => r.id === reqId);
+    if (!req || !Array.isArray(req.rsnHistory) || req.rsnHistory.length === 0) {
+        showNotification("No Return-to-Store slips recorded on this request.", true);
+        return;
+    }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF libraries not loaded.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const rsnCode = getDisplayVoucherCode(req, 'RSN');
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'DEPARTMENT RETURN-TO-STORE SLIP (RSN)',
+            voucherCode: rsnCode,
+            rightSubline: `Ref: ${getDisplayRequestRef(req)}`
+        });
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(9);
+        pdf.text(`Department: ${req.department || 'N/A'}   |   Total Credited: ${formatMoney(req.returnedToStoreTotal || 0, cfg.currency)}`, margin, y); y += 6;
+        const body = req.rsnHistory.map((r, i) => [i + 1, r.rsnNo || 'RSN', r.date || '', r.summary || '', r.reason || '', formatMoney(r.returnValue || 0, cfg.currency), r.recordedByEmail || '']);
+        pdf.autoTable({
+            head: [['#', 'RSN #', 'Date', 'Items Returned', 'Reason', 'Value', 'Recorded By']],
+            body, startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 7.8, textColor: [255, 255, 255] },
+            styles: { fontSize: 7.8, cellPadding: 2.1 },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 8;
+        drawVoucherSignatures(pdf, [
+            { label: 'Returned By (Dept)', stamp: '' },
+            { label: 'Received By (Store)', stamp: '' },
+            { label: 'Finance', stamp: '' }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'RSN');
+        saveJsPdfDocument(pdf, `RSN_${rsnCode.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification("Return-to-Store Slip (RSN) PDF downloaded!");
+    } catch (err) {
+        console.error('RSN PDF error:', err);
+        showNotification("Could not generate RSN PDF.", true);
+    }
+}
+
+export async function handleWasteLogSubmit(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'issue_store_stock') && !hasPermission(state.userRole, 'adjust_inventory_stock')) {
+        showNotification("You don't have permission to record waste or staff-meal write-offs.", true);
+        return;
+    }
+    const itemId = (document.getElementById('waste-item-id')?.value || '').trim();
+    const qty = roundQty(Math.max(0, parseFloat(document.getElementById('waste-quantity')?.value) || 0), 3);
+    const wasteReason = (document.getElementById('waste-reason')?.value || WASTE_REASONS[0]).trim();
+    const department = (document.getElementById('waste-department')?.value || state.userDepartment || 'Store').trim();
+    const notes = (document.getElementById('waste-notes')?.value || '').trim();
+    const rawPhotoUrl = (document.getElementById('waste-photo-url')?.value || '').trim();
+    const photoFile = document.getElementById('waste-photo-file')?.files?.[0] || null;
+
+    if (!itemId || qty <= 0 || !notes) {
+        showNotification("Item, positive quantity, and write-off notes are required.", true);
+        return;
+    }
+    let photoUrl = '';
+    if (rawPhotoUrl) {
+        const v = validateSafeAttachmentUrl(rawPhotoUrl);
+        if (!v.valid) { showNotification(v.error || 'Invalid photo URL (must be https://).', true); return; }
+        photoUrl = v.url;
+    }
+
+    showLoadingOverlay();
+    try {
+        if (photoFile) {
+            const fv = validateAttachmentFile(photoFile);
+            if (!fv.valid) { showNotification(fv.error, true); return; }
+            const cfgSnap = await getDoc(doc(state.db, 'settings', 'attachments'));
+            const cfgData = cfgSnap.exists() ? cfgSnap.data() : {};
+            const cloudName = cfgData.cloudName || cfgData.cloudinaryCloudName || '';
+            const uploadPreset = cfgData.uploadPreset || cfgData.cloudinaryUploadPreset || '';
+            if (cloudName && uploadPreset) {
+                const uploaded = await uploadAttachmentToCloudinary({
+                    file: photoFile,
+                    cloudName,
+                    uploadPreset,
+                    folder: cfgData.folder ? `${cfgData.folder}/waste` : 'hotel-po-waste'
+                });
+                photoUrl = uploaded.secureUrl || uploaded.url || photoUrl;
+            }
+        }
+
+        const itemRef = doc(state.db, 'inventory', itemId);
+        const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+        const res = await runTransaction(state.db, async (tx) => {
+            const snap = await tx.get(itemRef);
+            if (!snap.exists()) throw new ValidationError("Inventory item not found.");
+            const data = snap.data();
+            const liveStock = Number(data.stock || 0);
+            if (qty > liveStock + 0.0001) {
+                throw new ValidationError(`Write-off qty (${qty}) exceeds available stock (${liveStock}).`);
+            }
+            const nextStock = roundQty(Math.max(0, liveStock - qty), 3);
+            const unitPrice = Number(data.price || 0);
+            const wasteValue = roundQty(qty * unitPrice, 2);
+            tx.update(itemRef, { stock: nextStock, updatedAt: serverTimestamp() });
+            tx.set(doc(collection(state.db, 'stock_movements')), {
+                ...buildMovementEntry({
+                    itemId,
+                    itemName: data.name || 'Item',
+                    category: data.category || 'General',
+                    type: 'OUT',
+                    quantity: qty,
+                    previousStock: liveStock,
+                    newStock: nextStock,
+                    unitPrice,
+                    department,
+                    recipient: wasteReason,
+                    reason: `[${wasteReason}] ${notes}`
+                }),
+                entryKind: 'WASTE',
+                wasteReason,
+                wasteValue,
+                ...(photoUrl ? { photoUrl } : {})
+            });
+            return { name: data.name || 'Item', wasteValue, nextStock };
+        });
+
+        hideWasteModal();
+        writeAuditLog({ action: 'WASTE_LOGGED', entityType: 'inventory', entityId: itemId, summary: `${wasteReason}: ${qty} of ${res.name} (${formatMoney(res.wasteValue, getHotelSettings().currency)}) by ${userEmail} — ${notes}` });
+        showNotification(`Recorded ${wasteReason} write-off for ${res.name} (${formatMoney(res.wasteValue, getHotelSettings().currency)}).`);
+    } catch (err) {
+        if (err instanceof ValidationError) showNotification(err.message, true);
+        else {
+            console.error('Waste log error:', err);
+            showNotification("Failed to record waste / staff-meal entry.", true);
+        }
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export async function handleLoadWasteReport() {
+    if (!hasPermission(state.userRole, 'view_audit_logs') && !hasPermission(state.userRole, 'manage_inventory') && !hasPermission(state.userRole, 'issue_store_stock')) {
+        showNotification("You don't have permission to load waste summaries.", true);
+        return;
+    }
+    const fromEl = document.getElementById('waste-from-date');
+    const toEl = document.getElementById('waste-to-date');
+    const today = new Date();
+    const first = new Date(today.getFullYear(), today.getMonth(), 1);
+    if (fromEl && !fromEl.value) fromEl.value = getLocalDateIsoString(first);
+    if (toEl && !toEl.value) toEl.value = getLocalDateIsoString(today);
+    const bounds = validateDateRangeBounds(fromEl?.value, toEl?.value, { maxDays: 366 });
+    if (!bounds.valid) { showNotification(bounds.error, true); return; }
+    showLoadingOverlay();
+    try {
+        const q = query(
+            collection(state.db, 'stock_movements'),
+            where('createdAt', '>=', Timestamp.fromDate(bounds.startDate)),
+            where('createdAt', '<=', Timestamp.fromDate(bounds.endDate)),
+            orderBy('createdAt', 'desc'),
+            limit(500)
+        );
+        const snap = await getDocs(q);
+        const moves = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        renderWasteSummary(moves);
+    } catch (err) {
+        console.error('Waste summary error:', err);
+        showNotification("Failed to load waste summary.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export async function handleStoreTransferSubmit(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'issue_store_stock') && !hasPermission(state.userRole, 'manage_inventory')) {
+        showNotification("You don't have permission to perform internal store transfers.", true);
+        return;
+    }
+    const itemId = (document.getElementById('transfer-item-id')?.value || '').trim();
+    const fromStore = (document.getElementById('transfer-from-store')?.value || '').trim();
+    const toStore = (document.getElementById('transfer-to-store')?.value || '').trim();
+    const qty = roundQty(Math.max(0, parseFloat(document.getElementById('transfer-qty')?.value) || 0), 3);
+    const recipient = (document.getElementById('transfer-recipient')?.value || '').trim();
+    const notes = (document.getElementById('transfer-notes')?.value || '').trim();
+
+    if (!itemId || !fromStore || !toStore || qty <= 0 || !recipient) {
+        showNotification("All transfer fields and positive quantity are required.", true);
+        return;
+    }
+    if (fromStore.toLowerCase() === toStore.toLowerCase()) {
+        showNotification("Source and destination stores must be different.", true);
+        return;
+    }
+
+    const defaultStore = getHotelSettings().receivingStoreName || 'Central Store';
+    const year = new Date().getFullYear();
+    const counterRef = doc(state.db, 'counters', `requests_${year}`);
+    const itemRef = doc(state.db, 'inventory', itemId);
+    const transferRef = doc(collection(state.db, 'store_transfers'));
+    const userEmail = state.auth?.currentUser?.email || normalizeRole(state.userRole);
+
+    showLoadingOverlay();
+    try {
+        const transferDoc = await runTransaction(state.db, async (tx) => {
+            const [itemSnap, counterSnap] = await Promise.all([tx.get(itemRef), tx.get(counterRef)]);
+            if (!itemSnap.exists()) throw new ValidationError("Inventory item not found.");
+            const data = itemSnap.data();
+            const locRes = computeLocationStockAfterTransfer(data.stockByLocation, data.stock, fromStore, toStore, qty, defaultStore);
+            if (!locRes.valid) throw new ValidationError(locRes.error);
+
+            const curSeq = counterSnap.exists() ? Number(counterSnap.data().STV || 0) : 0;
+            const nextSeq = curSeq + 1;
+            const stvNo = formatRequestNumber('STV', year, nextSeq);
+            if (counterSnap.exists()) {
+                tx.update(counterRef, { STV: nextSeq, year, updatedAt: serverTimestamp() });
+            } else {
+                tx.set(counterRef, { PO: 0, REQ: 0, WO: 0, STV: nextSeq, year, updatedAt: serverTimestamp() });
+            }
+            tx.update(itemRef, { stockByLocation: locRes.stockByLocation, updatedAt: serverTimestamp() });
+            const payload = {
+                stvNo,
+                date: getLocalDateIsoString(),
+                itemId,
+                itemName: data.name || 'Item',
+                unit: data.unit || 'Each',
+                quantity: qty,
+                fromStore,
+                toStore,
+                recipient,
+                notes,
+                createdByUid: state.userId || '',
+                createdByEmail: userEmail,
+                createdAt: serverTimestamp()
+            };
+            tx.set(transferRef, payload);
+            return { id: transferRef.id, ...payload };
+        });
+
+        state.transfersCache = [transferDoc, ...(state.transfersCache || []).filter(t => t.id !== transferDoc.id)];
+        hideTransferModal();
+        writeAuditLog({ action: 'STORE_TRANSFER', entityType: 'store_transfer', entityId: transferDoc.id, summary: `${transferDoc.stvNo}: ${qty} ${transferDoc.unit} ${transferDoc.itemName} (${fromStore} -> ${toStore})` });
+        showNotification(`Transferred ${qty} ${transferDoc.unit} of ${transferDoc.itemName} (${transferDoc.stvNo})!`);
+        downloadStvPdf(transferDoc.id);
+    } catch (err) {
+        if (err instanceof ValidationError) showNotification(err.message, true);
+        else {
+            console.error('Store transfer error:', err);
+            showNotification("Failed to record store transfer.", true);
+        }
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export async function handleLoadTransferHistory() {
+    showLoadingOverlay();
+    try {
+        const q = query(collection(state.db, 'store_transfers'), orderBy('createdAt', 'desc'), limit(50));
+        const snap = await getDocs(q);
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        state.transfersCache = list;
+        showTransferHistoryModal(list);
+    } catch (err) {
+        console.error('Load transfer history error:', err);
+        showNotification("Failed to load store transfer log.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+export function downloadStvPdf(transferId) {
+    const t = (state.transfersCache || []).find(x => x.id === transferId);
+    if (!t) { showNotification("Transfer record not found.", true); return; }
+    const jsPDF = getJsPdfInstance();
+    if (!jsPDF) { showNotification("PDF libraries not loaded.", true); return; }
+    try {
+        const cfg = getHotelSettings();
+        const palette = getVoucherPalette(cfg.voucherTheme);
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const margin = 14;
+        const stvCode = t.stvNo || `STV-${String(t.id || '').slice(0, 8).toUpperCase()}`;
+        let y = drawOfficialVoucherHeader(pdf, {
+            cfg, palette,
+            title: 'STORE TRANSFER VOUCHER (STV)',
+            voucherCode: stvCode,
+            rightSubline: `Date: ${t.date || getLocalDateIsoString()}`
+        });
+        pdf.autoTable({
+            head: [['From Store', 'To Sub-Store', 'Item', 'Unit', 'Qty', 'Received By']],
+            body: [[t.fromStore || '', t.toStore || '', t.itemName || '', t.unit || 'Each', t.quantity || 0, t.recipient || '']],
+            startY: y, theme: 'grid',
+            headStyles: { fillColor: palette.secondary, fontSize: 8.5, textColor: [255, 255, 255] },
+            styles: { fontSize: 8.5, cellPadding: 2.8 },
+            margin: { left: margin, right: margin }
+        });
+        y = pdf.lastAutoTable.finalY + 7;
+        if (t.notes) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(8.5);
+            pdf.text(`Notes: ${t.notes}`, margin, y, { maxWidth: 182 }); y += 8;
+        }
+        drawVoucherSignatures(pdf, [
+            { label: 'Issued By', stamp: t.createdByEmail ? t.createdByEmail.split('@')[0] : '' },
+            { label: 'Received By', stamp: t.recipient || '' },
+            { label: 'Store Controller', stamp: '' }
+        ], y, palette);
+        drawVoucherFooter(pdf, cfg, 'STV');
+        saveJsPdfDocument(pdf, `STV_${stvCode.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`);
+        showNotification(`STV PDF ${stvCode} downloaded!`);
+    } catch (err) {
+        console.error('STV PDF error:', err);
+        showNotification("Could not generate STV PDF.", true);
     }
 }
 

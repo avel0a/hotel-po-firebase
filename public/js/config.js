@@ -515,13 +515,145 @@ export function validateAttachmentFile(file, maxBytes = ATTACHMENT_MAX_BYTES) {
     return { valid: true, ext: ext || (mime === 'application/pdf' ? 'pdf' : mime.split('/')[1]) };
 }
 
+/** Default store / sub-store locations for multi-store transfers (editable in Settings). */
+export const DEFAULT_STORE_LOCATIONS = ['Central Store', 'Kitchen Store', 'Bar Store', 'Housekeeping Store'];
+
+/** Standardized waste / spoilage / staff-meal write-off reasons. */
+export const WASTE_REASONS = ['Expired', 'Broken', 'Spillage', 'Pest', 'Staff Meal', 'Damage', 'Spoilage / Kitchen Prep'];
+
+/** Merges an incoming batch/expiry entry into an inventory item's batches array (FEFO-sorted). */
+export function mergeInventoryBatches(existingBatches = [], incoming = null) {
+    const list = (Array.isArray(existingBatches) ? existingBatches : [])
+        .filter(b => b && Number(b.qty || 0) > 0.0001)
+        .map(b => ({
+            batchNo: String(b.batchNo || '').trim(),
+            expiryDate: String(b.expiryDate || '').trim(),
+            qty: roundQty(Number(b.qty || 0), 3),
+            receivedAt: String(b.receivedAt || '').trim()
+        }));
+    if (incoming && Number(incoming.qty || 0) > 0 && (incoming.batchNo || incoming.expiryDate)) {
+        const bNo = String(incoming.batchNo || '').trim();
+        const exp = String(incoming.expiryDate || '').trim();
+        const hit = list.find(b => b.batchNo.toLowerCase() === bNo.toLowerCase() && b.expiryDate === exp);
+        if (hit) {
+            hit.qty = roundQty(hit.qty + Number(incoming.qty || 0), 3);
+        } else {
+            list.push({
+                batchNo: bNo || `B-${exp || getLocalDateIsoString()}`,
+                expiryDate: exp,
+                qty: roundQty(Number(incoming.qty || 0), 3),
+                receivedAt: getLocalDateIsoString()
+            });
+        }
+    }
+    list.sort((a, b) => {
+        if (!a.expiryDate && !b.expiryDate) return 0;
+        if (!a.expiryDate) return 1;
+        if (!b.expiryDate) return -1;
+        return a.expiryDate.localeCompare(b.expiryDate);
+    });
+    return list;
+}
+
+/** Finds expired or soon-to-expire inventory batches sorted FEFO (zero extra Firestore reads). */
+export function computeExpiringBatches(inventoryItems = [], { withinDays = 30, refDate = new Date() } = {}) {
+    const todayIso = getLocalDateIsoString(refDate);
+    const todayMs = new Date(`${todayIso}T00:00:00`).getTime();
+    const out = [];
+    for (const item of (Array.isArray(inventoryItems) ? inventoryItems : [])) {
+        if (!item || !Array.isArray(item.batches) || item.batches.length === 0) continue;
+        for (const b of item.batches) {
+            if (!b || !b.expiryDate || Number(b.qty || 0) <= 0.0001) continue;
+            const expMs = new Date(`${b.expiryDate}T00:00:00`).getTime();
+            if (Number.isNaN(expMs)) continue;
+            const daysUntilExpiry = Math.round((expMs - todayMs) / 86400000);
+            if (daysUntilExpiry <= withinDays) {
+                out.push({
+                    itemId: item.id,
+                    itemName: item.name || 'Item',
+                    category: item.category || 'General',
+                    unit: item.unit || 'Each',
+                    batchNo: b.batchNo || 'Batch',
+                    expiryDate: b.expiryDate,
+                    qty: roundQty(Number(b.qty || 0), 3),
+                    daysUntilExpiry,
+                    isExpired: daysUntilExpiry < 0
+                });
+            }
+        }
+    }
+    out.sort((a, b) => a.daysUntilExpiry - b.daysUntilExpiry);
+    return out;
+}
+
+/** Computes Spoilage / Waste / Staff-Meal totals grouped by reason from stock movements. */
+export function computeWasteSummary(movements = []) {
+    const byReason = {};
+    let totalCount = 0;
+    let totalValue = 0;
+    let totalQty = 0;
+    for (const m of (Array.isArray(movements) ? movements : [])) {
+        if (!m || m.type !== 'OUT') continue;
+        if (m.entryKind !== 'WASTE' && !m.wasteReason) continue;
+        const reason = String(m.wasteReason || 'Expired').trim() || 'Expired';
+        const qty = Math.max(0, Number(m.quantity || 0));
+        const val = m.wasteValue !== undefined && m.wasteValue !== null
+            ? Math.max(0, Number(m.wasteValue || 0))
+            : roundQty(qty * Math.max(0, Number(m.unitPrice || 0)), 2);
+        if (!byReason[reason]) byReason[reason] = { count: 0, qty: 0, value: 0 };
+        byReason[reason].count += 1;
+        byReason[reason].qty = roundQty(byReason[reason].qty + qty, 3);
+        byReason[reason].value = roundQty(byReason[reason].value + val, 2);
+        totalCount += 1;
+        totalQty = roundQty(totalQty + qty, 3);
+        totalValue = roundQty(totalValue + val, 2);
+    }
+    return { totalCount, totalQty, totalValue, byReason };
+}
+
+/** Updates a per-location stock map atomically during a sub-store transfer without altering total stock. */
+export function computeLocationStockAfterTransfer(stockByLocation = {}, totalStock = 0, fromStore = 'Central Store', toStore = 'Kitchen Store', qty = 0, defaultStore = 'Central Store') {
+    const cleanFrom = String(fromStore || '').trim();
+    const cleanTo = String(toStore || '').trim();
+    const moveQty = roundQty(Math.max(0, Number(qty) || 0), 3);
+    if (!cleanFrom || !cleanTo || cleanFrom.toLowerCase() === cleanTo.toLowerCase()) {
+        return { valid: false, error: 'Source and destination stores must be different.' };
+    }
+    if (moveQty <= 0) {
+        return { valid: false, error: 'Transfer quantity must be greater than 0.' };
+    }
+    const map = {};
+    let hasEntries = false;
+    if (stockByLocation && typeof stockByLocation === 'object') {
+        for (const [k, v] of Object.entries(stockByLocation)) {
+            const num = roundQty(Math.max(0, Number(v) || 0), 3);
+            if (k && num >= 0) {
+                map[k] = num;
+                hasEntries = true;
+            }
+        }
+    }
+    if (!hasEntries && Number(totalStock || 0) > 0) {
+        map[defaultStore] = roundQty(Number(totalStock || 0), 3);
+    }
+    const availableFrom = roundQty(Number(map[cleanFrom] || 0), 3);
+    if (moveQty > availableFrom + 0.0001) {
+        return { valid: false, error: `Insufficient stock in ${cleanFrom} (available: ${availableFrom}).` };
+    }
+    map[cleanFrom] = roundQty(Math.max(0, availableFrom - moveQty), 3);
+    map[cleanTo] = roundQty(Number(map[cleanTo] || 0) + moveQty, 3);
+    return { valid: true, stockByLocation: map, fromRemaining: map[cleanFrom], toNewStock: map[cleanTo] };
+}
+
 /**
- * Formats a sequential human-readable number (PO-YYYY-NNNN, REQ-YYYY-NNNN, or WO-YYYY-NNNN).
+ * Formats a sequential human-readable number (PO-YYYY-NNNN, REQ-YYYY-NNNN, WO-YYYY-NNNN, or STV-YYYY-NNNN).
  */
 export function formatRequestNumber(typeOrIsPO, year, seq) {
-    const prefix = (typeOrIsPO === 'service' || typeOrIsPO === 'WO' || typeOrIsPO === 'Service Order')
-        ? 'WO'
-        : (typeOrIsPO ? 'PO' : 'REQ');
+    const prefix = (typeOrIsPO === 'STV' || typeOrIsPO === 'transfer')
+        ? 'STV'
+        : ((typeOrIsPO === 'service' || typeOrIsPO === 'WO' || typeOrIsPO === 'Service Order')
+            ? 'WO'
+            : (typeOrIsPO ? 'PO' : 'REQ'));
     const y = String(year || new Date().getFullYear());
     const n = Math.max(1, Math.floor(Number(seq) || 1));
     return `${prefix}-${y}-${String(n).padStart(4, '0')}`;
@@ -929,6 +1061,7 @@ export const DEFAULT_HOTEL_SETTINGS = {
     voucherTheme: 'navy',
     hotelLogoDataUrl: '',
     receivingStoreName: 'Central Store',
+    storeLocations: DEFAULT_STORE_LOCATIONS,
     taxLabel: 'VAT',
     defaultTaxRate: 0,
     defaultWhtRate: 0,
@@ -974,11 +1107,11 @@ export function isSafeLogoDataUrl(val) {
     return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(val);
 }
 
-/** Formats a linked voucher code (SRV, SIV, PR, PO, GRN, WO, JCC) from sequential requestNumber or doc ID */
+/** Formats a linked voucher code (SRV, SIV, PR, PO, GRN, WO, JCC, RSN, STV) from sequential requestNumber or doc ID */
 export function getDisplayVoucherCode(req, kind = '') {
     const rawNum = String(req?.requestNumber || '').trim();
     const k = String(kind || '').trim().toUpperCase();
-    const m = rawNum.match(/^(PO|REQ|SRV|SIV|PR|GRN|WO|JCC)-(\d{4}-\d+)$/i);
+    const m = rawNum.match(/^(PO|REQ|SRV|SIV|PR|GRN|WO|JCC|RSN|STV)-(\d{4}-\d+)$/i);
     if (m) {
         return `${k || m[1].toUpperCase()}-${m[2]}`;
     }
@@ -1812,7 +1945,8 @@ export function computeMonthlyBudgetSpendMap(requests = [], hotelSettings = {}) 
         const period = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
         const key = `${period}::${dept}`;
         const prev = totals.get(key) || 0;
-        totals.set(key, roundQty(prev + getEffectiveRequestCost(req), 2));
+        const netReqCost = Math.max(0, getEffectiveRequestCost(req) - Math.max(0, Number(req?.returnedToStoreTotal || 0)));
+        totals.set(key, roundQty(prev + netReqCost, 2));
     }
     return totals;
 }
