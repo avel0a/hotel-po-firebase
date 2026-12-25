@@ -849,7 +849,7 @@ export function evaluatePoOrderLineVariance({
         : 1;
     const sameUnit = cleanPurchaseUnit.toLowerCase() === cleanApprovedUnit.toLowerCase();
     const safeFactor = sameUnit
-        ? baseFactor
+        ? 1
         : (Number.isFinite(Number(conversionFactor)) && Number(conversionFactor) > 0 ? Number(conversionFactor) : 1);
     const approvedBaseQty = roundQty(Math.max(0, Number(approvedQty) || 0) * baseFactor, 3);
     const safeOrderedQty = roundQty(Math.max(0, Number(orderedQty) || 0), 3);
@@ -896,11 +896,51 @@ export function resolveFactorToBaseUnit(rawFactor, factorUnit, baseUnit, package
 }
 
 /**
+ * Returns the effective approved base-unit multiplier for a PO line item.
+ * Prevents already GM-approved amendment/over-purchase POs from being flagged as over-purchased again.
+ */
+export function getEffectiveApprovedBaselineFactor(item = {}, req = {}) {
+    const storedApproved = Number(item?.approvedBaseFactor) > 0 ? Number(item.approvedBaseFactor) : 1;
+    const convFactor = Number(item?.conversionFactor) > 0 ? Number(item.conversionFactor) : storedApproved;
+    if (req?.amendmentApprovedAt && (item?.overPurchased || item?.unitChanged || convFactor > storedApproved + 0.0001)) {
+        return convFactor;
+    }
+    return storedApproved;
+}
+
+/**
+ * Promotes GM-approved amendment PO items to the new approved baseline while keeping
+ * originalRequestedQuantity and originalUnit intact for audit history.
+ */
+export function promoteApprovedAmendmentItems(items = []) {
+    return (Array.isArray(items) ? items : []).map(item => {
+        if (!item || item.notPurchased) return { ...item };
+        const curUnit = String(item.unit || item.originalUnit || 'Each').trim() || 'Each';
+        const baseUnit = String(item.baseUnit || item.originalUnit || curUnit).trim() || curUnit;
+        const convFactor = Number(item.conversionFactor) > 0
+            ? Number(item.conversionFactor)
+            : (Number(item.approvedBaseFactor) > 0 ? Number(item.approvedBaseFactor) : 1);
+        const qty = Math.max(0, Number(item.quantity || 0));
+        return {
+            ...item,
+            originalRequestedQuantity: Number(item.originalRequestedQuantity ?? qty),
+            originalUnit: item.originalUnit || curUnit,
+            baseUnit,
+            approvedBaseFactor: convFactor,
+            equivalentBaseQuantity: roundQty(qty * convFactor, 3),
+            overPurchased: false,
+            unitChanged: false
+        };
+    });
+}
+
+/**
  * Resolves a single PO line item during Place Purchase Order, separating
  * "Not Bought" (skipped) rows from active purchased rows while preserving reference prices.
  */
 export function resolvePoLineSelection({
     item = {},
+    req = null,
     isBought = true,
     rawOrderedQty = null,
     purchaseUnit = '',
@@ -911,7 +951,7 @@ export function resolvePoLineSelection({
     const approvedQty = Number(item.quantity || 0);
     const origUnit = String(item.originalUnit || item.unit || 'Each').trim() || 'Each';
     const baseUnit = String(item.baseUnit || origUnit).trim() || origUnit;
-    const approvedBaseFactor = Number(item.approvedBaseFactor) > 0 ? Number(item.approvedBaseFactor) : 1;
+    const approvedBaseFactor = getEffectiveApprovedBaselineFactor(item, req);
     const pkgSize = Number(item.packageSize || 1);
     const parsedQty = rawOrderedQty === null || rawOrderedQty === undefined || rawOrderedQty === ''
         ? null

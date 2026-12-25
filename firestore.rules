@@ -159,7 +159,8 @@ service cloud.firestore {
          costOk && immutableOk) ||
         (isPO &&
          resource.data.status in ['Pending', 'Amendment Pending'] &&
-         request.resource.data.status in ['Approved', 'Rejected'] &&
+         (request.resource.data.status in ['Approved', 'Rejected'] ||
+          (resource.data.status == 'Amendment Pending' && request.resource.data.status == 'Ordered')) &&
          checkPermIn(hasMatrix, sysList, roleList, role, 'approve_requests', 'approve_requests', ['General Manager']) &&
          (!('items' in request.resource.data) || (request.resource.data.items is list && (request.resource.data.status in ['Rejected', 'Cancelled'] || request.resource.data.items.size() > 0))) &&
          costOk && immutableOk) ||

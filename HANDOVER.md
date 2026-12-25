@@ -1,9 +1,9 @@
-# Hotel Purchase Order & Inventory System — Handover Document (`v3.16.1`)
+# Hotel Purchase Order & Inventory System — Handover Document (`v3.16.2`)
 
 **Project Name:** Hotel PO System  
 **Firebase Project ID:** `purchase-70a3f`  
 **Live Production URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Latest Release Version:** `v3.16.1` (Web + Android APK `Hotel-PO-System-v3.16.1.apk`)
+**Latest Release Version:** `v3.16.2` (Web + Android APK `Hotel-PO-System-v3.16.2.apk`)
 
 ---
 
@@ -33,7 +33,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
-## 3. Daily Operational Highlights (`v3.16.1`)
+## 3. Daily Operational Highlights (`v3.16.2`)
 
 ### Accessible Collapsible Navigation
 * Desktop screens (`>= 1024px`) keep the navy hotel sidebar docked on the left with a Collapse/Expand icon-rail toggle (`<` button in the sidebar header).
@@ -52,7 +52,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * Administrators open **Settings & Roles -> System Backup & Recovery** to download password-protected **AES-256-GCM encrypted `.json`** full database snapshots or optionally push encrypted backups to Cloudinary (unencrypted cloud uploads are blocked by policy in `backup.js`).
 
 ### Android APK Mobile Bridge
-* Official signed APK: `releases/Hotel-PO-System-v3.16.1.apk` (`versionCode 31601`).
+* Official signed APK: `releases/Hotel-PO-System-v3.16.2.apk` (`versionCode 31602`).
 * Supports permanent release signing via gitignored `android/key.properties` (`android/key.properties.example` included).
 * Uses `window.AndroidFileBridge` in `config.js` (`saveBlobFile`, `saveJsPdfDocument`) so PDFs (POs, GRNs, Reports), CSVs, and encrypted JSON backups save directly via Android Downloads/Files.
 
@@ -81,6 +81,9 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
   ```
 
 ---
+
+### Over-Purchase Approval Loop Fix & Direct Order (`v3.16.2`)
+* When GM clicks **Approve & Place Order** on an `Amendment Pending` (over-purchase / quote) PO that already has vendor & delivery date, it promotes the new approved baseline, clears the over-purchase flag, and moves straight to **`Ordered`** so Storekeeper can receive it without bouncing back to **Place Order**. Any older stuck POs already in `Approved` with `amendmentApprovedAt` set also break out of the loop automatically.
 
 ### Credit Purchase Visibility & Unpaid Credit Alerts (`v3.16.1`)
 * Credit options in **Payment Terms** are explicitly labeled `(Credit)` (`Pay Within 7/15/30 Days (Credit)`, `Monthly Credit (End of Month)`, `Bank Transfer on Invoice (Credit)`), and credit POs show **`CREDIT`** / **`CREDIT • UNPAID`** / **`CREDIT • OVERDUE`** badges across **Orders**, **Approvals**, **Details**, **Reports**, **Vendors**, **PO PDF**, and **GRN PDF**.
@@ -126,4 +129,4 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * **Inclusive 15% VAT Toggle:** Unmarked by default on POs (= item prices **include 15% VAT** without adding extra 15% on top); marking the checkbox adds `+15% VAT` on top.
 * **Department Privacy & Monthly Dashboard Reset:** Notifications stay strictly scoped to their target user/role (zero `'All'` leak); normal users see only their own department's Low Stock count/modal and a Dashboard that resets automatically on the 1st of every month.
 
-*Handover document updated to v3.16.1 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
+*Handover document updated to v3.16.2 for Abel Amare — Hotel PO System (`purchase-70a3f`).*

@@ -82,6 +82,8 @@ import {
     buildEmailNotificationPayload,
     evaluatePoOrderLineVariance,
     resolveFactorToBaseUnit,
+    getEffectiveApprovedBaselineFactor,
+    promoteApprovedAmendmentItems,
     resolvePoLineSelection
 } from '../public/js/config.js';
 import state, {
@@ -182,8 +184,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.16.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.16.1';
+// 5. Verify cache-buster consistency (?v=3.16.2) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.16.2';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -703,7 +705,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.16.1`), 'sw.js cache version must match 3.16.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.16.2`), 'sw.js cache version must match 3.16.2');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1029,6 +1031,45 @@ assert.ok(authSrc.includes('legacyCreditsCache') && authSrc.includes('CREDIT_PAY
 assert.ok(Array.isArray(CREDIT_PAYMENT_TERMS_QUERY) && CREDIT_PAYMENT_TERMS_QUERY.length <= 10 && CREDIT_PAYMENT_TERMS_QUERY.includes('Pay Within 30 Days') && CREDIT_PAYMENT_TERMS_QUERY.includes('Net 30'), 'CREDIT_PAYMENT_TERMS_QUERY must stay <= 10 items and include current + legacy credit terms');
 assert.ok(uiSrc.includes('(Credit)'), 'Payment terms dropdown must visibly label credit terms');
 assert.ok(indexHtml.includes('id="unpaid-credits-banner"') && indexHtml.includes('value="CreditUnpaid"'), 'index.html must expose unpaid credits banner and filter option');
+
+// v3.16.2 Fix Over-Purchase Approval Infinite Loop & Direct Amendment -> Ordered
+const stuckItem = {
+    name: 'Cooking Oil', quantity: 1, originalRequestedQuantity: 10,
+    originalUnit: 'Liter', baseUnit: 'Liter', unit: 'Box',
+    conversionFactor: 12, approvedBaseFactor: 1, overPurchased: true, unitChanged: true, price: 1200
+};
+assert.equal(getEffectiveApprovedBaselineFactor(stuckItem, {}), 1, 'Before GM approval, baseline must remain 1');
+assert.equal(getEffectiveApprovedBaselineFactor(stuckItem, { amendmentApprovedAt: '2026-12-25' }), 12, 'Already-approved amendment must rescue stuck baseline to 12');
+
+const promoted = promoteApprovedAmendmentItems([stuckItem]);
+assert.equal(promoted[0].approvedBaseFactor, 12);
+assert.equal(promoted[0].equivalentBaseQuantity, 12);
+assert.equal(promoted[0].overPurchased, false);
+assert.equal(promoted[0].unitChanged, false);
+assert.equal(promoted[0].originalRequestedQuantity, 10, 'Original requested qty must remain intact for audit');
+
+const reorderedSame = resolvePoLineSelection({
+    item: promoted[0], isBought: true, rawOrderedQty: 1, purchaseUnit: 'Box', rawFactor: 12, factorUnit: 'Liter', quotedPrice: 1200
+});
+assert.equal(reorderedSame.lineEval.isOverPurchase, false, 'Re-opening an approved over-purchase must NOT re-flag as over-purchase');
+assert.equal(reorderedSame.lineEval.deltaBaseQty, 0);
+
+const reorderedBackToBase = resolvePoLineSelection({
+    item: promoted[0], isBought: true, rawOrderedQty: 12, purchaseUnit: 'Liter', rawFactor: 1, factorUnit: 'Liter', quotedPrice: 100
+});
+assert.equal(reorderedBackToBase.lineEval.conversionFactor, 1, 'Switching back to baseUnit must use factor 1 (not approvedBaseFactor 12)');
+assert.equal(reorderedBackToBase.lineEval.equivalentBaseQty, 12);
+assert.equal(reorderedBackToBase.lineEval.isOverPurchase, false);
+
+const reorderedMore = resolvePoLineSelection({
+    item: promoted[0], isBought: true, rawOrderedQty: 2, purchaseUnit: 'Box', rawFactor: 12, factorUnit: 'Liter', quotedPrice: 1200
+});
+assert.equal(reorderedMore.lineEval.isOverPurchase, true, 'Ordering MORE than the newly approved 12 Liter MUST trigger GM approval again');
+assert.equal(reorderedMore.lineEval.deltaBaseQty, 12);
+
+assert.ok(actionsSrc.includes('promoteApprovedAmendmentItems(') && actionsSrc.includes("const finalStatus = readyToOrderDirectly ? 'Ordered' : newStatus;"), 'GM approval of quoted Amendment Pending PO must re-baseline and transition straight to Ordered');
+assert.ok(uiSrc.includes('Approve & Place Order'), 'Approvals card must label quoted Amendment Pending PO approval clearly');
+assert.ok(rulesSrc.includes("resource.data.status == 'Amendment Pending' && request.resource.data.status == 'Ordered'"), 'firestore.rules must allow GM to move Amendment Pending straight to Ordered');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
 console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');

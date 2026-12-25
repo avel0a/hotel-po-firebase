@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.16.1';
-import { doc, getDoc } from './firebase.js?v=3.16.1';
+import state from './state.js?v=3.16.2';
+import { doc, getDoc } from './firebase.js?v=3.16.2';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -22,8 +22,9 @@ import {
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, validateSafeAttachmentUrl,
     isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
-    buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
-} from './config.js?v=3.16.1';
+    buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
+    getEffectiveApprovedBaselineFactor
+} from './config.js?v=3.16.2';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isPurchaseRequest(req)) return '';
@@ -1816,9 +1817,9 @@ export function showOrderPOModal(req) {
         const curUnit = String(item.unit || origUnit).trim() || origUnit;
         const baseUnit = String(item.baseUnit || origUnit).trim() || origUnit;
         const invItem = findInventoryItem(item);
-        const approvedBaseFactor = Number(item.approvedBaseFactor) > 0 ? Number(item.approvedBaseFactor) : 1;
+        const approvedBaseFactor = getEffectiveApprovedBaselineFactor(item, req);
         const initialFactor = curUnit.toLowerCase() === baseUnit.toLowerCase()
-            ? approvedBaseFactor
+            ? 1
             : (Number(item.conversionFactor) > 0 ? Number(item.conversionFactor) : (invItem ? getUnitConversionFactor(curUnit, baseUnit, invItem.packageSize) : (DEFAULT_UNIT_MULTIPLIERS[curUnit] || 1)));
         const isCustomUnit = Boolean(curUnit && !UNITS.includes(curUnit));
         const showFactor = curUnit.toLowerCase() !== baseUnit.toLowerCase();
@@ -2166,6 +2167,7 @@ export function showOrderPOModal(req) {
                     packageSize: pkgSize,
                     price: parseFloat(inp.dataset.prev) || parseFloat(inp.dataset.est) || 0
                 },
+                req,
                 isBought: isChecked,
                 rawOrderedQty: isChecked ? (Number.isFinite(rawQty) ? rawQty : approvedQty) : 0,
                 purchaseUnit,
@@ -2577,7 +2579,7 @@ export function showOrderPOModal(req) {
                 const baseUnit = qtyInp.dataset.baseUnit || qtyInp.dataset.approvedUnit || 'Each';
                 const pkgSize = parseFloat(qtyInp.dataset.pkgSize) || 1;
                 const suggested = sel.value.toLowerCase() === baseUnit.toLowerCase()
-                    ? (parseFloat(qtyInp.dataset.approvedFactor) || 1)
+                    ? 1
                     : getUnitConversionFactor(sel.value, baseUnit, pkgSize);
                 factorInp.value = suggested > 0 ? suggested : 1;
                 if (factorUnitSel) factorUnitSel.value = UNITS.includes(baseUnit) ? baseUnit : factorUnitSel.value;
@@ -5021,8 +5023,11 @@ export function renderApprovals(requests) {
             const decisionHeading = isAmendment
                 ? 'GM Quote / Amendment Decision'
                 : (isPO ? 'General Manager PO Decision' : 'Finance / GM Requisition Decision');
+            const willDirectOrder = Boolean(isAmendment && String(req.supplier || '').trim() && String(req.expectedDeliveryDate || '').trim());
             const baseApproveLabel = isAmendment
-                ? (budgetImpact.wouldExceed ? 'Approve Quote (Over Budget)' : 'Approve Quote')
+                ? (willDirectOrder
+                    ? (budgetImpact.wouldExceed ? 'Approve & Order (Over Budget)' : 'Approve & Place Order')
+                    : (budgetImpact.wouldExceed ? 'Approve Quote (Over Budget)' : 'Approve Quote'))
                 : (budgetImpact.wouldExceed ? 'Approve (Over Budget)' : 'Approve');
             const totalDisplayText = (req.hasUnquotedItems && effectiveCost <= 0)
                 ? 'Quote TBD (Unknown Prices)'

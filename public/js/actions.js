@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.16.1';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.16.2';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -22,8 +22,9 @@ import {
     validateAttachmentFile, formatRequestNumber, getDisplayRequestRef,
     ARCHIVABLE_STATUSES, isRequestArchivable, computeBudgetCarryoverAmount,
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
-    evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection
-} from './config.js?v=3.16.1';
+    evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
+    promoteApprovedAmendmentItems
+} from './config.js?v=3.16.2';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -31,7 +32,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.16.1';
+} from './firebase.js?v=3.16.2';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -51,14 +52,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.16.1';
+} from './ui.js?v=3.16.2';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.16.1';
+} from './backup.js?v=3.16.2';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -763,15 +764,32 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             }
         }
 
+        const isPO = isPurchaseRequest(reqData);
+        const readyToOrderDirectly = Boolean(
+            wasAmendment &&
+            newStatus === 'Approved' &&
+            isPO &&
+            String(reqData.supplier || '').trim() &&
+            String(reqData.expectedDeliveryDate || '').trim()
+        );
+        const finalStatus = readyToOrderDirectly ? 'Ordered' : newStatus;
+        const baseItems = split.hasPartialRejection ? split.keptItems : (reqData.items || []);
+        const finalItems = (wasAmendment && newStatus === 'Approved')
+            ? promoteApprovedAmendmentItems(baseItems)
+            : baseItems;
+        const userEmail = approverEmail;
+        const isCreditOrder = isPO && (Boolean(reqData.isCreditPurchase) || isCreditPaymentTerm(reqData.paymentTerms));
+        const estDueDate = computePaymentDueDateIso(new Date(), reqData.paymentTerms);
+
         const updateData = {
-            status: newStatus,
-            items: split.hasPartialRejection ? split.keptItems : (reqData.items || []),
+            status: finalStatus,
+            items: finalItems,
             subtotalCost: split.hasPartialRejection ? split.totals.subtotal : Number(reqData.subtotalCost ?? reqData.totalCost ?? 0),
             taxAmount: split.hasPartialRejection ? split.totals.taxAmount : Number(reqData.taxAmount ?? 0),
             totalCost: split.hasPartialRejection ? split.totals.totalCost : Number(reqData.totalCost ?? 0),
             processedAt: serverTimestamp(),
             processedBy: state.userId || '',
-            processedByEmail: approverEmail,
+            processedByEmail: userEmail,
             processedByRole: approverRole
         };
         if (split.hasPartialRejection) {
@@ -779,7 +797,7 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
             updateData.hasPartialItemRejection = true;
             updateData.hasUnquotedItems = split.hasUnquotedItems;
             updateData.unquotedItemCount = split.unquotedCount;
-            if (isPurchaseRequest(reqData)) {
+            if (isPO) {
                 updateData.actualTotalCost = split.totals.totalCost;
                 updateData.actualSubtotalCost = split.totals.subtotal;
                 updateData.actualTaxAmount = split.totals.taxAmount;
@@ -787,28 +805,110 @@ export async function updateRequestStatus(id, newStatus, approvalNotes = '', { s
         }
         if (wasAmendment && newStatus === 'Approved') {
             updateData.amendmentApprovedAt = serverTimestamp();
-            updateData.amendmentApprovedBy = approverEmail;
+            updateData.amendmentApprovedBy = userEmail;
+            updateData.hasOverPurchase = false;
+            updateData.overPurchaseSummary = '';
+            updateData.hasUnitChange = false;
+            updateData.unitChangeSummary = '';
+            if (finalStatus === 'Ordered') {
+                updateData.orderedAt = serverTimestamp();
+                updateData.orderedBy = reqData.amendedBy || state.userId || '';
+                updateData.orderedByEmail = reqData.amendedByEmail || userEmail;
+                updateData.isCreditPurchase = isCreditOrder;
+                updateData.paymentStatus = reqData.paymentStatus || 'Unpaid';
+                updateData.paymentDueDate = reqData.paymentDueDate || estDueDate;
+            }
         }
         if (approvalNotes && approvalNotes.trim()) {
             updateData.approvalNotes = approvalNotes.trim();
         }
         await setDoc(reqDocRef, updateData, { merge: true });
-        patchRequestInCaches(id, { ...updateData, processedAt: new Date() });
+        if (finalStatus === 'Ordered') {
+            const vendorIdsToBump = [...new Set([
+                reqData.vendorId,
+                ...(Array.isArray(reqData.vendors) ? reqData.vendors.map(v => v.vendorId) : [])
+            ].filter(Boolean))];
+            for (const vid of vendorIdsToBump) {
+                try {
+                    await updateDoc(doc(state.db, 'vendors', vid), {
+                        orderCount: increment(1),
+                        lastOrderAt: serverTimestamp()
+                    });
+                } catch (_) {
+                    // ignore optional vendor stats failure
+                }
+            }
+        }
+        patchRequestInCaches(id, { ...updateData, processedAt: new Date(), ...(finalStatus === 'Ordered' ? { orderedAt: new Date() } : {}) });
+        if (finalStatus === 'Ordered' && isCreditOrder && Array.isArray(state.unpaidCreditsCache) && !state.unpaidCreditsCache.some(r => r.id === id)) {
+            state.unpaidCreditsCache.push({ id, ...reqData, ...updateData, processedAt: new Date(), orderedAt: new Date() });
+            state.allRequestsCache = rebuildMergedRequestsCache(state);
+        }
         const searchVal = document.getElementById('my-requests-search')?.value || '';
+        renderApprovals(state.allRequestsCache);
+        updateSidebarBadges();
         renderDashboard(state.allRequestsCache);
+        renderUnpaidCreditsBanner(state.allRequestsCache);
+        renderVendorsTable(state.vendorsCache, document.getElementById('vendors-search')?.value || '');
         renderMyRequests(null, searchVal);
         renderBudgets(state.budgetsCache, state.allRequestsCache);
         updateStats(state.allRequestsCache, null);
         renderDashboardCharts(state.allRequestsCache);
         applyReportFilters();
         showNotification(split.hasPartialRejection
-            ? `Approved ${split.keptItems.length} item(s); ${split.newlyRejected.length} item(s) rejected.`
-            : (wasAmendment ? `Price amendment ${newStatus.toLowerCase()}.` : `Request has been ${newStatus.toLowerCase()}.`));
+            ? (finalStatus === 'Ordered'
+                ? `Approved & placed PO with ${split.keptItems.length} item(s); ${split.newlyRejected.length} item(s) rejected.`
+                : `Approved ${split.keptItems.length} item(s); ${split.newlyRejected.length} item(s) rejected.`)
+            : (finalStatus === 'Ordered'
+                ? `Amendment approved & PO placed as Ordered! Storekeeper can receive upon delivery.`
+                : (wasAmendment ? `Price amendment ${newStatus.toLowerCase()}.` : `Request has been ${newStatus.toLowerCase()}.`)));
 
-        const isPO = isPurchaseRequest(reqData);
         const rejectedSuffix = split.hasPartialRejection ? ` (${split.newlyRejected.length} item(s) pinned out/rejected by ${approverRole})` : '';
 
-        if (newStatus === 'Approved') {
+        if (finalStatus === 'Ordered') {
+            await createInAppNotification({
+                recipientRole: 'Storekeeper',
+                title: isCreditOrder ? 'Credit PO Approved & Ordered' : 'PO Approved & Ordered',
+                message: `Amended PO #${id.substring(0, 8)} (${reqData.supplier || 'Vendor'}) was approved by ${approverRole}${rejectedSuffix} and marked Ordered. Ready to receive upon arrival.`,
+                type: 'ordered',
+                requestId: id,
+                requestType: 'purchase',
+                department: 'Store'
+            });
+            await createInAppNotification({
+                recipientRole: 'Purchasing',
+                title: 'PO Amendment Approved & Placed as Ordered',
+                message: `Over-purchase / quote amendment for PO #${id.substring(0, 8)} (${reqData.department || 'Hotel'}) was approved by ${approverRole}${rejectedSuffix} and moved straight to Ordered (no need to re-submit).`,
+                type: 'approved',
+                requestId: id,
+                requestType: 'purchase',
+                department: reqData.department || 'Store'
+            });
+            if (isCreditOrder) {
+                await createInAppNotification({
+                    recipientRole: 'General Manager',
+                    recipientRoles: ['General Manager', 'Finance Manager'],
+                    title: `Credit PO Ordered (${getDisplayRequestRef({ id, ...reqData })})`,
+                    message: `Approved credit PO ${getDisplayRequestRef({ id, ...reqData })} (${normalizePaymentTerm(reqData.paymentTerms)}, Due ${estDueDate}) with ${reqData.supplier || 'Vendor'} is now Ordered.`,
+                    type: 'credit_alert',
+                    requestId: id,
+                    requestType: 'purchase',
+                    department: reqData.department || 'Store'
+                });
+            }
+            if (reqData.createdBy) {
+                await createInAppNotification({
+                    recipientRole: null,
+                    recipientUserId: reqData.createdBy,
+                    title: `Your ${reqData.department || ''} PO Amendment Was Approved & Ordered`,
+                    message: `Your PO #${id.substring(0, 8)} was approved by ${approverRole}${rejectedSuffix} and moved straight to Ordered.${approvalNotes ? ' Notes: ' + approvalNotes : ''}`,
+                    type: 'approved',
+                    requestId: id,
+                    requestType: 'purchase',
+                    department: reqData.department || ''
+                });
+            }
+        } else if (newStatus === 'Approved') {
             if (isPO) {
                 // Flow B: Purchase Order -> Notify Purchasing Team to place order
                 await createInAppNotification({
@@ -1182,6 +1282,7 @@ export async function handleMarkAsOrdered(e) {
 
             const selRes = resolvePoLineSelection({
                 item,
+                req: liveReq,
                 isBought: isChecked,
                 rawOrderedQty,
                 purchaseUnit,
