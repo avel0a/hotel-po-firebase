@@ -3,13 +3,13 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.16.2';
-import { doc, getDoc } from './firebase.js?v=3.16.2';
+import state from './state.js?v=3.17.0';
+import { doc, getDoc } from './firebase.js?v=3.17.0';
 import {
-    DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
+    DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
     SPARK_QUERY_LIMITS,
-    getUnitConversionFactor, isPurchaseRequest, normalizeRole,
+    getUnitConversionFactor, isPurchaseRequest, isStoreRestockPO, normalizeRole,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
     computeMonthlyBudgetSpendMap, buildDuplicateRequestDraft,
@@ -24,7 +24,7 @@ import {
     getDisplayRequestRef, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.16.2';
+} from './config.js?v=3.17.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isPurchaseRequest(req)) return '';
@@ -194,6 +194,7 @@ export function applyHotelBranding() {
     const defaultTaxInput = document.getElementById('setting-default-tax');
     const priceToleranceInput = document.getElementById('setting-price-tolerance');
     const budgetReqsInput = document.getElementById('setting-budget-reqs');
+    const budgetExcludeRestockInput = document.getElementById('setting-budget-exclude-restock');
     const budgetCarryoverInput = document.getElementById('setting-budget-carryover');
     if (nameInput && !nameInput.matches(':focus')) nameInput.value = cfg.hotelName;
     if (currInput && !currInput.matches(':focus')) currInput.value = cfg.currency;
@@ -203,6 +204,7 @@ export function applyHotelBranding() {
     if (defaultTaxInput && !defaultTaxInput.matches(':focus')) defaultTaxInput.value = Number(cfg.defaultTaxRate || 0);
     if (priceToleranceInput && !priceToleranceInput.matches(':focus')) priceToleranceInput.value = Number(cfg.priceAmendmentTolerancePct ?? 5);
     if (budgetReqsInput && !budgetReqsInput.matches(':focus')) budgetReqsInput.checked = cfg.budgetIncludeRequisitions !== false;
+    if (budgetExcludeRestockInput && !budgetExcludeRestockInput.matches(':focus')) budgetExcludeRestockInput.checked = cfg.budgetExcludeStoreRestock !== false;
     if (budgetCarryoverInput && !budgetCarryoverInput.matches(':focus')) budgetCarryoverInput.checked = cfg.budgetCarryoverEnabled === true;
     renderAttachmentsConfigUI();
     renderEmailConfigUI();
@@ -392,7 +394,7 @@ export function isRequestInApprovalsQueue(role, req) {
 }
 
 export function hasHotelWideStockVisibility(role = state.userRole) {
-    return canUserViewAllRequests(role) ||
+    return hasPermission(role, 'view_all_low_stock') ||
         INVENTORY_ACCESS_PERMISSIONS.some(p => hasPermission(role, p)) ||
         hasAnyApprovalPermission(role);
 }
@@ -559,7 +561,7 @@ export function updateUIVisibility() {
         'vendors': ['view_vendors', 'manage_vendors'],
         'reports': 'view_reports',
         'user-management': 'manage_users',
-        'settings': ['manage_settings', 'manage_backups']
+        'settings': ['manage_settings', 'manage_departments', 'manage_roles_permissions', 'archive_requests', 'manage_backups']
     };
 
     // Update navigation items based on dynamic role permissions
@@ -714,9 +716,20 @@ export function syncPermissionMatrixSummary() {
     });
 
     if (summaryChips) summaryChips.innerHTML = chipHtml.join('');
+
+    PERMISSION_CATEGORIES.forEach(cat => {
+        roles.forEach(role => {
+            if (role === 'System Administrator') return;
+            const catBoxes = Array.from(matrixForm.querySelectorAll(`.perm-checkbox[data-category="${cat.id}"][data-role="${role}"]`));
+            const catChecked = catBoxes.filter(cb => cb.checked).length;
+            const countSpan = matrixForm.querySelector(`.perm-cat-count[data-category="${cat.id}"][data-role="${role}"]`);
+            if (countSpan) countSpan.textContent = `${catChecked}/${catBoxes.length}`;
+        });
+    });
 }
 
 let activePermCategoryFilter = 'all';
+let activePermLevelFilter = 'all';
 
 export function filterPermissionsMatrixRows() {
     const searchVal = (document.getElementById('perm-search-input')?.value || '').trim().toLowerCase();
@@ -725,15 +738,19 @@ export function filterPermissionsMatrixRows() {
 
     const rows = Array.from(tbody.querySelectorAll('tr.perm-row'));
     const categoryVisibleCounts = new Map();
+    let totalVisible = 0;
 
     rows.forEach(row => {
         const cat = row.dataset.category || '';
+        const lvl = row.dataset.level || '';
         const text = (row.dataset.search || '').toLowerCase();
         const catMatch = activePermCategoryFilter === 'all' || cat === activePermCategoryFilter;
+        const lvlMatch = activePermLevelFilter === 'all' || lvl === activePermLevelFilter;
         const textMatch = !searchVal || text.includes(searchVal);
-        const visible = catMatch && textMatch;
+        const visible = catMatch && lvlMatch && textMatch;
         row.classList.toggle('hidden', !visible);
         if (visible) {
+            totalVisible += 1;
             categoryVisibleCounts.set(cat, (categoryVisibleCounts.get(cat) || 0) + 1);
         }
     });
@@ -742,6 +759,11 @@ export function filterPermissionsMatrixRows() {
         const cat = hdr.dataset.category || '';
         hdr.classList.toggle('hidden', (categoryVisibleCounts.get(cat) || 0) === 0);
     });
+
+    const countEl = document.getElementById('perm-visible-count');
+    if (countEl) {
+        countEl.textContent = `Showing ${totalVisible} of ${rows.length} permissions`;
+    }
 }
 
 /**
@@ -758,6 +780,14 @@ export function renderPermissionsMatrix() {
         'Supervisory': 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700',
         'Executive': 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200 border-purple-300 dark:border-purple-700',
         'Critical': 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+    };
+    const catIconClasses = {
+        blue: 'text-blue-600 dark:text-blue-400',
+        amber: 'text-amber-600 dark:text-amber-400',
+        purple: 'text-purple-600 dark:text-purple-400',
+        emerald: 'text-emerald-600 dark:text-emerald-400',
+        teal: 'text-teal-600 dark:text-teal-400',
+        rose: 'text-rose-600 dark:text-rose-400'
     };
 
     const tabsEl = document.getElementById('perm-category-tabs');
@@ -776,6 +806,18 @@ export function renderPermissionsMatrix() {
         }).join('');
     }
 
+    const levelFiltersEl = document.getElementById('perm-level-filters');
+    if (levelFiltersEl) {
+        const lvlDefs = [{ id: 'all', label: 'All Levels' }, ...PERMISSION_LEVELS.map(l => ({ id: l, label: l }))];
+        levelFiltersEl.innerHTML = `<span class="font-semibold text-gray-500 dark:text-gray-400 mr-1">Risk Level:</span>` + lvlDefs.map(ld => {
+            const isActive = activePermLevelFilter === ld.id;
+            const cls = isActive
+                ? 'bg-slate-800 text-white border-slate-800 dark:bg-hotel-accent dark:text-slate-900 dark:border-hotel-accent'
+                : 'bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700';
+            return `<button type="button" class="perm-level-btn px-2 py-0.5 rounded-full font-semibold border transition-colors ${cls}" data-level="${escapeHtml(ld.id)}">${escapeHtml(ld.label)}</button>`;
+        }).join('');
+    }
+
     const htmlChunks = [];
     PERMISSION_CATEGORIES.forEach(cat => {
         const catPerms = AVAILABLE_PERMISSIONS.filter(p => p.category === cat.id);
@@ -783,17 +825,25 @@ export function renderPermissionsMatrix() {
 
         const quickToggles = roles.map(role => {
             if (role === 'System Administrator') {
-                return `<td class="px-2 py-2 text-center text-[10px] font-bold text-purple-600 dark:text-purple-300">All</td>`;
+                return `<td class="px-2 py-2 text-center text-[10px] font-bold text-purple-600 dark:text-purple-300">All (${catPerms.length})</td>`;
             }
-            return `<td class="px-2 py-2 text-center"><button type="button" class="perm-cat-toggle-btn text-[10px] font-semibold px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors" data-category="${escapeHtml(cat.id)}" data-role="${escapeHtml(role)}" title="Toggle all ${escapeHtml(cat.label)} permissions for ${escapeHtml(role)}">Toggle</button></td>`;
+            return `<td class="px-2 py-2 text-center">
+                <button type="button" class="perm-cat-toggle-btn text-[10px] font-semibold px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors" data-category="${escapeHtml(cat.id)}" data-role="${escapeHtml(role)}" title="Toggle all ${escapeHtml(cat.label)} permissions for ${escapeHtml(role)}">
+                    <span class="perm-cat-count font-bold" data-category="${escapeHtml(cat.id)}" data-role="${escapeHtml(role)}">0/${catPerms.length}</span>
+                </button>
+            </td>`;
         }).join('');
 
+        const iconColorCls = catIconClasses[cat.color] || 'text-gray-600 dark:text-gray-300';
         htmlChunks.push(`
-            <tr class="perm-category-header bg-gray-100/90 dark:bg-gray-750/90" data-category="${escapeHtml(cat.id)}">
-                <td class="px-4 py-2 text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
-                    <i class="fas ${escapeHtml(cat.icon)} mr-1.5 text-${escapeHtml(cat.color)}-600 dark:text-${escapeHtml(cat.color)}-400"></i>
-                    ${escapeHtml(cat.label)}
-                    <span class="ml-1.5 font-normal text-[11px] text-gray-500">(${catPerms.length})</span>
+            <tr class="perm-category-header bg-gray-100 dark:bg-gray-750" data-category="${escapeHtml(cat.id)}">
+                <td class="sticky left-0 z-10 bg-gray-100 dark:bg-gray-750 px-4 py-2.5">
+                    <div class="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-100 flex items-center gap-1.5">
+                        <i class="fas ${escapeHtml(cat.icon)} ${iconColorCls}"></i>
+                        <span>${escapeHtml(cat.label)}</span>
+                        <span class="font-normal text-[11px] text-gray-500 dark:text-gray-400">(${catPerms.length})</span>
+                    </div>
+                    ${cat.desc ? `<div class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 font-normal">${escapeHtml(cat.desc)}</div>` : ''}
                 </td>
                 ${quickToggles}
             </tr>
@@ -818,15 +868,21 @@ export function renderPermissionsMatrix() {
             }).join('');
 
             const lvlBadgeCls = levelClasses[perm.level] || levelClasses['Basic'];
-            const searchBlob = `${perm.label} ${perm.desc} ${perm.level} ${cat.label} ${perm.id}`;
+            const scopeLabel = perm.scope === 'UI + DB' ? 'UI + DB' : 'UI';
+            const scopeCls = perm.scope === 'UI + DB'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800';
+            const searchBlob = `${perm.label} ${perm.desc} ${perm.level} ${cat.label} ${perm.id} ${scopeLabel}`;
             htmlChunks.push(`
-                <tr class="perm-row hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors" data-category="${escapeHtml(cat.id)}" data-search="${escapeHtml(searchBlob)}">
-                    <td class="px-4 py-2.5">
+                <tr class="perm-row group hover:bg-gray-50 dark:hover:bg-gray-750/70 transition-colors" data-category="${escapeHtml(cat.id)}" data-level="${escapeHtml(perm.level)}" data-search="${escapeHtml(searchBlob)}">
+                    <td class="sticky left-0 z-10 bg-white dark:bg-gray-800 group-hover:bg-gray-50 dark:group-hover:bg-gray-750/70 px-4 py-2.5 min-w-[260px]">
                         <div class="flex flex-wrap items-center gap-1.5">
                             <span class="text-xs font-semibold text-gray-800 dark:text-gray-100">${escapeHtml(perm.label)}</span>
-                            <span class="inline-flex px-1.5 py-0.2 rounded-full text-[10px] font-bold border ${lvlBadgeCls}">${escapeHtml(perm.level)}</span>
+                            <span class="inline-flex px-1.5 py-0.2 rounded-full text-[9px] font-bold border ${lvlBadgeCls}">${escapeHtml(perm.level)}</span>
+                            <span class="inline-flex px-1.5 py-0.2 rounded text-[9px] font-semibold border ${scopeCls}" title="${perm.scope === 'UI + DB' ? 'Enforced in both interface and Firestore Security Rules' : 'Enforced in UI workflow visibility'}">${escapeHtml(scopeLabel)}</span>
                         </div>
                         <div class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${escapeHtml(perm.desc)}</div>
+                        <div class="text-[9px] font-mono text-gray-400 dark:text-gray-500 mt-0.5">${escapeHtml(perm.id)}</div>
                     </td>
                     ${cellsHtml}
                 </tr>
@@ -863,6 +919,18 @@ export function renderPermissionsMatrix() {
             const tab = e.target.closest('.perm-cat-tab');
             if (!tab) return;
             activePermCategoryFilter = tab.dataset.category || 'all';
+            renderPermissionsMatrix();
+            filterPermissionsMatrixRows();
+        });
+    }
+
+    const levelContainer = document.getElementById('perm-level-filters');
+    if (levelContainer && !levelContainer.dataset.permLvlBound) {
+        levelContainer.dataset.permLvlBound = '1';
+        levelContainer.addEventListener('click', (e) => {
+            const btn = e.target.closest('.perm-level-btn');
+            if (!btn) return;
+            activePermLevelFilter = btn.dataset.level || 'all';
             renderPermissionsMatrix();
             filterPermissionsMatrixRows();
         });
@@ -1002,9 +1070,9 @@ export function showSection(sectionId) {
         syncReqDateMin();
         syncReqTypeUI(isDefaultPo ? 'Purchase Order' : 'Requisition');
 
-        // GM, Finance Manager, and System Admin can submit on behalf of another department
+        // Roles with submit_on_behalf_dept can submit/order on behalf of another department
         if (overrideContainer) {
-            if (hasAnyApprovalPermission(state.userRole) || normalizeRole(state.userRole) === 'System Administrator') {
+            if (hasPermission(state.userRole, 'submit_on_behalf_dept')) {
                 overrideContainer.classList.remove('hidden');
                 if (overrideCheck) overrideCheck.checked = false;
                 if (selectWrapper) selectWrapper.classList.add('hidden');
@@ -3262,14 +3330,9 @@ export function showRequestDetailsModal(req) {
     const paySummary = showApBox ? computePaymentSummary(req) : null;
     const canManagePayments = showApBox && hasPermission(state.userRole, 'manage_payments');
     const canRecordRtv = isPO && ['Partially Received', 'Received', 'Partially Issued', 'Issued'].includes(req.status) &&
-        (hasPermission(state.userRole, 'receive_po_goods') || hasPermission(state.userRole, 'manage_inventory')) &&
+        hasPermission(state.userRole, 'manage_rtv') &&
         (req.items || []).some(it => Number(it.receivedQuantity || 0) > Number(it.returnedQuantity || 0));
-    const canAddAttachment = isPO && (
-        hasPermission(state.userRole, 'place_purchase_orders') ||
-        hasPermission(state.userRole, 'receive_po_goods') ||
-        hasPermission(state.userRole, 'manage_payments') ||
-        hasPermission(state.userRole, 'manage_settings')
-    );
+    const canAddAttachment = isPO && hasPermission(state.userRole, 'upload_attachments');
 
     const apPaymentBox = showApBox ? `
         <div class="bg-slate-50 dark:bg-gray-750 p-3.5 rounded-lg border border-slate-200 dark:border-gray-700 text-xs space-y-2">
@@ -3458,7 +3521,7 @@ export function showRequestDetailsModal(req) {
                     <a href="${escapeHtml(buildMailtoHref({ to: req.createdByEmail || '', subject: `${getHotelSettings().hotelName} — ${getDisplayRequestRef(req)} (${req.status})`, body: `Request ${getDisplayRequestRef(req)}\nDepartment: ${req.department || ''}\nStatus: ${req.status}\nTotal: ${money(effectiveTotal)}\n` }))}" class="px-3 py-2 border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 text-teal-800 dark:text-teal-200 rounded text-sm font-semibold transition-colors flex items-center" title="Send email via default mail app">
                         <i class="fas fa-envelope mr-1.5"></i>Email
                     </a>
-                    ${(hasPermission(state.userRole, 'manage_settings') || ['System Administrator', 'General Manager'].includes(normalizeRole(state.userRole))) && (isRequestArchivable(req) || req.archived === true) ? `
+                    ${hasPermission(state.userRole, 'archive_requests') && (isRequestArchivable(req) || req.archived === true) ? `
                     <button type="button" class="toggle-archive-request-btn px-3 py-2 border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-700 dark:text-slate-200 rounded text-sm font-semibold transition-colors flex items-center" data-id="${escapeHtml(req.id)}" data-archive="${req.archived === true ? 'false' : 'true'}">
                         <i class="fas ${req.archived === true ? 'fa-box-open' : 'fa-archive'} mr-1.5"></i>${req.archived === true ? 'Restore' : 'Archive'}
                     </button>` : ''}
@@ -4377,18 +4440,25 @@ export function updateTotalCost() {
 
     const hintEl = document.getElementById('req-budget-impact-hint');
     if (hintEl) {
-        const dept = document.getElementById('req-department')?.value || state.userDepartment || '';
+        const directCbChecked = !isPo || Boolean(document.getElementById('req-for-dept-use')?.checked);
+        const dept = (isPo && !directCbChecked) ? 'Store' : (document.getElementById('req-department')?.value || state.userDepartment || '');
         const impact = computeBudgetImpact({
             req: {
                 department: dept,
                 requestType: isPo ? 'Purchase Order' : 'Requisition',
+                forDepartmentUse: directCbChecked,
+                isRestockOrder: isPo && !directCbChecked,
                 totalCost: totals.totalCost
             },
             budgets: state.budgetsCache,
             requests: state.allRequestsCache,
             hotelSettings: getHotelSettings()
         });
-        if (impact.hasBudget) {
+        if (impact.excludedAsStoreRestock) {
+            hintEl.classList.remove('hidden');
+            hintEl.className = 'pt-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300';
+            hintEl.innerHTML = `<i class="fas fa-warehouse mr-1"></i> Central Store Restock — excluded from department budgets (charged when departments issue from Store).`;
+        } else if (impact.hasBudget) {
             hintEl.classList.remove('hidden');
             if (impact.wouldExceed) {
                 hintEl.className = 'pt-1 text-[11px] font-bold text-rose-600 dark:text-rose-400';
@@ -4996,7 +5066,11 @@ export function renderApprovals(requests) {
                 requests: state.allRequestsCache,
                 hotelSettings: getHotelSettings()
             });
-            const budgetBadgeHtml = !budgetImpact.hasBudget ? '' : (
+            const budgetBadgeHtml = budgetImpact.excludedAsStoreRestock
+                ? `<div class="mt-2 p-2 rounded bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-800 dark:text-blue-200">
+                       <i class="fas fa-warehouse mr-1"></i> Central Store Restock PO — does not charge any department budget (departments are charged when issuing from Store).
+                   </div>`
+                : (!budgetImpact.hasBudget ? '' : (
                 budgetImpact.wouldExceed
                     ? `<div class="mt-2 p-2 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-700 text-[11px] text-rose-800 dark:text-rose-200 font-semibold">
                            <i class="fas fa-exclamation-triangle mr-1"></i> OVER BUDGET (${escapeHtml(budgetImpact.period)}): Exceeds monthly budget by <strong>${money(budgetImpact.exceededBy)}</strong> (${budgetImpact.usagePctAfter}% used).
@@ -5004,7 +5078,7 @@ export function renderApprovals(requests) {
                     : `<div class="mt-2 p-2 rounded bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-200">
                            <i class="fas fa-wallet mr-1"></i> Budget (${escapeHtml(budgetImpact.period)}): <strong>${money(budgetImpact.remainingAfter)}</strong> remaining after approval (${budgetImpact.usagePctAfter}% used).
                        </div>`
-            );
+            ));
             const taxBadge = Number(req.taxRate || 0) > 0
                 ? `<span class="ml-1.5 text-[11px] font-normal text-gray-500 dark:text-gray-400">(${req.taxIncluded ? 'prices incl. ' : 'incl. +'}${Number(req.taxRate)}% ${escapeHtml(req.taxLabel || 'VAT')})</span>`
                 : '';

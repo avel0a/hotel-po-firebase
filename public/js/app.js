@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.16.2';
-import { doc, getDoc } from './firebase.js?v=3.16.2';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.16.2';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.17.0';
+import { doc, getDoc } from './firebase.js?v=3.17.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.17.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -30,7 +30,7 @@ import {
     renderNotificationBell, updateSidebarBadges, toggleNotificationDropdown,
     openSidebarDrawer, closeSidebarDrawer, setSidebarCollapsed,
     renderStoreOperations
-} from './ui.js?v=3.16.2';
+} from './ui.js?v=3.17.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -50,8 +50,8 @@ import {
     handleExecuteRestore, handleCancelRestore,
     handleSaveVendor, handleEditVendor, handleDeleteVendor,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.16.2';
-import { initializeFirebase } from './auth.js?v=3.16.2';
+} from './actions.js?v=3.17.0';
+import { initializeFirebase } from './auth.js?v=3.17.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -404,6 +404,8 @@ document.addEventListener('DOMContentLoaded', () => {
             updateTotalCost();
         });
     }
+    const reqForDeptUseCb = document.getElementById('req-for-dept-use');
+    if (reqForDeptUseCb) reqForDeptUseCb.addEventListener('change', updateTotalCost);
     const reqTaxRateInput = document.getElementById('req-tax-rate');
     if (reqTaxRateInput) reqTaxRateInput.addEventListener('input', updateTotalCost);
     const reqDiscountInput = document.getElementById('req-discount');

@@ -1,9 +1,9 @@
-# Hotel Purchase Order & Inventory System — Handover Document (`v3.16.2`)
+# Hotel Purchase Order & Inventory System — Handover Document (`v3.17.0`)
 
 **Project Name:** Hotel PO System  
 **Firebase Project ID:** `purchase-70a3f`  
 **Live Production URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Latest Release Version:** `v3.16.2` (Web + Android APK `Hotel-PO-System-v3.16.2.apk`)
+**Latest Release Version:** `v3.17.0` (Web + Android APK `Hotel-PO-System-v3.17.0.apk`)
 
 ---
 
@@ -33,7 +33,7 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 
 ---
 
-## 3. Daily Operational Highlights (`v3.16.2`)
+## 3. Daily Operational Highlights (`v3.17.0`)
 
 ### Accessible Collapsible Navigation
 * Desktop screens (`>= 1024px`) keep the navy hotel sidebar docked on the left with a Collapse/Expand icon-rail toggle (`<` button in the sidebar header).
@@ -52,13 +52,13 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * Administrators open **Settings & Roles -> System Backup & Recovery** to download password-protected **AES-256-GCM encrypted `.json`** full database snapshots or optionally push encrypted backups to Cloudinary (unencrypted cloud uploads are blocked by policy in `backup.js`).
 
 ### Android APK Mobile Bridge
-* Official signed APK: `releases/Hotel-PO-System-v3.16.2.apk` (`versionCode 31602`).
+* Official signed APK: `releases/Hotel-PO-System-v3.17.0.apk` (`versionCode 31700`).
 * Supports permanent release signing via gitignored `android/key.properties` (`android/key.properties.example` included).
 * Uses `window.AndroidFileBridge` in `config.js` (`saveBlobFile`, `saveJsPdfDocument`) so PDFs (POs, GRNs, Reports), CSVs, and encrypted JSON backups save directly via Android Downloads/Files.
 
 ### Plain-English Payment Terms & Multi-Level RBAC Settings (`v3.9.0`)
 * Supplier & PO Payment Terms use clear hotel options (`Cash on Delivery`, `Advance Payment`, `50% Advance / 50% on Delivery`, `Pay Within 7/15/30 Days`, `Monthly Credit (End of Month)`, `Bank Transfer on Invoice`, `Petty Cash Reimbursement`) without `Net X` jargon, while normalizing legacy records seamlessly.
-* **Settings & Roles -> Role & Classified Permissions Control** organizes **22 granular permissions** across **6 operational domains** and **5 privilege tiers** (`Basic`, `Operational`, `Supervisory`, `Executive`, `Critical`) with category filters, search, and per-category toggle controls.
+* **Settings & Roles -> Role & Classified Permissions Control** organizes **30 granular permissions** across **6 operational domains** and **5 privilege tiers** (`Basic`, `Operational`, `Supervisory`, `Executive`, `Critical`) with category descriptions, risk-level filter pills, sticky headers/column, live role counts, search, `UI + DB` / `UI` scope badges, and per-category toggle controls.
 
 ---
 
@@ -81,6 +81,10 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
   ```
 
 ---
+
+### Store Restock Budget Isolation & 30 Classified Permissions (`v3.17.0`)
+* **Central Store Restock vs Department Budgets:** Restock POs (`isRestockOrder: true`, `forDepartmentUse: false`, or `department: 'Store'`) are now normalized to `department: 'Store'` (with `requestedByDepartment` recorded for audit) and excluded from operating department budgets by default (`budgetExcludeStoreRestock: true`, adjustable in **Settings**). Departments are charged when they **requisition from Store** or receive a **Direct Dept PO** (`forDepartmentUse: true`), eliminating accidental budget hits and double-counting.
+* **30 Classified, Fully Enforced Permissions:** Separated `submit_on_behalf_dept`, `upload_attachments`, `view_all_low_stock`, `manage_rtv`, `archive_requests`, `manage_departments`, and `manage_roles_permissions` into dedicated controls across UI, `actions.js`, and `firestore.rules`, backed by an upgraded matrix with static color icons, risk-level filter pills, sticky headers/column, live `X/Y` counters, and `UI + DB` / `UI` scope badges. *(Admins should click **Save Permissions** once in **Settings** after upgrade to persist the 30-permission matrix explicitly in Firestore.)*
 
 ### Over-Purchase Approval Loop Fix & Direct Order (`v3.16.2`)
 * When GM clicks **Approve & Place Order** on an `Amendment Pending` (over-purchase / quote) PO that already has vendor & delivery date, it promotes the new approved baseline, clears the over-purchase flag, and moves straight to **`Ordered`** so Storekeeper can receive it without bouncing back to **Place Order**. Any older stuck POs already in `Approved` with `amendmentApprovedAt` set also break out of the loop automatically.
@@ -129,4 +133,4 @@ The **Hotel PO System** digitalizes internal **Store Requisitions**, external **
 * **Inclusive 15% VAT Toggle:** Unmarked by default on POs (= item prices **include 15% VAT** without adding extra 15% on top); marking the checkbox adds `+15% VAT` on top.
 * **Department Privacy & Monthly Dashboard Reset:** Notifications stay strictly scoped to their target user/role (zero `'All'` leak); normal users see only their own department's Low Stock count/modal and a Dashboard that resets automatically on the 1st of every month.
 
-*Handover document updated to v3.16.2 for Abel Amare — Hotel PO System (`purchase-70a3f`).*
+*Handover document updated to v3.17.0 for Abel Amare — Hotel PO System (`purchase-70a3f`).*

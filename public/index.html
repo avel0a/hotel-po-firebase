@@ -60,7 +60,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.16.2">
+    <link rel="stylesheet" href="/css/styles.css?v=3.17.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -1039,6 +1039,10 @@
                                             Include internal Store Requisitions in monthly Department Budgets (uncheck to track Purchase Orders only)
                                         </label>
                                         <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
+                                            <input type="checkbox" id="setting-budget-exclude-restock" class="rounded text-hotel-accent focus:ring-hotel-accent" checked>
+                                            Exclude Central Store Restock POs from Department Budgets (recommended — prevents double-counting; depts are charged when issuing from Store)
+                                        </label>
+                                        <label class="inline-flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer">
                                             <input type="checkbox" id="setting-budget-carryover" class="rounded text-hotel-accent focus:ring-hotel-accent">
                                             Enable monthly Budget Carryover (roll positive unspent balances from prior month when applying carryover)
                                         </label>
@@ -1050,9 +1054,9 @@
                             </form>
                         </div>
 
-                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 requires-role" data-permission="manage_settings">
+                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
                             <!-- Departments Management Card (5 columns) -->
-                            <div class="lg:col-span-5 min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 flex flex-col">
+                            <div class="lg:col-span-5 min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col" data-permission="manage_departments">
                                 <div class="flex items-center justify-between mb-2">
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                                         <i class="fas fa-building mr-2 text-hotel-accent"></i> Hotel Departments
@@ -1079,7 +1083,7 @@
                             </div>
 
                             <!-- Access Tier Guide & Role Overview Card (7 columns) -->
-                            <div class="lg:col-span-7 min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 flex flex-col justify-between gap-4">
+                            <div class="lg:col-span-7 min-w-0 bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col justify-between gap-4" data-permission="manage_roles_permissions,manage_settings">
                                 <div>
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                                         <i class="fas fa-layer-group mr-2 text-hotel-accent"></i> Privilege Levels &amp; Role Access Overview
@@ -1115,28 +1119,32 @@
                         </div>
 
                         <!-- Full-Width Classified Role Permissions Matrix Card -->
-                        <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col" data-permission="manage_settings">
+                        <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col" data-permission="manage_roles_permissions">
                             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
                                 <div>
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                                         <i class="fas fa-user-shield mr-2 text-purple-600"></i> Role &amp; Classified Permissions Control
                                     </h3>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Filter by operational category or search below. Click Save Permissions to enforce changes across all staff and Firestore rules.</p>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Filter by operational category, privilege tier, or keyword. Every checkbox is actively enforced (<strong>UI + DB</strong> = interface &amp; Firestore rules, <strong>UI</strong> = workflow scope). Click Save Permissions to apply live.</p>
                                 </div>
-                                <div class="w-full lg:w-64">
-                                    <input type="text" id="perm-search-input" placeholder="Search capabilities or levels..." class="w-full p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent">
+                                <div class="w-full lg:w-72 flex flex-col gap-1">
+                                    <input type="text" id="perm-search-input" placeholder="Search capabilities, IDs, or levels..." class="w-full p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent">
+                                    <span id="perm-visible-count" class="text-[10px] text-right font-semibold text-gray-500 dark:text-gray-400"></span>
                                 </div>
                             </div>
 
-                            <!-- Category Filter Tabs -->
-                            <div id="perm-category-tabs" class="flex flex-wrap gap-1.5 mb-4"></div>
+                            <!-- Category Filter Tabs & Risk Level Filter -->
+                            <div class="space-y-2 mb-4">
+                                <div id="perm-category-tabs" class="flex flex-wrap gap-1.5"></div>
+                                <div id="perm-level-filters" class="flex flex-wrap items-center gap-1.5 text-[11px]"></div>
+                            </div>
 
                             <form id="permissions-matrix-form" class="flex-1 flex flex-col">
-                                <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 mb-4 flex-1">
-                                    <table class="min-w-[820px] w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
-                                        <thead class="bg-gray-50 dark:bg-gray-750">
+                                <div class="overflow-auto max-h-[68vh] rounded-lg border border-gray-200 dark:border-gray-700 mb-4 flex-1">
+                                    <table class="min-w-[880px] w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                                        <thead class="bg-gray-50 dark:bg-gray-750 sticky top-0 z-20 shadow-sm">
                                             <tr>
-                                                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Capability, Category &amp; Level</th>
+                                                <th class="sticky left-0 z-30 bg-gray-50 dark:bg-gray-750 px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">Capability, Category &amp; Level</th>
                                                 <th class="px-2 py-3 text-center text-xs font-semibold text-gray-600 dark:text-gray-300 uppercase tracking-wider">User <span id="perm-count-User" class="block text-[10px] font-normal text-gray-400"></span></th>
                                                 <th class="px-2 py-3 text-center text-xs font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider">Purchasing <span id="perm-count-Purchasing" class="block text-[10px] font-normal text-amber-600/80"></span></th>
                                                 <th class="px-2 py-3 text-center text-xs font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">Storekeeper <span id="perm-count-Storekeeper" class="block text-[10px] font-normal text-emerald-600/80"></span></th>
@@ -1237,7 +1245,7 @@
                         </div>
 
                         <!-- Request Archival Tool -->
-                        <div id="archival-tool-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role" data-permission="manage_settings">
+                        <div id="archival-tool-card" class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role" data-permission="archive_requests">
                             <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                                 <div>
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
@@ -1457,6 +1465,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.16.2"></script>
+    <script type="module" src="/js/app.js?v=3.17.0"></script>
 </body>
 </html>

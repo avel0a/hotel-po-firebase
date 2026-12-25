@@ -616,103 +616,123 @@ export const PRIORITIES = ['Normal', 'High', 'Urgent'];
 
 /** Classified permission categories displayed in Settings -> Role & Permissions Control */
 export const PERMISSION_CATEGORIES = [
-    { id: 'requests', label: 'Requests & Visibility', icon: 'fa-file-alt', color: 'blue' },
-    { id: 'approvals', label: 'Approvals & Escalations', icon: 'fa-check-double', color: 'amber' },
-    { id: 'purchasing', label: 'Purchasing & Suppliers', icon: 'fa-shopping-cart', color: 'purple' },
-    { id: 'inventory', label: 'Store & Warehouse Operations', icon: 'fa-boxes', color: 'emerald' },
-    { id: 'finance', label: 'Budgets, Finance & Reports', icon: 'fa-chart-line', color: 'teal' },
-    { id: 'admin', label: 'System & Security Controls', icon: 'fa-shield-alt', color: 'rose' }
+    { id: 'requests', label: 'Requests & Visibility', desc: 'Submitting Store Requisitions, Purchase Orders, cross-department requests & queue visibility.', icon: 'fa-file-alt', color: 'blue' },
+    { id: 'approvals', label: 'Approvals & Escalations', desc: 'Multi-level sign-off for Store Requisitions, external POs, over-purchases & cash-shortage consents.', icon: 'fa-check-double', color: 'amber' },
+    { id: 'purchasing', label: 'Purchasing & Suppliers', desc: 'Vendor directory management, placing POs, multi-vendor quoting & document attachments.', icon: 'fa-shopping-cart', color: 'purple' },
+    { id: 'inventory', label: 'Store & Warehouse Operations', desc: 'Central Store stock IN/OUT, low-stock visibility, RTV credit notes, stocktakes & SKU deletions.', icon: 'fa-boxes', color: 'emerald' },
+    { id: 'finance', label: 'Budgets, Finance & Reports', desc: 'Department monthly budgets, AP supplier payments, executive reporting & exports.', icon: 'fa-chart-line', color: 'teal' },
+    { id: 'admin', label: 'System & Security Controls', desc: 'Request archival, audit trails, staff provisioning, departments, RBAC matrix & AES-256 backups.', icon: 'fa-shield-alt', color: 'rose' }
 ];
+
+/** Ordered privilege tiers for filtering and badge styling */
+export const PERMISSION_LEVELS = ['Basic', 'Operational', 'Supervisory', 'Executive', 'Critical'];
 
 /** Maps newly added granular permissions to legacy parent keys for backwards-compatible Firestore matrices */
 export const LEGACY_PERMISSION_FALLBACK = {
+    submit_on_behalf_dept: null,
     cancel_any_request: null,
     override_qty_consent: 'approve_requests',
     place_purchase_orders: null,
     view_vendors: 'manage_vendors',
+    upload_attachments: null,
+    view_all_low_stock: null,
     issue_store_stock: 'manage_inventory',
     receive_po_goods: 'manage_inventory',
+    manage_rtv: 'receive_po_goods',
     adjust_inventory_stock: 'manage_inventory',
     delete_inventory_items: 'manage_inventory',
     view_budgets: 'manage_budgets',
     manage_payments: 'manage_budgets',
     export_reports: 'view_reports',
     view_audit_logs: 'manage_inventory',
+    archive_requests: null,
+    manage_departments: 'manage_settings',
+    manage_roles_permissions: 'manage_settings',
     manage_backups: null
 };
 
-/** Configurable multi-level permissions classified by domain */
+/** Configurable multi-level permissions classified by domain (every key enforced in UI & rules) */
 export const AVAILABLE_PERMISSIONS = [
     // Category 1: Requests & Visibility
-    { id: 'create_request', category: 'requests', level: 'Basic', label: 'Create Requests & Requisitions', desc: 'Submit new Store Requisitions, Purchase Orders, and Low-Stock restock orders' },
-    { id: 'view_all_requests', category: 'requests', level: 'Operational', label: 'View All Hotel Requests', desc: 'Read requests and PO pipelines across all hotel departments' },
-    { id: 'cancel_any_request', category: 'requests', level: 'Supervisory', label: 'Cancel Pending / Shortage POs (Any Dept)', desc: 'Withdraw Pending requests or cancel Qty Consent Pending POs across departments' },
+    { id: 'create_request', category: 'requests', level: 'Basic', scope: 'UI + DB', label: 'Create Requests & Requisitions', desc: 'Submit new Store Requisitions, Purchase Orders, and Low-Stock restock orders' },
+    { id: 'view_all_requests', category: 'requests', level: 'Operational', scope: 'UI + DB', label: 'View All Hotel Requests', desc: 'Read requests and PO pipelines across all hotel departments' },
+    { id: 'submit_on_behalf_dept', category: 'requests', level: 'Supervisory', scope: 'UI', label: 'Order / Request on Behalf of Any Dept', desc: 'Select another target department (e.g. Storekeeper ordering directly for Kitchen so Kitchen budget is charged)' },
+    { id: 'cancel_any_request', category: 'requests', level: 'Supervisory', scope: 'UI + DB', label: 'Cancel Pending / Shortage POs (Any Dept)', desc: 'Withdraw Pending requests or cancel Qty Consent Pending POs across departments' },
 
     // Category 2: Approvals & Escalations
-    { id: 'approve_requisitions', category: 'approvals', level: 'Supervisory', label: 'Approve Store Requisitions (Flow A)', desc: 'Approve, reject, or pin out individual items on internal warehouse Store Requisitions' },
-    { id: 'approve_requests', category: 'approvals', level: 'Executive', label: 'Approve Purchase Orders & Amendments (Flow B)', desc: 'Approve/reject external Purchase Orders, pin out items, and sign off Amendment Pending quotes' },
-    { id: 'override_qty_consent', category: 'approvals', level: 'Executive', label: 'Override Cash-Shortage Partial Qty Consent', desc: 'Accept, hold, or cancel Qty Consent Pending partial purchases on behalf of departments' },
+    { id: 'approve_requisitions', category: 'approvals', level: 'Supervisory', scope: 'UI + DB', label: 'Approve Store Requisitions (Flow A)', desc: 'Approve, reject, or pin out individual items on internal warehouse Store Requisitions' },
+    { id: 'approve_requests', category: 'approvals', level: 'Executive', scope: 'UI + DB', label: 'Approve Purchase Orders & Amendments (Flow B)', desc: 'Approve/reject external POs, pin out items, and approve/order Amendment Pending quotes' },
+    { id: 'override_qty_consent', category: 'approvals', level: 'Executive', scope: 'UI + DB', label: 'Override Cash-Shortage Partial Qty Consent', desc: 'Accept, hold, or cancel Qty Consent Pending partial purchases on behalf of departments' },
 
     // Category 3: Purchasing & Suppliers
-    { id: 'place_purchase_orders', category: 'purchasing', level: 'Operational', label: 'Place POs, Quote Prices & Assign Multi-Vendors', desc: 'Place approved POs, enter prices/VAT/discounts, assign per-item vendors, and propose partial qtys' },
-    { id: 'view_vendors', category: 'purchasing', level: 'Basic', label: 'View Vendors & Suppliers Directory', desc: 'Read supplier profiles, TIN numbers, contact details, and payment terms' },
-    { id: 'manage_vendors', category: 'purchasing', level: 'Operational', label: 'Add, Edit & Manage Vendors', desc: 'Register new suppliers and update vendor contacts, terms, or active status' },
+    { id: 'place_purchase_orders', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Place POs, Quote Prices & Assign Multi-Vendors', desc: 'Place approved POs, enter prices/VAT/discounts, assign per-item vendors, and mark unbought/partial qtys' },
+    { id: 'view_vendors', category: 'purchasing', level: 'Basic', scope: 'UI + DB', label: 'View Vendors & Suppliers Directory', desc: 'Read supplier profiles, TIN numbers, contact details, payment terms, and unpaid credit badges' },
+    { id: 'manage_vendors', category: 'purchasing', level: 'Operational', scope: 'UI + DB', label: 'Add, Edit & Manage Vendors', desc: 'Register new suppliers and update vendor contacts, terms, or active status' },
+    { id: 'upload_attachments', category: 'purchasing', level: 'Basic', scope: 'UI + DB', label: 'Upload PO Invoices, Quotes & Receipts', desc: 'Attach Cloudinary PDF/image files or verified https:// document links inside PO details' },
 
     // Category 4: Store & Warehouse Operations
-    { id: 'manage_inventory', category: 'inventory', level: 'Operational', label: 'Access Store & Edit Inventory SKUs', desc: 'Create new SKU items and edit catalog names, categories, units, prices, and minimum levels' },
-    { id: 'issue_store_stock', category: 'inventory', level: 'Operational', label: 'Issue Store Stock to Departments (OUT)', desc: 'Dispense approved Store Requisitions and perform direct store-to-department issuances' },
-    { id: 'receive_po_goods', category: 'inventory', level: 'Operational', label: 'Receive Vendor POs & Direct Dept Handover (IN)', desc: 'Receive delivered PO shipments into store, fill store stock, and direct-issue on receipt' },
-    { id: 'adjust_inventory_stock', category: 'inventory', level: 'Supervisory', label: 'Manual Stock Adjustments, Stocktake & Baseline', desc: 'Post physical stocktake variances, edit stock balances manually, and auto-baseline opening stock' },
-    { id: 'delete_inventory_items', category: 'inventory', level: 'Critical', label: 'Delete & Write-Off Inventory SKUs', desc: 'Permanently remove inventory items and record store write-off ledger movements' },
+    { id: 'view_all_low_stock', category: 'inventory', level: 'Basic', scope: 'UI', label: 'View Hotel-Wide Low Stock Alerts', desc: 'See low-stock items across the entire Central Store (otherwise restricted to own department)' },
+    { id: 'manage_inventory', category: 'inventory', level: 'Operational', scope: 'UI + DB', label: 'Access Store & Edit Inventory SKUs', desc: 'Create new SKU items and edit catalog names, categories, units, prices, and minimum levels' },
+    { id: 'issue_store_stock', category: 'inventory', level: 'Operational', scope: 'UI + DB', label: 'Issue Store Stock to Departments (OUT)', desc: 'Dispense approved Store Requisitions and perform direct store-to-department issuances' },
+    { id: 'receive_po_goods', category: 'inventory', level: 'Operational', scope: 'UI + DB', label: 'Receive Vendor POs & Direct Dept Handover (IN)', desc: 'Receive delivered PO shipments into store, fill store stock, and direct-issue on receipt' },
+    { id: 'manage_rtv', category: 'inventory', level: 'Supervisory', scope: 'UI + DB', label: 'Returns to Vendor & Credit Notes (RTV)', desc: 'Record supplier returns from Store, decrement stock, write OUT ledger entries, and generate Credit Notes' },
+    { id: 'adjust_inventory_stock', category: 'inventory', level: 'Supervisory', scope: 'UI + DB', label: 'Manual Stock Adjustments, Stocktake & Baseline', desc: 'Post physical stocktake variances, edit stock balances manually, and auto-baseline opening stock' },
+    { id: 'delete_inventory_items', category: 'inventory', level: 'Critical', scope: 'UI + DB', label: 'Delete & Write-Off Inventory SKUs', desc: 'Permanently remove inventory items and record store write-off ledger movements' },
 
     // Category 5: Budgets, Finance & Reports
-    { id: 'view_budgets', category: 'finance', level: 'Operational', label: 'View Department Budgets & Utilization', desc: 'Monitor monthly department spending caps, progress bars, and budget-vs-actual charts' },
-    { id: 'manage_budgets', category: 'finance', level: 'Executive', label: 'Set & Edit Department Budgets', desc: 'Create and update monthly department budget allocations' },
-    { id: 'manage_payments', category: 'finance', level: 'Executive', label: 'Record Supplier Payments & AP Tracking', desc: 'Log partial/full payments against supplier PO invoices and track due dates' },
-    { id: 'view_reports', category: 'finance', level: 'Operational', label: 'View Executive Procurement Reports', desc: 'Inspect filtered KPIs, period summaries, department spend, vendor breakdown, and detailed ledger' },
-    { id: 'export_reports', category: 'finance', level: 'Operational', label: 'Export PDF Reports & Excel CSVs', desc: 'Download landscape A4 executive PDF reports and formula-safe Excel/CSV spreadsheets' },
+    { id: 'view_budgets', category: 'finance', level: 'Operational', scope: 'UI + DB', label: 'View Department Budgets & Utilization', desc: 'Monitor monthly department spending caps, progress bars, and budget-vs-actual charts' },
+    { id: 'manage_budgets', category: 'finance', level: 'Executive', scope: 'UI + DB', label: 'Set, Sync & Carryover Department Budgets', desc: 'Create/update monthly budget allocations, sync annual spend rollups, and apply budget carryover' },
+    { id: 'manage_payments', category: 'finance', level: 'Executive', scope: 'UI + DB', label: 'Record Supplier Payments & Credit AP', desc: 'Log partial/full payments against PO invoices and clear unpaid/overdue credit balances' },
+    { id: 'view_reports', category: 'finance', level: 'Operational', scope: 'UI', label: 'View Executive Procurement Reports', desc: 'Inspect filtered KPIs, period summaries, department spend, vendor breakdown, and detailed ledger' },
+    { id: 'export_reports', category: 'finance', level: 'Operational', scope: 'UI', label: 'Export PDF Reports & Excel CSVs', desc: 'Download landscape A4 executive PDF reports and formula-safe Excel/CSV spreadsheets' },
 
     // Category 6: System & Security Controls
-    { id: 'view_audit_logs', category: 'admin', level: 'Supervisory', label: 'Inspect Stock Movement Audit & Reconciliation', desc: 'View immutable IN/OUT stock ledger history and reconcile system vs computed balances' },
-    { id: 'manage_users', category: 'admin', level: 'Critical', label: 'Manage Staff Accounts & Roles', desc: 'Create accounts, change user roles or departments, suspend staff, and send password resets' },
-    { id: 'manage_settings', category: 'admin', level: 'Critical', label: 'Manage Branding, Tax, Depts & Permissions', desc: 'Configure property identity, VAT rules, PO tolerance limits, hotel departments, and RBAC matrix' },
-    { id: 'manage_backups', category: 'admin', level: 'Critical', label: 'AES-256 Database Backup & Restore', desc: 'Export encrypted backups, manage Cloudinary storage settings, and execute collection restores' }
+    { id: 'view_audit_logs', category: 'admin', level: 'Supervisory', scope: 'UI + DB', label: 'Inspect Stock Movement Audit & Reconciliation', desc: 'View immutable IN/OUT stock ledger history and reconcile system vs computed balances' },
+    { id: 'archive_requests', category: 'admin', level: 'Supervisory', scope: 'UI + DB', label: 'Archive & Restore Closed Requests', desc: 'Archive or restore completed, rejected, or cancelled requests individually or in bulk batches' },
+    { id: 'manage_departments', category: 'admin', level: 'Executive', scope: 'UI + DB', label: 'Manage Hotel Departments', desc: 'Add and delete hotel departments used across requests, users, and monthly budgets' },
+    { id: 'manage_users', category: 'admin', level: 'Critical', scope: 'UI + DB', label: 'Manage Staff Accounts & Roles', desc: 'Create accounts, change user roles or departments, suspend staff, and send password resets' },
+    { id: 'manage_settings', category: 'admin', level: 'Critical', scope: 'UI + DB', label: 'Manage Hotel Identity, Tax, Cloud & Email', desc: 'Configure property branding, VAT/budget rules, PO tolerance limits, Cloudinary, and EmailJS' },
+    { id: 'manage_roles_permissions', category: 'admin', level: 'Critical', scope: 'UI + DB', label: 'Manage Role Permissions Matrix (RBAC)', desc: 'Modify which capabilities are granted or revoked for every hotel role' },
+    { id: 'manage_backups', category: 'admin', level: 'Critical', scope: 'UI + DB', label: 'AES-256 Database Backup & Restore', desc: 'Export encrypted backups, manage backup storage settings, and execute collection restores' }
 ];
 
 /** Default multi-level permissions map per role (used when not customized in Firestore) */
 export const DEFAULT_ROLE_PERMISSIONS = {
     'System Administrator': AVAILABLE_PERMISSIONS.map(p => p.id),
     'General Manager': [
-        'create_request', 'view_all_requests', 'cancel_any_request',
+        'create_request', 'view_all_requests', 'submit_on_behalf_dept', 'cancel_any_request',
         'approve_requisitions', 'approve_requests', 'override_qty_consent',
-        'view_vendors', 'manage_vendors',
+        'view_vendors', 'manage_vendors', 'upload_attachments',
+        'view_all_low_stock',
         'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
-        'view_audit_logs'
+        'view_audit_logs', 'archive_requests', 'manage_departments'
     ],
     'Finance Manager': [
-        'create_request', 'view_all_requests',
+        'create_request', 'view_all_requests', 'submit_on_behalf_dept',
         'approve_requisitions',
-        'view_vendors', 'manage_vendors',
+        'view_vendors', 'manage_vendors', 'upload_attachments',
+        'view_all_low_stock',
         'view_budgets', 'manage_budgets', 'manage_payments', 'view_reports', 'export_reports',
         'view_audit_logs'
     ],
     'Storekeeper': [
-        'create_request', 'view_all_requests',
-        'view_vendors',
-        'manage_inventory', 'issue_store_stock', 'receive_po_goods',
-        'adjust_inventory_stock', 'delete_inventory_items',
+        'create_request', 'view_all_requests', 'submit_on_behalf_dept',
+        'view_vendors', 'upload_attachments',
+        'view_all_low_stock', 'manage_inventory', 'issue_store_stock', 'receive_po_goods',
+        'manage_rtv', 'adjust_inventory_stock', 'delete_inventory_items',
         'view_audit_logs'
     ],
     'Store Keeper': [
-        'create_request', 'view_all_requests',
-        'view_vendors',
-        'manage_inventory', 'issue_store_stock', 'receive_po_goods',
-        'adjust_inventory_stock', 'delete_inventory_items',
+        'create_request', 'view_all_requests', 'submit_on_behalf_dept',
+        'view_vendors', 'upload_attachments',
+        'view_all_low_stock', 'manage_inventory', 'issue_store_stock', 'receive_po_goods',
+        'manage_rtv', 'adjust_inventory_stock', 'delete_inventory_items',
         'view_audit_logs'
     ],
     'Purchasing': [
-        'create_request', 'view_all_requests',
-        'place_purchase_orders', 'view_vendors', 'manage_vendors',
+        'create_request', 'view_all_requests', 'submit_on_behalf_dept',
+        'place_purchase_orders', 'view_vendors', 'manage_vendors', 'upload_attachments',
+        'view_all_low_stock',
         'view_reports', 'export_reports'
     ],
     'User': [
@@ -763,6 +783,7 @@ export const DEFAULT_HOTEL_SETTINGS = {
     defaultTaxRate: 0,
     priceAmendmentTolerancePct: 5,
     budgetIncludeRequisitions: true,
+    budgetExcludeStoreRestock: true,
     budgetCarryoverEnabled: false
 };
 
@@ -785,11 +806,24 @@ export function getEffectiveRequestCost(req) {
 }
 
 /**
+ * Returns true when a PO replenishes Central Store shelves (not bought directly for a department's immediate use).
+ * Central Store restock POs should not charge individual operating department budgets (departments get charged when issuing from Store).
+ */
+export function isStoreRestockPO(req) {
+    if (!req || !isPurchaseRequest(req)) return false;
+    return req.isRestockOrder === true || req.forDepartmentUse === false || req.department === 'Store';
+}
+
+/**
  * Returns whether a request counts against monthly department budgets under active hotel settings.
  */
 export function isBudgetCountableRequest(req, settings = {}) {
     if (!req || !COMMITTED_STATUSES.includes(req.status)) return false;
-    if (settings && settings.budgetIncludeRequisitions === false && !isPurchaseRequest(req)) {
+    const isPO = isPurchaseRequest(req);
+    if (settings && settings.budgetIncludeRequisitions === false && !isPO) {
+        return false;
+    }
+    if (isPO && settings && settings.budgetExcludeStoreRestock !== false && isStoreRestockPO(req)) {
         return false;
     }
     return true;
@@ -1540,10 +1574,17 @@ export function buildDuplicateRequestDraft(req = {}, { currentUserDepartment = '
  * Evaluates a request's financial impact against the department's monthly allocated budget.
  */
 export function computeBudgetImpact({ req, budgets = [], requests = [], hotelSettings = {} } = {}) {
-    if (!req || !req.department || !Array.isArray(budgets) || budgets.length === 0) {
+    if (!req || !req.department) {
         return { hasBudget: false };
     }
-    if (hotelSettings && hotelSettings.budgetIncludeRequisitions === false && !isPurchaseRequest(req)) {
+    const isPO = isPurchaseRequest(req);
+    if (isPO && hotelSettings && hotelSettings.budgetExcludeStoreRestock !== false && isStoreRestockPO(req)) {
+        return { hasBudget: false, excludedAsStoreRestock: true };
+    }
+    if (!Array.isArray(budgets) || budgets.length === 0) {
+        return { hasBudget: false };
+    }
+    if (hotelSettings && hotelSettings.budgetIncludeRequisitions === false && !isPO) {
         return { hasBudget: false };
     }
     const reqDate = req.createdAt?.toDate

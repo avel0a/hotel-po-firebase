@@ -38,6 +38,7 @@ import {
     DEFAULT_PAYMENT_TERM,
     normalizePaymentTerm,
     PERMISSION_CATEGORIES,
+    PERMISSION_LEVELS,
     AVAILABLE_PERMISSIONS,
     LEGACY_PERMISSION_FALLBACK,
     doesInventoryMatchDepartment,
@@ -84,7 +85,8 @@ import {
     resolveFactorToBaseUnit,
     getEffectiveApprovedBaselineFactor,
     promoteApprovedAmendmentItems,
-    resolvePoLineSelection
+    resolvePoLineSelection,
+    isStoreRestockPO
 } from '../public/js/config.js';
 import state, {
     rebuildMergedRequestsCache,
@@ -184,8 +186,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.16.2) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.16.2';
+// 5. Verify cache-buster consistency (?v=3.17.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.17.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -353,9 +355,12 @@ assert.equal(getEffectiveRequestCost({ totalCost: 1000, actualTotalCost: 1250 })
 assert.equal(getEffectiveRequestCost({ totalCost: 850 }), 850);
 const sampleReq = { status: 'Approved', requestType: 'Requisition', department: 'Kitchen', totalCost: 500 };
 const samplePo = { status: 'Ordered', requestType: 'Purchase Order', department: 'Store', totalCost: 1500 };
+const sampleDirectPo = { status: 'Ordered', requestType: 'Purchase Order', department: 'Kitchen', forDepartmentUse: true, totalCost: 1500 };
 assert.equal(isBudgetCountableRequest(sampleReq, { budgetIncludeRequisitions: true }), true);
 assert.equal(isBudgetCountableRequest(sampleReq, { budgetIncludeRequisitions: false }), false);
-assert.equal(isBudgetCountableRequest(samplePo, { budgetIncludeRequisitions: false }), true);
+assert.equal(isBudgetCountableRequest(samplePo, { budgetIncludeRequisitions: false }), false);
+assert.equal(isBudgetCountableRequest(samplePo, { budgetIncludeRequisitions: false, budgetExcludeStoreRestock: false }), true);
+assert.equal(isBudgetCountableRequest(sampleDirectPo, { budgetIncludeRequisitions: false }), true);
 
 // PO Amendment tolerance & budget overrun escalation checks
 const savingsAmend = evaluatePriceAmendment({ originalTotal: 1000, amendedTotal: 900, tolerancePct: 5 });
@@ -705,7 +710,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.16.2`), 'sw.js cache version must match 3.16.2');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.17.0`), 'sw.js cache version must match 3.17.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1070,6 +1075,65 @@ assert.equal(reorderedMore.lineEval.deltaBaseQty, 12);
 assert.ok(actionsSrc.includes('promoteApprovedAmendmentItems(') && actionsSrc.includes("const finalStatus = readyToOrderDirectly ? 'Ordered' : newStatus;"), 'GM approval of quoted Amendment Pending PO must re-baseline and transition straight to Ordered');
 assert.ok(uiSrc.includes('Approve & Place Order'), 'Approvals card must label quoted Amendment Pending PO approval clearly');
 assert.ok(rulesSrc.includes("resource.data.status == 'Amendment Pending' && request.resource.data.status == 'Ordered'"), 'firestore.rules must allow GM to move Amendment Pending straight to Ordered');
+
+// v3.17.0 Central Store Restock Budget Isolation & 30 Classified Functional Permissions
+assert.equal(isStoreRestockPO({ requestType: 'Purchase Order', department: 'Store', isRestockOrder: true }), true);
+assert.equal(isStoreRestockPO({ requestType: 'Purchase Order', department: 'Kitchen', forDepartmentUse: false }), true);
+assert.equal(isStoreRestockPO({ requestType: 'Purchase Order', department: 'Kitchen', forDepartmentUse: true, isRestockOrder: false }), false);
+assert.equal(isStoreRestockPO({ requestType: 'Requisition', department: 'Store', isRestockOrder: true }), false);
+
+const restockImpact = computeBudgetImpact({
+    req: { id: 'po_restock', requestType: 'Purchase Order', department: 'Kitchen', forDepartmentUse: false, totalCost: 5000, createdAt: new Date(2026, 11, 20) },
+    budgets: [{ department: 'Kitchen', month: '2026-12', amount: 10000 }],
+    requests: [],
+    hotelSettings: { budgetExcludeStoreRestock: true }
+});
+assert.deepEqual(restockImpact, { hasBudget: false, excludedAsStoreRestock: true });
+
+const restockCountedImpact = computeBudgetImpact({
+    req: { id: 'po_restock', requestType: 'Purchase Order', department: 'Kitchen', forDepartmentUse: false, totalCost: 5000, createdAt: new Date(2026, 11, 20) },
+    budgets: [{ department: 'Kitchen', month: '2026-12', amount: 10000 }],
+    requests: [],
+    hotelSettings: { budgetExcludeStoreRestock: false }
+});
+assert.equal(restockCountedImpact.hasBudget, true);
+assert.equal(restockCountedImpact.remainingAfter, 5000);
+
+assert.equal(PERMISSION_LEVELS.length, 5);
+assert.deepEqual(PERMISSION_LEVELS, ['Basic', 'Operational', 'Supervisory', 'Executive', 'Critical']);
+assert.equal(AVAILABLE_PERMISSIONS.length, 30, 'Expected 30 classified functional permissions');
+for (const p of AVAILABLE_PERMISSIONS) {
+    assert.ok(p.scope === 'UI + DB' || p.scope === 'UI', `Permission ${p.id} must define valid scope`);
+}
+const newPermIds = [
+    'submit_on_behalf_dept',
+    'upload_attachments',
+    'view_all_low_stock',
+    'manage_rtv',
+    'archive_requests',
+    'manage_departments',
+    'manage_roles_permissions'
+];
+for (const pid of newPermIds) {
+    assert.ok(AVAILABLE_PERMISSIONS.some(p => p.id === pid), `Missing v3.17.0 permission ${pid}`);
+    assert.ok(DEFAULT_ROLE_PERMISSIONS['System Administrator'].includes(pid), `Admin must hold ${pid}`);
+}
+for (const dbPerm of ['manage_rtv', 'upload_attachments', 'archive_requests', 'manage_departments', 'manage_roles_permissions']) {
+    assert.ok(rulesSrc.includes(`'${dbPerm}'`), `firestore.rules must enforce ${dbPerm}`);
+}
+assert.ok(uiSrc.includes('perm-level-filters') && uiSrc.includes('catIconClasses') && uiSrc.includes('excludedAsStoreRestock'), 'ui.js must include classified matrix filters, static icons & restock budget badge');
+assert.ok(indexHtml.includes('id="setting-budget-exclude-restock"') && indexHtml.includes('id="perm-visible-count"'), 'index.html must include restock budget setting & permissions visible count');
+assert.ok(
+    actionsSrc.includes('budgetExcludeStoreRestock') &&
+    actionsSrc.includes('requestedByDepartment') &&
+    actionsSrc.includes("'manage_rtv'") &&
+    actionsSrc.includes("'upload_attachments'") &&
+    actionsSrc.includes("'archive_requests'") &&
+    actionsSrc.includes("'manage_departments'") &&
+    actionsSrc.includes("'manage_roles_permissions'"),
+    'actions.js must enforce restock normalization & all newly separated permissions'
+);
+
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 assert.equal(pkgJson.scripts.test, 'node --experimental-vm-modules tests/verify.mjs');
-console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival & EmailJS checks passed');
+console.log('✓ Unit/Price, Date/Cancel, Spark Guard, Hardening, Budget Rollup, Clone, SW, AP Tracker, RTV, Cloudinary, PO#, Carryover, Replenish, Archival, EmailJS, Restock Budget & 30-Perm RBAC checks passed');

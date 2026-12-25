@@ -208,21 +208,18 @@ service cloud.firestore {
         (isPO &&
          resource.data.status in ['Partially Received', 'Received', 'Partially Issued', 'Issued'] &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'creditNoteTotal', 'rtvHistory', 'paymentStatus']) &&
-         checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) &&
+         checkPermIn(hasMatrix, sysList, roleList, role, 'manage_rtv', 'receive_po_goods', ['Storekeeper']) &&
          request.resource.data.get('creditNoteTotal', 0) is number &&
          request.resource.data.get('creditNoteTotal', 0) >= 0 &&
          invImmutableOk) ||
         (isPO &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attachments']) &&
          request.resource.data.get('attachments', []) is list &&
-         (checkPermIn(hasMatrix, sysList, roleList, role, 'place_purchase_orders', '', ['Purchasing']) ||
-          checkPermIn(hasMatrix, sysList, roleList, role, 'receive_po_goods', 'manage_inventory', ['Storekeeper']) ||
-          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_payments', 'manage_budgets', ['General Manager', 'Finance Manager']) ||
-          checkPermIn(hasMatrix, sysList, roleList, role, 'manage_settings', '', []))) ||
+         checkPermIn(hasMatrix, sysList, roleList, role, 'upload_attachments', '', ['Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager'])) ||
         (resource.data.status in ['Issued', 'Received', 'Rejected', 'Cancelled'] &&
          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'archivedAt', 'archivedBy', 'archivedByEmail']) &&
          request.resource.data.get('archived', false) is bool &&
-         (isAdminOrGM() || checkPermIn(hasMatrix, sysList, roleList, role, 'manage_settings', '', [])));
+         checkPermIn(hasMatrix, sysList, roleList, role, 'archive_requests', '', ['General Manager']));
     }
 
     // users:
@@ -332,10 +329,10 @@ service cloud.firestore {
       );
     }
 
-    // departments & settings: readable by active users, writable by settings managers
+    // departments & settings: readable by active users, writable by granular settings/dept/RBAC managers
     match /departments/{deptId} {
       allow read: if isActiveUser();
-      allow write: if isActiveUser() && hasPerm('manage_settings', false);
+      allow write: if isActiveUser() && (isAdminRole() || hasGranularPerm('manage_departments', 'manage_settings', []));
     }
 
     // vendors: approved supplier directory
@@ -347,7 +344,13 @@ service cloud.firestore {
 
     match /settings/{settingId} {
       allow read: if isAdmin() || (isActiveUser() && settingId != 'backup');
-      allow write: if isAdmin() || (isActiveUser() && hasPerm('manage_settings', false) && settingId != 'backup');
+      allow write: if isAdmin() || (
+        isActiveUser() &&
+        settingId != 'backup' &&
+        (settingId == 'permissions'
+          ? hasGranularPerm('manage_roles_permissions', 'manage_settings', [])
+          : hasPerm('manage_settings', false))
+      );
     }
 
     // counters: monotonic sequential PO/Requisition number counters (no resets, no decrements, no deletes)

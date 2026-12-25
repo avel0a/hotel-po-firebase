@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.16.2';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.17.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -24,7 +24,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.16.2';
+} from './config.js?v=3.17.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -32,7 +32,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.16.2';
+} from './firebase.js?v=3.17.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -52,14 +52,14 @@ import {
     renderRestorePreview, updateAdminBackupReminder,
     renderVendorsTable, showVendorModal, hideVendorModal,
     showStocktakeModal, hideStocktakeModal
-} from './ui.js?v=3.16.2';
+} from './ui.js?v=3.17.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.16.2';
+} from './backup.js?v=3.17.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -402,13 +402,12 @@ export async function handleRequestFormSubmit(e) {
         return;
     }
     const reqTypeInput = document.querySelector('input[name="req-type"]:checked');
-    let department = document.getElementById('req-department').value;
-    if (!department) {
-        department = state.userDepartment || 'Other';
-    }
-    const requestType = reqTypeInput ? reqTypeInput.value : (department === 'Store' || department === 'Purchasing' ? 'Purchase Order' : 'Requisition');
+    const submittedDept = document.getElementById('req-department').value || state.userDepartment || 'Other';
+    const requestType = reqTypeInput ? reqTypeInput.value : (submittedDept === 'Store' || submittedDept === 'Purchasing' ? 'Purchase Order' : 'Requisition');
     const isRequisition = requestType === 'Requisition' || requestType === 'requisition';
     const forDepartmentUse = isRequisition ? true : Boolean(document.getElementById('req-for-dept-use')?.checked);
+    const isRestockOrder = !isRequisition && !forDepartmentUse;
+    const department = isRestockOrder ? 'Store' : submittedDept;
 
     const items = Array.from(document.querySelectorAll('#items-container .item-row')).map(row => {
         const name = (row.querySelector('.item-name')?.value || '').trim();
@@ -546,7 +545,8 @@ export async function handleRequestFormSubmit(e) {
     const newRequest = {
         requestType,
         forDepartmentUse,
-        isRestockOrder: !isRequisition && !forDepartmentUse,
+        isRestockOrder,
+        requestedByDepartment: state.userDepartment || submittedDept,
         department, priority, requiredBy, notes, items: sanitizedItems,
         hasUnquotedItems,
         unquotedItemCount,
@@ -3587,8 +3587,8 @@ export async function handleRecordPaymentSubmit(e) {
  */
 export async function handleReturnToVendorSubmit(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'receive_po_goods') && !hasPermission(state.userRole, 'manage_inventory')) {
-        showNotification("You don't have permission to record vendor returns.", true);
+    if (!hasPermission(state.userRole, 'manage_rtv')) {
+        showNotification("You don't have permission to record vendor returns (RTV).", true);
         return;
     }
     const reqId = document.getElementById('rtv-req-id')?.value;
@@ -3741,6 +3741,10 @@ export function downloadRtvPdf(reqId) {
  */
 export async function handleAddAttachmentSubmit(e) {
     e.preventDefault();
+    if (!hasPermission(state.userRole, 'upload_attachments')) {
+        showNotification("You don't have permission to upload PO attachments.", true);
+        return;
+    }
     const reqId = document.getElementById('attach-req-id')?.value;
     const mode = document.getElementById('attach-mode')?.value || 'link';
     const label = (document.getElementById('attach-label')?.value || '').trim();
@@ -4007,6 +4011,7 @@ export async function handleSaveHotelSettings(e) {
     const priceToleranceRaw = document.getElementById('setting-price-tolerance')?.value;
     const priceAmendmentTolerancePct = Math.max(0, Math.min(100, priceToleranceRaw === '' || priceToleranceRaw === undefined ? 5 : (parseFloat(priceToleranceRaw) || 0)));
     const budgetIncludeRequisitions = document.getElementById('setting-budget-reqs')?.checked !== false;
+    const budgetExcludeStoreRestock = document.getElementById('setting-budget-exclude-restock')?.checked !== false;
     const budgetCarryoverEnabled = document.getElementById('setting-budget-carryover')?.checked === true;
 
     if (!hotelName || !currency) {
@@ -4024,13 +4029,14 @@ export async function handleSaveHotelSettings(e) {
             defaultTaxRate,
             priceAmendmentTolerancePct,
             budgetIncludeRequisitions,
+            budgetExcludeStoreRestock,
             budgetCarryoverEnabled,
             footerNote: footerNote || DEFAULT_HOTEL_SETTINGS.footerNote,
             updatedAt: serverTimestamp(),
             updatedBy: state.userId || 'admin'
         };
         await setDoc(doc(state.db, 'settings', 'general'), payload, { merge: true });
-        state.hotelSettings = { ...DEFAULT_HOTEL_SETTINGS, hotelName, currency, hotelAddress, taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetCarryoverEnabled, footerNote: payload.footerNote };
+        state.hotelSettings = { ...DEFAULT_HOTEL_SETTINGS, hotelName, currency, hotelAddress, taxLabel, defaultTaxRate, priceAmendmentTolerancePct, budgetIncludeRequisitions, budgetExcludeStoreRestock, budgetCarryoverEnabled, footerNote: payload.footerNote };
         applyHotelBranding();
         syncReqTypeUI();
         renderBudgets(state.budgetsCache, state.allRequestsCache);
@@ -4316,9 +4322,8 @@ export async function handleGenerateReplenishmentPO() {
  * Archives or restores a single terminal request (Issued, Received, Rejected, Cancelled).
  */
 export async function handleToggleArchiveRequest(reqId, shouldArchive) {
-    const canArchive = hasPermission(state.userRole, 'manage_settings') || ['System Administrator', 'General Manager'].includes(normalizeRole(state.userRole));
-    if (!canArchive) {
-        showNotification("Only General Managers or Administrators can archive requests.", true);
+    if (!hasPermission(state.userRole, 'archive_requests')) {
+        showNotification("You don't have permission to archive or restore requests.", true);
         return;
     }
     const existing = (state.allRequestsCache || []).find(r => r.id === reqId);
@@ -4352,9 +4357,8 @@ export async function handleToggleArchiveRequest(reqId, shouldArchive) {
  * Bulk-archives up to 100 terminal requests created on or before the selected cutoff date (Spark-safe).
  */
 export async function handleBulkArchiveRequests() {
-    const canArchive = hasPermission(state.userRole, 'manage_settings') || ['System Administrator', 'General Manager'].includes(normalizeRole(state.userRole));
-    if (!canArchive) {
-        showNotification("Only General Managers or Administrators can archive requests.", true);
+    if (!hasPermission(state.userRole, 'archive_requests')) {
+        showNotification("You don't have permission to archive closed requests.", true);
         return;
     }
     const cutoffStr = document.getElementById('archive-cutoff-date')?.value || '';
@@ -4409,8 +4413,8 @@ export async function handleBulkArchiveRequests() {
  */
 export async function handleAddDepartment(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_settings')) {
-        showNotification("You do not have permission to manage hotel settings.", true);
+    if (!hasPermission(state.userRole, 'manage_departments')) {
+        showNotification("You do not have permission to manage hotel departments.", true);
         return;
     }
 
@@ -4451,7 +4455,7 @@ export async function handleAddDepartment(e) {
  * Deletes a department from Firestore after user confirmation.
  */
 export async function handleDeleteDepartment(deptName) {
-    if (!hasPermission(state.userRole, 'manage_settings')) {
+    if (!hasPermission(state.userRole, 'manage_departments')) {
         showNotification("You do not have permission to delete departments.", true);
         return;
     }
@@ -4483,7 +4487,7 @@ export async function handleDeleteDepartment(deptName) {
  */
 export async function handleSaveRolePermissions(e) {
     e.preventDefault();
-    if (!hasPermission(state.userRole, 'manage_settings')) {
+    if (!hasPermission(state.userRole, 'manage_roles_permissions')) {
         showNotification("You do not have permission to configure role permissions.", true);
         return;
     }
@@ -4527,7 +4531,7 @@ export async function handleSaveRolePermissions(e) {
  * Resets all role permissions to standard hotel defaults.
  */
 export function handleResetRolePermissions() {
-    if (!hasPermission(state.userRole, 'manage_settings')) {
+    if (!hasPermission(state.userRole, 'manage_roles_permissions')) {
         showNotification("You do not have permission to configure role permissions.", true);
         return;
     }
