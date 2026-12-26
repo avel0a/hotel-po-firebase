@@ -259,7 +259,7 @@ html.dark .sidebar .sidebar-group-heading {
         top: calc(3.75rem + env(safe-area-inset-top, 0px)) !important;
     }
 
-    /* Keep every modal comfortably inset, opaque (no blur-scroll wiggle), single-scroll, and safe-area aware */
+    /* Keep every modal comfortably inset, glassy, single-scroll, and safe-area aware */
     .modal {
         padding: max(0.5rem, env(safe-area-inset-top, 0px)) 0.5rem max(0.5rem, env(safe-area-inset-bottom, 0px));
         overscroll-behavior: contain;
@@ -275,17 +275,8 @@ html.dark .sidebar .sidebar-group-heading {
         overflow: hidden !important;
         margin-left: 0 !important;
         margin-right: 0 !important;
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        background: #ffffff !important;
-        border: 1px solid #cbd5e1 !important;
         transform: none !important;
         overflow-wrap: anywhere;
-    }
-    html.dark .modal > div,
-    body.dark .modal > div {
-        background: #1f2937 !important;
-        border-color: #374151 !important;
     }
     #confirm-modal > div {
         display: block !important;
