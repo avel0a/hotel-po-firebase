@@ -396,6 +396,76 @@ export function findUnpaidCreditPOs(requests = [], {
 }
 
 /**
+ * Finds ALL AP-trackable POs and Service Orders with an unpaid balance (matching Reports AP totals),
+ * separated into deferred Credit purchases vs Non-Credit orders (Cash on Delivery, Advance, Petty Cash).
+ */
+export function findUnpaidPayablePOs(requests = [], {
+    excludeRequestId = '',
+    refDate = new Date()
+} = {}) {
+    const seen = new Set();
+    const allUnpaid = [];
+    const creditUnpaid = [];
+    const nonCreditUnpaid = [];
+
+    for (const req of (Array.isArray(requests) ? requests : [])) {
+        if (!req || !req.id || req.id === excludeRequestId || seen.has(req.id)) continue;
+        if (!isApTrackablePO(req)) continue;
+        const summary = computePaymentSummary(req, refDate);
+        if (summary.paymentStatus === 'Paid' || summary.balanceDue <= 0.009) continue;
+        seen.add(req.id);
+        const isCredit = Boolean(req?.isCreditPurchase) || isCreditPaymentTerm(req?.paymentTerms);
+        const reqVendors = extractRequestVendors(req);
+        const row = {
+            id: req.id,
+            ref: getDisplayRequestRef(req),
+            supplier: req.supplier || reqVendors.map(v => v.name).join(', ') || 'Vendor',
+            paymentTerms: normalizePaymentTerm(req.paymentTerms),
+            department: req.department || 'Hotel',
+            dueDate: summary.dueDate || '',
+            balanceDue: summary.balanceDue,
+            netPayable: summary.netPayable,
+            paidAmount: summary.paidAmount,
+            paymentStatus: summary.paymentStatus,
+            isOverdue: summary.isOverdue,
+            isCredit
+        };
+        allUnpaid.push(row);
+        if (isCredit) creditUnpaid.push(row);
+        else nonCreditUnpaid.push(row);
+    }
+
+    const byUrgency = (a, b) => {
+        if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+        if (a.isCredit !== b.isCredit) return a.isCredit ? -1 : 1;
+        if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        return b.balanceDue - a.balanceDue;
+    };
+    allUnpaid.sort(byUrgency);
+    creditUnpaid.sort(byUrgency);
+    nonCreditUnpaid.sort(byUrgency);
+
+    const creditOverdue = creditUnpaid.filter(r => r.isOverdue);
+    const nonCreditOverdue = nonCreditUnpaid.filter(r => r.isOverdue);
+    const allOverdue = allUnpaid.filter(r => r.isOverdue);
+
+    return {
+        allUnpaid,
+        creditUnpaid,
+        nonCreditUnpaid,
+        totalUnpaidBalance: roundQty(allUnpaid.reduce((s, r) => s + r.balanceDue, 0), 2),
+        creditUnpaidBalance: roundQty(creditUnpaid.reduce((s, r) => s + r.balanceDue, 0), 2),
+        nonCreditUnpaidBalance: roundQty(nonCreditUnpaid.reduce((s, r) => s + r.balanceDue, 0), 2),
+        overdueCount: allOverdue.length,
+        overdueBalance: roundQty(allOverdue.reduce((s, r) => s + r.balanceDue, 0), 2),
+        creditOverdueCount: creditOverdue.length,
+        creditOverdueBalance: roundQty(creditOverdue.reduce((s, r) => s + r.balanceDue, 0), 2),
+        nonCreditOverdueCount: nonCreditOverdue.length,
+        nonCreditOverdueBalance: roundQty(nonCreditOverdue.reduce((s, r) => s + r.balanceDue, 0), 2)
+    };
+}
+
+/**
  * Evaluates a request against an AP payment status filter ('', 'Unpaid', 'Partially Paid', 'Paid', 'Overdue', 'Credit', 'CreditUnpaid').
  */
 export function matchesPaymentStatusFilter(req, paymentFilter = '', refDate = new Date()) {

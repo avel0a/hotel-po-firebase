@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.23.3';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.23.4';
 import {
     normalizeRole, DEFAULT_HOTEL_SETTINGS, SERVICE_CATEGORIES,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS, CREDIT_PAYMENT_TERMS_QUERY,
     getPresetDateRangeIso, validateDateRangeBounds, parseVoucherRefCandidates
-} from './config.js?v=3.23.3';
+} from './config.js?v=3.23.4';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.23.3';
+} from './firebase.js?v=3.23.4';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification, showSection,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -27,7 +27,7 @@ import {
     updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner, renderServiceRenewalsBanner,
     renderExpiringBatchesBanner, showRequestDetailsModal, showTransferHistoryModal,
     refreshServiceCategorySelects, renderServiceCategoriesList, renderServiceCatalogTable
-} from './ui.js?v=3.23.3';
+} from './ui.js?v=3.23.4';
 
 /**
  * Initializes Firebase and sets up auth listener.

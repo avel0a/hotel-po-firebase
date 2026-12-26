@@ -85,6 +85,7 @@ import {
     CREDIT_PAYMENT_TERMS_QUERY,
     isUnpaidCreditPO,
     findUnpaidCreditPOs,
+    findUnpaidPayablePOs,
     matchesPaymentStatusFilter,
     computeApPaymentAnalytics,
     ATTACHMENT_MAX_BYTES,
@@ -217,8 +218,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.23.3) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.23.3';
+// 5. Verify cache-buster consistency (?v=3.23.4) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.23.4';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -741,7 +742,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.23.3`), 'sw.js cache version must match 3.23.3');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.23.4`), 'sw.js cache version must match 3.23.4');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1471,4 +1472,27 @@ assert.ok(
     authSrc.includes('renderExpiringBatchesBanner(state.inventoryItemsCache);'),
     'auth.js must refresh Dashboard alert banners when permissions update'
 );
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal & banner checks passed (v3.23.3)');
+// v3.23.4 Unified Dashboard Unpaid Payable Banner (Credit + Non-Credit COD/Advance) & Date-Range Sync
+const payableTestSet = [
+    { id: 'c1', requestType: 'Purchase Order', status: 'Ordered', paymentTerms: 'Pay Within 30 Days', totalCost: 5000, paidAmount: 0, paymentDueDate: '2026-12-20' },
+    { id: 'nc1', requestType: 'Purchase Order', status: 'Received', paymentTerms: 'Cash on Delivery', totalCost: 1200, paidAmount: 0, paymentDueDate: '2026-12-28' },
+    { id: 'nc2', requestType: 'Service Order', status: 'Completed', paymentTerms: 'Advance Payment', totalCost: 800, paidAmount: 300, paymentDueDate: '2026-12-18' },
+    { id: 'p1', requestType: 'Purchase Order', status: 'Received', paymentTerms: 'Cash on Delivery', totalCost: 900, paidAmount: 900 },
+    { id: 'pend1', requestType: 'Purchase Order', status: 'Pending', paymentTerms: 'Cash on Delivery', totalCost: 500, paidAmount: 0 },
+    { id: 'req1', requestType: 'Requisition', status: 'Issued', totalCost: 300 }
+];
+const payables = findUnpaidPayablePOs(payableTestSet, { refDate: new Date(2026, 11, 26) });
+assert.equal(payables.allUnpaid.length, 3, 'Must match Reports AP unpaid/partial count (credit + non-credit)');
+assert.equal(payables.creditUnpaid.length, 1);
+assert.equal(payables.creditUnpaid[0].id, 'c1');
+assert.equal(payables.nonCreditUnpaid.length, 2);
+assert.equal(payables.creditUnpaidBalance, 5000);
+assert.equal(payables.nonCreditUnpaidBalance, 1700);
+assert.equal(payables.totalUnpaidBalance, 6700);
+assert.equal(payables.creditOverdueCount, 1);
+assert.equal(payables.nonCreditOverdueCount, 1);
+assert.equal(payables.overdueCount, 2);
+assert.equal(payables.overdueBalance, 5500);
+assert.ok(uiSrc.includes('findUnpaidPayablePOs(requests)') && uiSrc.includes('Other Unpaid POs / Services (Cash on Delivery / Advance / Petty Cash)'), 'ui.js must display both credit and non-credit unpaid orders on Dashboard banner');
+assert.ok(actionsSrc.includes('populateReportFilters(state.allUsersCache, state.reportsRangeCache);\n        applyReportFilters();\n        renderUnpaidCreditsBanner(state.allRequestsCache);') || (actionsSrc.match(/renderUnpaidCreditsBanner\(state\.allRequestsCache\)/g) || []).length >= 9, 'actions.js must refresh Dashboard unpaid banner across order, receive, complete, RTV, payment & date-range loaders');
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal & unified unpaid banner checks passed (v3.23.4)');

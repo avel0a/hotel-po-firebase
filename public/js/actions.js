@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.23.3';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.23.4';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -28,7 +28,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.23.3';
+} from './config.js?v=3.23.4';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -36,7 +36,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.23.3';
+} from './firebase.js?v=3.23.4';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -60,14 +60,14 @@ import {
     getActiveServiceCategories, hideServiceItemModal,
     hideRfqModal, showAssetHistoryModal, renderAuditLogsTable,
     hideRsnModal, hideWasteModal, renderWasteSummary, hideTransferModal, showTransferHistoryModal
-} from './ui.js?v=3.23.3';
+} from './ui.js?v=3.23.4';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.23.3';
+} from './backup.js?v=3.23.4';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -1587,7 +1587,7 @@ export async function handleMarkAsOrdered(e) {
                 }
                 hideOrderPOModal();
                 patchRequestInCaches(reqId, { ...updateData, orderedAt: new Date() });
-                if (targetStatus === 'Ordered' && isCreditTerm && Array.isArray(state.unpaidCreditsCache) && !state.unpaidCreditsCache.some(r => r.id === reqId)) {
+                if (targetStatus === 'Ordered' && Array.isArray(state.unpaidCreditsCache) && !state.unpaidCreditsCache.some(r => r.id === reqId)) {
                     state.unpaidCreditsCache.push({ ...liveReq, ...updateData, orderedAt: new Date() });
                     state.allRequestsCache = rebuildMergedRequestsCache(state);
                 }
@@ -2099,6 +2099,7 @@ export async function handleIssueRequisitionSubmit(e) {
         patchRequestInCaches(reqId, { status: txResult.allFulfilled ? 'Issued' : 'Partially Issued' });
         renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
         renderDashboard(state.allRequestsCache);
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         updateStats(state.allRequestsCache, null);
         applyReportFilters();
         showNotification(txResult.allFulfilled
@@ -2501,6 +2502,7 @@ export async function handleReceiveGoodsSubmit(e) {
         });
         renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
         renderDashboard(state.allRequestsCache);
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         updateStats(state.allRequestsCache, null);
         applyReportFilters();
         showNotification(txResult.allDirectIssued
@@ -4006,6 +4008,7 @@ export async function handleCompleteServiceSubmit(e) {
             paymentDueDate: res.patch.paymentDueDate
         });
         renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         renderServiceRenewalsBanner(state.allRequestsCache);
         showNotification(`Service Order ${getDisplayRequestRef({ id: reqId, ...res.data })} completed! Job Completion Certificate (JCC) is ready.`);
 
@@ -4550,6 +4553,7 @@ export async function handleReturnToVendorSubmit(e) {
 
         hideReturnVendorModal();
         patchRequestInCaches(reqId, result.patch);
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         const updatedReq = (state.allRequestsCache || []).find(r => r.id === reqId);
         if (updatedReq) showRequestDetailsModal(updatedReq);
         writeAuditLog({ action: 'RTV_RECORDED', entityType: 'request', entityId: reqId, summary: `RTV ${creditNoteNo} (-${formatMoney(result.creditAmount, getHotelSettings().currency)}): ${reason}` });
@@ -5765,6 +5769,7 @@ export async function loadMyRequestsByDateRange(fromDate, toDate) {
         state.allRequestsCache = rebuildMergedRequestsCache(state);
         renderMyRequests(null, document.getElementById('my-requests-search')?.value || '');
         renderApprovals(state.allRequestsCache);
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         updateSidebarBadges();
         showNotification(
             res.capped
@@ -5805,6 +5810,7 @@ export async function loadReportsByDateRange(fromDate, toDate) {
         state.allRequestsCache = rebuildMergedRequestsCache(state);
         populateReportFilters(state.allUsersCache, state.reportsRangeCache);
         applyReportFilters();
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         showNotification(
             res.capped
                 ? `Loaded max ${res.rows.length} records (${res.bounds.fromDate} to ${res.bounds.toDate}). Narrow date range for exact totals.`
@@ -5844,6 +5850,7 @@ export async function loadDashboardByDateRange(fromDate, toDate) {
         state.dashboardPeriod = 'range';
         state.allRequestsCache = rebuildMergedRequestsCache(state);
         renderDashboard(state.allRequestsCache);
+        renderUnpaidCreditsBanner(state.allRequestsCache);
         updateStats(state.allRequestsCache, state.inventoryItemsCache);
         renderDashboardCharts(state.allRequestsCache);
         renderBudgets(state.budgetsCache, state.allRequestsCache);

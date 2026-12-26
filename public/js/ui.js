@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.23.3';
-import { doc, getDoc } from './firebase.js?v=3.23.3';
+import state from './state.js?v=3.23.4';
+import { doc, getDoc } from './firebase.js?v=3.23.4';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -23,11 +23,11 @@ import {
     getLockedStoreUnit, filterRequestsByMonth, filterRequestsByDateRange, resolveRequestItemUnitPrice,
     getLocalDateIsoString, isRequiredByDateValid,
     PAYMENT_STATUSES, computePaymentDueDateIso, computePaymentSummary, computeWhtAmount, evaluateRfqCompliance, computeAssetLifetimeStats, validateSafeAttachmentUrl,
-    isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
+    isApTrackablePO, isCreditPaymentTerm, isUnpaidCreditPO, findUnpaidCreditPOs, findUnpaidPayablePOs, matchesPaymentStatusFilter, computeApPaymentAnalytics,
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.23.3';
+} from './config.js?v=3.23.4';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -83,56 +83,80 @@ export function renderUnpaidCreditsBanner(requests = state.allRequestsCache || [
         return;
     }
 
-    const info = findUnpaidCreditPOs(requests);
+    const info = findUnpaidPayablePOs(requests);
     if (info.allUnpaid.length === 0) {
         if (dashEl) { dashEl.classList.add('hidden'); dashEl.innerHTML = ''; }
         if (ordersEl) { ordersEl.classList.add('hidden'); ordersEl.innerHTML = ''; }
         return;
     }
 
+    const hasCredit = info.creditUnpaid.length > 0;
+    const hasNonCredit = info.nonCreditUnpaid.length > 0;
     const hasOverdue = info.overdueCount > 0;
     const wrapCls = hasOverdue
         ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-100'
         : 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100';
     const iconCls = hasOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400';
-    const countLabel = `${info.allUnpaid.length} Unpaid Credit Purchase${info.allUnpaid.length === 1 ? '' : 's'}`;
-    const overdueChip = hasOverdue
-        ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">${info.overdueCount} OVERDUE (${money(info.overdueBalance)})</span>`
-        : '';
 
     const renderChip = (row) => {
         const chipCls = row.isOverdue
             ? 'bg-white/90 dark:bg-gray-800 border-rose-300 dark:border-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/40'
-            : 'bg-white/90 dark:bg-gray-800 border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/40';
-        return `<button type="button" class="view-request-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors shadow-sm ${chipCls}" data-id="${escapeHtml(row.id)}" title="Open PO details and record payment">
+            : (row.isCredit
+                ? 'bg-white/90 dark:bg-gray-800 border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+                : 'bg-white/90 dark:bg-gray-800 border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700/60');
+        return `<button type="button" class="view-request-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors shadow-sm ${chipCls}" data-id="${escapeHtml(row.id)}" title="${escapeHtml(`${row.paymentTerms} — Open details and record payment`)}">
             <span class="font-mono">${escapeHtml(row.ref)}</span>
             <span class="text-gray-600 dark:text-gray-300 truncate max-w-[130px]">${escapeHtml(row.supplier)}</span>
+            ${!row.isCredit ? `<span class="px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[9px] font-bold">${escapeHtml(row.paymentTerms)}</span>` : ''}
             <strong class="${row.isOverdue ? 'text-rose-700 dark:text-rose-300' : 'text-amber-800 dark:text-amber-200'}">${money(row.balanceDue)}</strong>
             ${row.dueDate ? `<span class="text-[10px] ${row.isOverdue ? 'text-rose-600 font-bold' : 'text-gray-500 dark:text-gray-400'}">${row.isOverdue ? 'LATE ' : 'Due '}${escapeHtml(row.dueDate)}</span>` : ''}
         </button>`;
     };
 
-    const topChips = info.allUnpaid.slice(0, 4).map(renderChip).join('');
-    const extraChips = info.allUnpaid.slice(4).map(renderChip).join('');
-    const moreBlock = info.allUnpaid.length > 4
+    const primaryList = hasCredit ? info.creditUnpaid : info.nonCreditUnpaid;
+    const primaryBalance = hasCredit ? info.creditUnpaidBalance : info.nonCreditUnpaidBalance;
+    const primaryOverdueCount = hasCredit ? info.creditOverdueCount : info.nonCreditOverdueCount;
+    const primaryOverdueBalance = hasCredit ? info.creditOverdueBalance : info.nonCreditOverdueBalance;
+    const countLabel = hasCredit
+        ? `${info.creditUnpaid.length} Unpaid Credit Purchase${info.creditUnpaid.length === 1 ? '' : 's'}`
+        : `${info.nonCreditUnpaid.length} Unpaid PO / Service Order${info.nonCreditUnpaid.length === 1 ? '' : 's'} (Non-Credit)`;
+    const overdueChip = primaryOverdueCount > 0
+        ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">${primaryOverdueCount} OVERDUE (${money(primaryOverdueBalance)})</span>`
+        : '';
+
+    const topChips = primaryList.slice(0, 4).map(renderChip).join('');
+    const extraChips = primaryList.slice(4).map(renderChip).join('');
+    const moreBlock = primaryList.length > 4
         ? `<details class="mt-2">
-               <summary class="text-[11px] font-semibold cursor-pointer underline">Show all ${info.allUnpaid.length} unpaid credit POs</summary>
+               <summary class="text-[11px] font-semibold cursor-pointer underline">Show all ${primaryList.length} unpaid ${hasCredit ? 'credit POs' : 'orders'}</summary>
                <div class="flex flex-wrap gap-1.5 mt-2">${extraChips}</div>
            </details>`
         : '';
+
+    const secondaryNonCreditBlock = (hasCredit && hasNonCredit)
+        ? `<details class="mt-2.5 pt-2 border-t border-amber-300/60 dark:border-amber-700/60">
+               <summary class="text-[11px] font-semibold cursor-pointer">Other Unpaid POs / Services (Cash on Delivery / Advance / Petty Cash): ${info.nonCreditUnpaid.length} — ${money(info.nonCreditUnpaidBalance)}${info.nonCreditOverdueCount > 0 ? ` <span class="text-rose-600 dark:text-rose-400 font-bold">(${info.nonCreditOverdueCount} Overdue)</span>` : ''}</summary>
+               <div class="flex flex-wrap gap-1.5 mt-2">${info.nonCreditUnpaid.map(renderChip).join('')}</div>
+           </details>`
+        : '';
+
+    const subText = hasCredit
+        ? 'Click any PO below to view details or record payment'
+        : 'Includes Cash on Delivery / Advance / Petty Cash orders with no recorded payment';
 
     const html = `
         <div class="rounded-xl border-2 p-3.5 sm:p-4 shadow-sm ${wrapCls}">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-bold">
-                    <i class="fas fa-credit-card ${iconCls}" aria-hidden="true"></i>
-                    <span>${escapeHtml(countLabel)} — Total Balance: ${money(info.totalUnpaidBalance)}</span>
+                    <i class="fas ${hasCredit ? 'fa-credit-card' : 'fa-wallet'} ${iconCls}" aria-hidden="true"></i>
+                    <span>${escapeHtml(countLabel)} — Total Balance: ${money(primaryBalance)}</span>
                     ${overdueChip}
                 </div>
-                <span class="text-[11px] opacity-80">Click any PO below to view details or record payment</span>
+                <span class="text-[11px] opacity-80">${escapeHtml(subText)}</span>
             </div>
             <div class="flex flex-wrap gap-1.5 mt-2.5">${topChips}</div>
             ${moreBlock}
+            ${secondaryNonCreditBlock}
         </div>
     `;
     if (dashEl) { dashEl.innerHTML = html; dashEl.classList.remove('hidden'); }
@@ -1122,6 +1146,9 @@ export function showSection(sectionId) {
     const moreBtn = document.getElementById('mobile-bottom-more-btn');
     if (moreBtn) {
         moreBtn.classList.toggle('is-active', !matchedBottomTab);
+    }
+    if (sectionId === 'dashboard' || sectionId === 'my-requests') {
+        renderUnpaidCreditsBanner(state.allRequestsCache);
     }
 
     // Handle automatic user and department recognition for New Request

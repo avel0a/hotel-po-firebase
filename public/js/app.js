@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.3';
-import { doc, getDoc } from './firebase.js?v=3.23.3';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.3';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.4';
+import { doc, getDoc } from './firebase.js?v=3.23.4';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.4';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -35,7 +35,7 @@ import {
     showRfqModal, hideRfqModal, hideAssetHistoryModal,
     showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal,
     applyLanguagePreference
-} from './ui.js?v=3.23.3';
+} from './ui.js?v=3.23.4';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -62,8 +62,8 @@ import {
     handleStoreTransferSubmit, handleLoadTransferHistory, downloadStvPdf,
     downloadShelfLabelsPdf,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.23.3';
-import { initializeFirebase } from './auth.js?v=3.23.3';
+} from './actions.js?v=3.23.4';
+import { initializeFirebase } from './auth.js?v=3.23.4';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
