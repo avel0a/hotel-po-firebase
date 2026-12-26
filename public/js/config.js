@@ -1596,6 +1596,78 @@ export function normalizeRole(role) {
     return exactRole || clean;
 }
 
+/** Returns true for built-in roles that cannot be removed or unchecked. */
+export function isProtectedSystemRole(role) {
+    return normalizeRole(role) === 'System Administrator';
+}
+
+/** Compact display label for role columns, chips, and badges. */
+export function buildShortRoleLabel(role) {
+    const clean = String(role || '').trim();
+    if (!clean) return 'Role';
+    const map = {
+        'System Administrator': 'Admin',
+        'General Manager': 'GM',
+        'Finance Manager': 'Finance Mgr',
+        'Information Technology': 'IT',
+        'Food&Beverage': 'F&B'
+    };
+    return map[clean] || clean;
+}
+
+/** Resolves deduplicated active role list, always placing System Administrator last. */
+export function resolveActiveRoles(customRoles = null, fallbackRoles = ROLES) {
+    const source = Array.isArray(customRoles) && customRoles.length > 0 ? customRoles : fallbackRoles;
+    const seen = new Set();
+    const out = [];
+    for (const raw of source) {
+        const clean = normalizeRole(raw);
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (seen.has(key) || clean === 'System Administrator') continue;
+        seen.add(key);
+        out.push(clean);
+    }
+    out.push('System Administrator');
+    return out;
+}
+
+/**
+ * Builds an updated roles + permissions map replacing the generic 'User' role column
+ * with every active hotel department (deduplicating Store -> Storekeeper & Purchasing).
+ * Retains fallback 'User' permissions so existing accounts are never locked out before migration.
+ */
+export function buildDepartmentRolesReplacement({ currentRoles = ROLES, departments = [], currentPermissions = {} } = {}) {
+    const baseUserPerms = Array.isArray(currentPermissions?.['User']) && currentPermissions['User'].length > 0
+        ? [...currentPermissions['User']]
+        : [...(DEFAULT_ROLE_PERMISSIONS['User'] || ['create_request'])];
+    const withoutUser = resolveActiveRoles(currentRoles).filter(r => r !== 'User' && r !== 'System Administrator');
+    const seen = new Set(withoutUser.map(r => r.toLowerCase()));
+    const addedDeptRoles = [];
+
+    for (const rawDept of (Array.isArray(departments) ? departments : [])) {
+        const deptName = normalizeRole(rawDept);
+        if (!deptName || deptName === 'System Administrator') continue;
+        const key = deptName.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        addedDeptRoles.push(deptName);
+    }
+
+    const nextRoles = [...addedDeptRoles, ...withoutUser, 'System Administrator'];
+    const nextPermissions = { ...(currentPermissions || {}) };
+    addedDeptRoles.forEach(r => {
+        if (!Array.isArray(nextPermissions[r])) {
+            nextPermissions[r] = [...baseUserPerms];
+        }
+    });
+    if (!Array.isArray(nextPermissions['User'])) {
+        nextPermissions['User'] = [...baseUserPerms];
+    }
+    nextPermissions['System Administrator'] = AVAILABLE_PERMISSIONS.map(p => p.id);
+    return { roles: nextRoles, permissions: nextPermissions, addedDeptRoles };
+}
+
 /**
  * Escapes HTML special characters to prevent Stored XSS when rendering into innerHTML.
  * @param {*} value Untrusted text or number

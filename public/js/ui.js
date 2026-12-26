@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.23.5';
-import { doc, getDoc } from './firebase.js?v=3.23.5';
+import state from './state.js?v=3.24.0';
+import { doc, getDoc } from './firebase.js?v=3.24.0';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -13,6 +13,7 @@ import {
     t, formatEthiopianDate, needsMdSecondStageApproval, computeVendorScorecard,
     SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, isStoreRestockPO, normalizeRole,
+    isProtectedSystemRole, buildShortRoleLabel, resolveActiveRoles,
     escapeHtml, safeCsvCell, formatMoney, roundQty,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct,
     computeMonthlyBudgetSpendMap, buildDuplicateRequestDraft,
@@ -27,7 +28,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.23.5';
+} from './config.js?v=3.24.0';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -633,6 +634,62 @@ export function getActiveDepartments() {
 }
 
 /**
+ * Returns the active, ordered list of role/department permission columns (from settings/roles or default ROLES).
+ * System Administrator is always present last and locked.
+ */
+export function getActiveRoles() {
+    return resolveActiveRoles(state.rolesCache, ROLES);
+}
+
+/**
+ * Refreshes role dropdowns (#new-user-role, #add-role-clone-select), department role suggestions,
+ * and the 'Migrate User Staff' button state.
+ */
+export function refreshRoleSelects() {
+    const activeRoles = getActiveRoles();
+    const isAdminUser = normalizeRole(state.userRole) === 'System Administrator';
+
+    const newUserRoleEl = document.getElementById('new-user-role');
+    if (newUserRoleEl) {
+        const curr = newUserRoleEl.value;
+        const allowed = isAdminUser ? activeRoles : activeRoles.filter(r => !isProtectedSystemRole(r));
+        newUserRoleEl.innerHTML = allowed.map(r =>
+            `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`
+        ).join('');
+        if (curr && allowed.includes(curr)) newUserRoleEl.value = curr;
+    }
+
+    const cloneSelectEl = document.getElementById('add-role-clone-select');
+    if (cloneSelectEl) {
+        const curr = cloneSelectEl.value;
+        const nonAdminRoles = activeRoles.filter(r => !isProtectedSystemRole(r));
+        cloneSelectEl.innerHTML = `<option value="">Basic (Create Requests only)</option>` +
+            nonAdminRoles.map(r => `<option value="${escapeHtml(r)}">Copy from ${escapeHtml(buildShortRoleLabel(r))}</option>`).join('');
+        if (curr && (curr === '' || nonAdminRoles.includes(curr))) cloneSelectEl.value = curr;
+    }
+
+    const deptSuggestEl = document.getElementById('add-role-dept-suggestions');
+    if (deptSuggestEl) {
+        const existingLower = new Set(activeRoles.map(r => r.toLowerCase()));
+        deptSuggestEl.innerHTML = getActiveDepartments()
+            .filter(d => !existingLower.has(normalizeRole(d).toLowerCase()))
+            .map(d => `<option value="${escapeHtml(d)}"></option>`)
+            .join('');
+    }
+
+    const migrateBtn = document.getElementById('migrate-user-staff-btn');
+    if (migrateBtn) {
+        const genericUserCount = (state.allUsersCache || []).filter(u =>
+            u && u.status !== 'Deleted' && normalizeRole(u.role) === 'User' && String(u.department || '').trim()
+        ).length;
+        migrateBtn.innerHTML = `<i class="fas fa-users-cog mr-1"></i>Migrate 'User' Staff &rarr; Dept${genericUserCount > 0 ? ` (${genericUserCount})` : ''}`;
+        migrateBtn.disabled = genericUserCount === 0;
+        migrateBtn.classList.toggle('opacity-50', genericUserCount === 0);
+        migrateBtn.classList.toggle('cursor-not-allowed', genericUserCount === 0);
+    }
+}
+
+/**
  * Refreshes all department dropdown selects across the application.
  */
 export function refreshDepartmentSelects() {
@@ -820,20 +877,23 @@ export function syncPermissionMatrixSummary() {
     const matrixForm = document.getElementById('permissions-matrix-form');
     if (!matrixForm) return;
     const total = AVAILABLE_PERMISSIONS.length;
-    const roles = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager', 'System Administrator'];
+    const roles = getActiveRoles();
     const summaryChips = document.getElementById('role-perm-summary-chips');
     const chipHtml = [];
 
+    const allCheckboxes = Array.from(matrixForm.querySelectorAll('.perm-checkbox'));
+    const allCountSpans = Array.from(matrixForm.querySelectorAll('.perm-cat-count'));
+
     roles.forEach(role => {
-        const checkboxes = Array.from(matrixForm.querySelectorAll(`.perm-checkbox[data-role="${role}"]`));
-        const checkedCount = role === 'System Administrator'
+        const checkboxes = allCheckboxes.filter(cb => cb.dataset.role === role);
+        const checkedCount = isProtectedSystemRole(role)
             ? total
             : checkboxes.filter(cb => cb.checked).length;
-        const countEl = document.getElementById(`perm-count-${role}`);
+        const countEl = Array.from(matrixForm.querySelectorAll('.perm-role-count')).find(el => el.dataset.role === role);
         if (countEl) countEl.textContent = `${checkedCount}/${total}`;
         chipHtml.push(`
             <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 text-gray-700 dark:text-gray-200 font-medium">
-                <span>${escapeHtml(role === 'System Administrator' ? 'Admin' : role === 'General Manager' ? 'GM' : role === 'Finance Manager' ? 'Finance' : role)}</span>
+                <span>${escapeHtml(buildShortRoleLabel(role))}</span>
                 <span class="font-bold text-hotel-primary dark:text-hotel-accent">${checkedCount}/${total}</span>
             </span>
         `);
@@ -843,10 +903,10 @@ export function syncPermissionMatrixSummary() {
 
     PERMISSION_CATEGORIES.forEach(cat => {
         roles.forEach(role => {
-            if (role === 'System Administrator') return;
-            const catBoxes = Array.from(matrixForm.querySelectorAll(`.perm-checkbox[data-category="${cat.id}"][data-role="${role}"]`));
+            if (isProtectedSystemRole(role)) return;
+            const catBoxes = allCheckboxes.filter(cb => cb.dataset.category === cat.id && cb.dataset.role === role);
             const catChecked = catBoxes.filter(cb => cb.checked).length;
-            const countSpan = matrixForm.querySelector(`.perm-cat-count[data-category="${cat.id}"][data-role="${role}"]`);
+            const countSpan = allCountSpans.find(sp => sp.dataset.category === cat.id && sp.dataset.role === role);
             if (countSpan) countSpan.textContent = `${catChecked}/${catBoxes.length}`;
         });
     });
@@ -895,9 +955,43 @@ export function filterPermissionsMatrixRows() {
  */
 export function renderPermissionsMatrix() {
     const tbody = document.getElementById('permissions-matrix-body');
+    const thead = document.getElementById('permissions-matrix-thead');
     if (!tbody) return;
 
-    const roles = ['User', 'Purchasing', 'Storekeeper', 'Finance Manager', 'General Manager', 'System Administrator'];
+    const roles = getActiveRoles();
+    refreshRoleSelects();
+
+    const roleHeaderColor = (role) => {
+        switch (role) {
+            case 'System Administrator': return 'text-purple-700 dark:text-purple-300';
+            case 'General Manager': return 'text-blue-700 dark:text-blue-300';
+            case 'Finance Manager': return 'text-teal-700 dark:text-teal-300';
+            case 'Storekeeper': return 'text-emerald-700 dark:text-emerald-300';
+            case 'Purchasing': return 'text-amber-700 dark:text-amber-300';
+            case 'User': return 'text-gray-600 dark:text-gray-300';
+            default: return 'text-indigo-700 dark:text-indigo-300';
+        }
+    };
+
+    if (thead) {
+        const colsHtml = roles.map(role => {
+            const protectedRole = isProtectedSystemRole(role);
+            const removeBtn = protectedRole
+                ? ''
+                : `<button type="button" class="remove-role-btn ml-1 inline-flex items-center justify-center w-4 h-4 rounded-full text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors" data-role="${escapeHtml(role)}" title="Remove ${escapeHtml(role)} column" aria-label="Remove role ${escapeHtml(role)}">&times;</button>`;
+            return `<th class="px-2 py-3 text-center text-xs font-semibold ${roleHeaderColor(role)} uppercase tracking-wider whitespace-nowrap min-w-[96px]">
+                <div class="inline-flex items-center justify-center gap-0.5">
+                    <span title="${escapeHtml(role)}">${escapeHtml(buildShortRoleLabel(role))}</span>
+                    ${removeBtn}
+                </div>
+                <span class="perm-role-count block text-[10px] font-normal opacity-80" data-role="${escapeHtml(role)}"></span>
+            </th>`;
+        }).join('');
+        thead.innerHTML = `<tr>
+            <th class="sticky left-0 z-30 bg-gray-50 dark:bg-gray-750 px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase tracking-wider min-w-[260px]">Capability, Category &amp; Level</th>
+            ${colsHtml}
+        </tr>`;
+    }
     const levelClasses = {
         'Basic': 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600',
         'Operational': 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border-blue-300 dark:border-blue-700',
@@ -1028,7 +1122,8 @@ export function renderPermissionsMatrix() {
             if (!btn) return;
             const cat = btn.dataset.category;
             const role = btn.dataset.role;
-            const targets = Array.from(tbody.querySelectorAll(`.perm-checkbox[data-category="${cat}"][data-role="${role}"]:not(:disabled)`));
+            const targets = Array.from(tbody.querySelectorAll('.perm-checkbox'))
+                .filter(cb => !cb.disabled && cb.dataset.category === cat && cb.dataset.role === role);
             if (targets.length === 0) return;
             const allChecked = targets.every(cb => cb.checked);
             targets.forEach(cb => { cb.checked = !allChecked; });
@@ -6428,8 +6523,12 @@ function getRoleBadge(role) {
             return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200 inline-flex items-center"><i class="fas fa-warehouse mr-1"></i>Storekeeper</span>';
         case 'Purchasing':
             return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 inline-flex items-center"><i class="fas fa-shopping-cart mr-1"></i>Purchasing</span>';
-        default:
+        case 'User':
             return '<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300 inline-flex items-center"><i class="fas fa-user mr-1"></i>User</span>';
+        default: {
+            const label = buildShortRoleLabel(role);
+            return `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200 inline-flex items-center" title="${escapeHtml(role)}"><i class="fas fa-user-tag mr-1"></i>${escapeHtml(label)}</span>`;
+        }
     }
 }
 
@@ -6438,7 +6537,11 @@ export function showUserModal(user) {
     if (!modal) return;
 
     const normalizedUserRole = normalizeRole(user.role);
-    const roleOptions = ROLES.map(r => `<option value="${escapeHtml(r)}" ${r === normalizedUserRole ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
+    const activeRoles = getActiveRoles();
+    const isAdminUser = normalizeRole(state.userRole) === 'System Administrator';
+    const selectableRoles = isAdminUser ? activeRoles : activeRoles.filter(r => !isProtectedSystemRole(r) || r === normalizedUserRole);
+    const roleList = selectableRoles.includes(normalizedUserRole) ? selectableRoles : [normalizedUserRole, ...selectableRoles];
+    const roleOptions = roleList.map(r => `<option value="${escapeHtml(r)}" ${r === normalizedUserRole ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
     const deptOptions = getActiveDepartments().map(d => `<option value="${escapeHtml(d)}" ${d === user.department ? 'selected' : ''}>${escapeHtml(d)}</option>`).join('');
     const userStatus = user.status || 'Active';
 

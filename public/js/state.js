@@ -24,6 +24,7 @@ const state = {
     budgetsCache: [],
     stockMovementsCache: [],
     departmentsCache: [],
+    rolesCache: [],
     vendorsCache: [],
     serviceCategoriesCache: [],
     serviceCatalogCache: [],

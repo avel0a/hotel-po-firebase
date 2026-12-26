@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.5';
-import { doc, getDoc } from './firebase.js?v=3.23.5';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.5';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.24.0';
+import { doc, getDoc } from './firebase.js?v=3.24.0';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.24.0';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -35,7 +35,7 @@ import {
     showRfqModal, hideRfqModal, hideAssetHistoryModal,
     showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal,
     applyLanguagePreference
-} from './ui.js?v=3.23.5';
+} from './ui.js?v=3.24.0';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -46,6 +46,7 @@ import {
     downloadRequestVoucherPdf, downloadSrvPdf, downloadSivPdf, downloadPrPdf, downloadPoPdf, downloadGrnPdf, downloadWoPdf, downloadJccPdf, downloadRtvPdf, downloadRfqPdf,
     handleRecordPaymentSubmit, handleReturnToVendorSubmit, handleAddAttachmentSubmit, handleQuickOrderLowStock, handleGenerateReplenishmentPO,
     handleAddDepartment, handleDeleteDepartment, handleSaveRolePermissions, handleResetRolePermissions,
+    handleAddRole, handleRemoveRole, handleReplaceUserWithDepartments, handleMigrateUserStaffToDepartments,
     handleSaveHotelSettings, handleHotelLogoFileSelect, handleClearHotelLogo, handleSaveAttachmentsConfig, handleSaveEmailConfig, handleToggleArchiveRequest, handleBulkArchiveRequests,
     handleMarkAllNotificationsRead, handleNotificationClick,
     handleBaselineOpeningStock,
@@ -62,8 +63,8 @@ import {
     handleStoreTransferSubmit, handleLoadTransferHistory, downloadStvPdf,
     downloadShelfLabelsPdf,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.23.5';
-import { initializeFirebase } from './auth.js?v=3.23.5';
+} from './actions.js?v=3.24.0';
+import { initializeFirebase } from './auth.js?v=3.24.0';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -190,6 +191,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const resetPermsBtn = document.getElementById('reset-default-permissions-btn');
     if (resetPermsBtn) resetPermsBtn.addEventListener('click', handleResetRolePermissions);
+
+    const addRoleForm = document.getElementById('add-role-form');
+    if (addRoleForm) addRoleForm.addEventListener('submit', handleAddRole);
+
+    const replaceUserDeptsBtn = document.getElementById('replace-user-with-depts-btn');
+    if (replaceUserDeptsBtn) replaceUserDeptsBtn.addEventListener('click', handleReplaceUserWithDepartments);
+
+    const migrateUserStaffBtn = document.getElementById('migrate-user-staff-btn');
+    if (migrateUserStaffBtn) migrateUserStaffBtn.addEventListener('click', handleMigrateUserStaffToDepartments);
 
     // Modal form submits (dynamic — handled via event delegation)
     document.addEventListener('submit', (e) => {
@@ -1098,10 +1108,15 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // Settings actions (delete department)
+        // Settings actions (delete department / remove role column)
         const deleteDeptBtn = e.target.closest('.delete-dept-btn');
         if (deleteDeptBtn) {
             handleDeleteDepartment(deleteDeptBtn.dataset.department);
+            return;
+        }
+        const removeRoleBtn = e.target.closest('.remove-role-btn');
+        if (removeRoleBtn) {
+            handleRemoveRole(removeRoleBtn.dataset.role);
             return;
         }
 

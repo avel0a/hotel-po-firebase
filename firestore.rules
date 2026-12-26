@@ -388,7 +388,7 @@ service cloud.firestore {
       allow write: if isAdmin() || (
         isActiveUser() &&
         settingId != 'backup' &&
-        (settingId == 'permissions'
+        (settingId == 'permissions' || settingId == 'roles'
           ? hasGranularPerm('manage_roles_permissions', 'manage_settings', [])
           : (settingId == 'service_categories'
               ? hasGranularPerm('manage_services', '', ['General Manager', 'Finance Manager', 'Purchasing', 'Storekeeper'])

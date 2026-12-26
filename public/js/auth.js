@@ -4,16 +4,16 @@
  * and admin backup status subscriptions.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.23.5';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache } from './state.js?v=3.24.0';
 import {
-    normalizeRole, DEFAULT_HOTEL_SETTINGS, SERVICE_CATEGORIES,
+    normalizeRole, DEFAULT_HOTEL_SETTINGS, SERVICE_CATEGORIES, ROLES, resolveActiveRoles,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS, CREDIT_PAYMENT_TERMS_QUERY,
     getPresetDateRangeIso, validateDateRangeBounds, parseVoucherRefCandidates
-} from './config.js?v=3.23.5';
+} from './config.js?v=3.24.0';
 import {
     initializeFirebaseApp, onAuthStateChanged, signOut,
     doc, collection, onSnapshot, query, where, orderBy, getDoc, getDocs, setDoc, serverTimestamp, limit, Timestamp
-} from './firebase.js?v=3.23.5';
+} from './firebase.js?v=3.24.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification, showSection,
     updateUIVisibility, hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, applyHotelBranding,
@@ -21,13 +21,13 @@ import {
     renderMyRequests, renderApprovals, renderInventory,
     renderBudgets, renderUsersTable, populateItemNameDatalist,
     populateReportFilters, applyReportFilters, renderStockMovements,
-    refreshDepartmentSelects, renderDepartmentsList, renderPermissionsMatrix,
+    refreshDepartmentSelects, refreshRoleSelects, renderDepartmentsList, renderPermissionsMatrix,
     renderNotificationBell, updateSidebarBadges, renderStoreOperations,
     renderBackupSectionUI, renderAttachmentsConfigUI, renderEmailConfigUI,
     updateAdminBackupReminder, renderVendorsTable, renderUnpaidCreditsBanner, renderServiceRenewalsBanner,
     renderExpiringBatchesBanner, showRequestDetailsModal, showTransferHistoryModal,
     refreshServiceCategorySelects, renderServiceCategoriesList, renderServiceCatalogTable
-} from './ui.js?v=3.23.5';
+} from './ui.js?v=3.24.0';
 
 /**
  * Initializes Firebase and sets up auth listener.
@@ -151,19 +151,24 @@ function setupAuthListener() {
 async function loadUserProfile(user) {
     state.userId = user.uid;
 
-    // Preload permissions and hotel branding settings
+    // Preload permissions, custom/department roles, and hotel branding settings
     try {
-        const [permSnap, generalSnap] = await Promise.all([
+        const [permSnap, rolesSnap, generalSnap] = await Promise.all([
             getDoc(doc(state.db, 'settings', 'permissions')),
+            getDoc(doc(state.db, 'settings', 'roles')),
             getDoc(doc(state.db, 'settings', 'general'))
         ]);
         if (permSnap.exists()) {
             state.rolePermissions = permSnap.data();
         }
+        state.rolesCache = rolesSnap.exists() && Array.isArray(rolesSnap.data()?.roles)
+            ? resolveActiveRoles(rolesSnap.data().roles, ROLES)
+            : [...ROLES];
         state.hotelSettings = generalSnap.exists()
             ? { ...DEFAULT_HOTEL_SETTINGS, ...generalSnap.data() }
             : { ...DEFAULT_HOTEL_SETTINGS };
         applyHotelBranding();
+        refreshRoleSelects();
     } catch (e) {
         console.warn("Could not preload settings:", e);
     }
@@ -460,6 +465,7 @@ function attachFirestoreListeners() {
                 const searchVal = document.getElementById('users-search')?.value || '';
                 renderUsersTable(state.allUsersCache, searchVal);
             }
+            refreshRoleSelects();
             populateReportFilters(state.allUsersCache);
         }, error => console.error("Error listening to users:", error));
         state.unsubscribers.push(usersUnsub);
@@ -469,9 +475,24 @@ function attachFirestoreListeners() {
     const deptsUnsub = onSnapshot(query(collection(state.db, 'departments'), orderBy("name")), (snapshot) => {
         state.departmentsCache = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
         refreshDepartmentSelects();
+        refreshRoleSelects();
         renderDepartmentsList();
     }, error => console.error("Error listening to departments:", error));
     state.unsubscribers.push(deptsUnsub);
+
+    // Custom / Department Roles list (single doc — 1 read)
+    const rolesUnsub = onSnapshot(doc(state.db, 'settings', 'roles'), (snapshot) => {
+        state.rolesCache = snapshot.exists() && Array.isArray(snapshot.data()?.roles)
+            ? resolveActiveRoles(snapshot.data().roles, ROLES)
+            : [...ROLES];
+        refreshRoleSelects();
+        renderPermissionsMatrix();
+        if (hasPermission(state.userRole, 'manage_users')) {
+            const searchVal = document.getElementById('users-search')?.value || '';
+            renderUsersTable(state.allUsersCache, searchVal);
+        }
+    }, error => console.error("Error listening to roles:", error));
+    state.unsubscribers.push(rolesUnsub);
 
     // Role Permissions Settings — updates UI buttons live AND re-scopes listeners if role capabilities expanded/restricted
     const permUnsub = onSnapshot(doc(state.db, 'settings', 'permissions'), (snapshot) => {

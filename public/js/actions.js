@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.23.5';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.24.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -12,6 +12,7 @@ import {
     needsMdSecondStageApproval, buildVerifyQrUrl,
     ACTIVE_WORKFLOW_STATUSES, SPARK_QUERY_LIMITS,
     getUnitConversionFactor, isPurchaseRequest, isServiceRequest, isExternalOrder, normalizeRole,
+    isProtectedSystemRole, resolveActiveRoles, buildDepartmentRolesReplacement,
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct, computeMonthlyBudgetSpendMap,
     getEffectiveRequestCost, evaluatePriceAmendment,
@@ -28,7 +29,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.23.5';
+} from './config.js?v=3.24.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -36,7 +37,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.23.5';
+} from './firebase.js?v=3.24.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -47,7 +48,7 @@ import {
     showCompleteServiceModal, hideCompleteServiceModal,
     showRequestDetailsModal, hideRequestDetailsModal, renderReconciliationContent, computeStockReconciliation,
     hideRecordPaymentModal, hideReturnVendorModal, hideAttachmentsModal,
-    hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
+    hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, getActiveRoles, refreshRoleSelects, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
     findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI, syncReqDateMin,
     hasHotelWideStockVisibility, getScopedLowStockItems,
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
@@ -60,14 +61,14 @@ import {
     getActiveServiceCategories, hideServiceItemModal,
     hideRfqModal, showAssetHistoryModal, renderAuditLogsTable,
     hideRsnModal, hideWasteModal, renderWasteSummary, hideTransferModal, showTransferHistoryModal
-} from './ui.js?v=3.23.5';
+} from './ui.js?v=3.24.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.23.5';
+} from './backup.js?v=3.24.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -5444,7 +5445,7 @@ export async function handleDeleteDepartment(deptName) {
 }
 
 /**
- * Saves customized role permissions matrix to Firestore settings/permissions.
+ * Saves customized role permissions matrix (including custom & department roles) to Firestore settings/permissions.
  */
 export async function handleSaveRolePermissions(e) {
     e.preventDefault();
@@ -5458,8 +5459,9 @@ export async function handleSaveRolePermissions(e) {
         const matrixForm = document.getElementById('permissions-matrix-form');
         if (!matrixForm) return;
 
-        const updatedPermissions = {};
-        ROLES.forEach(r => { updatedPermissions[r] = []; });
+        const activeRoles = getActiveRoles();
+        const updatedPermissions = { ...(state.rolePermissions || {}) };
+        activeRoles.forEach(r => { updatedPermissions[r] = []; });
 
         const checkboxes = matrixForm.querySelectorAll('.perm-checkbox');
         checkboxes.forEach(cb => {
@@ -5473,12 +5475,16 @@ export async function handleSaveRolePermissions(e) {
             }
         });
 
+        // Keep fallback 'User' permissions if any accounts still use legacy 'User' role
+        if (!Array.isArray(updatedPermissions['User'])) {
+            updatedPermissions['User'] = [...(DEFAULT_ROLE_PERMISSIONS['User'] || ['create_request'])];
+        }
         // Ensure System Administrator always retains ALL available permissions (safety guarantee)
         updatedPermissions['System Administrator'] = AVAILABLE_PERMISSIONS.map(p => p.id);
 
         await setDoc(doc(state.db, 'settings', 'permissions'), updatedPermissions);
         state.rolePermissions = updatedPermissions;
-        writeAuditLog({ action: 'PERMISSIONS_SAVED', entityType: 'settings', entityId: 'permissions', summary: `Saved RBAC permissions matrix across ${ROLES.length} roles` });
+        writeAuditLog({ action: 'PERMISSIONS_SAVED', entityType: 'settings', entityId: 'permissions', summary: `Saved RBAC permissions matrix across ${activeRoles.length} roles` });
         updateUIVisibility();
         showNotification("Role permissions updated successfully!");
     } catch (error) {
@@ -5490,7 +5496,201 @@ export async function handleSaveRolePermissions(e) {
 }
 
 /**
- * Resets all role permissions to standard hotel defaults.
+ * Adds a new custom or department role column into settings/roles and settings/permissions atomically.
+ */
+export async function handleAddRole(e) {
+    e.preventDefault();
+    if (!hasPermission(state.userRole, 'manage_roles_permissions')) {
+        showNotification("You do not have permission to add roles.", true);
+        return;
+    }
+    const nameInput = document.getElementById('add-role-name-input');
+    const cloneSelect = document.getElementById('add-role-clone-select');
+    const rawName = (nameInput?.value || '').trim();
+    if (!rawName) {
+        showNotification("Please enter a role or department name.", true);
+        nameInput?.focus();
+        return;
+    }
+    if (rawName.length > 40) {
+        showNotification("Role name must be 40 characters or fewer.", true);
+        return;
+    }
+    const normalizedName = normalizeRole(rawName);
+    const activeRoles = getActiveRoles();
+    if (activeRoles.some(r => r.toLowerCase() === normalizedName.toLowerCase())) {
+        showNotification(`Role "${normalizedName}" already exists (or maps to Storekeeper).`, true);
+        return;
+    }
+    const cloneFrom = (cloneSelect?.value || '').trim();
+    const initialPerms = cloneFrom && Array.isArray(state.rolePermissions?.[cloneFrom])
+        ? [...state.rolePermissions[cloneFrom]]
+        : (cloneFrom && Array.isArray(DEFAULT_ROLE_PERMISSIONS[cloneFrom])
+            ? [...DEFAULT_ROLE_PERMISSIONS[cloneFrom]]
+            : ['create_request']);
+
+    showLoadingOverlay();
+    try {
+        const nextRoles = resolveActiveRoles([...activeRoles.filter(r => !isProtectedSystemRole(r)), normalizedName]);
+        const nextPerms = { ...(state.rolePermissions || {}) };
+        nextPerms[normalizedName] = initialPerms;
+        nextPerms['System Administrator'] = AVAILABLE_PERMISSIONS.map(p => p.id);
+
+        const batch = writeBatch(state.db);
+        batch.set(doc(state.db, 'settings', 'roles'), { roles: nextRoles, updatedAt: serverTimestamp() });
+        batch.set(doc(state.db, 'settings', 'permissions'), nextPerms);
+        await batch.commit();
+
+        state.rolesCache = nextRoles;
+        state.rolePermissions = nextPerms;
+        if (nameInput) nameInput.value = '';
+        refreshRoleSelects();
+        renderPermissionsMatrix();
+        writeAuditLog({ action: 'ROLE_ADDED', entityType: 'settings', entityId: 'roles', summary: `Added role "${normalizedName}"${cloneFrom ? ` (copied from ${cloneFrom})` : ''}` });
+        showNotification(`Role "${normalizedName}" added! Adjust its checkboxes and click Save Permissions.`);
+    } catch (error) {
+        console.error("Error adding role:", error);
+        showNotification("Failed to add role.", true);
+    } finally {
+        hideLoadingOverlay();
+    }
+}
+
+/**
+ * Removes a role/department column from settings/roles (System Administrator is always protected).
+ */
+export function handleRemoveRole(roleName) {
+    if (!hasPermission(state.userRole, 'manage_roles_permissions')) {
+        showNotification("You do not have permission to remove roles.", true);
+        return;
+    }
+    const target = normalizeRole(roleName);
+    if (isProtectedSystemRole(target)) {
+        showNotification("System Administrator is protected and cannot be removed.", true);
+        return;
+    }
+    const activeUsersCount = (state.allUsersCache || []).filter(u =>
+        u && u.status !== 'Deleted' && normalizeRole(u.role) === target
+    ).length;
+    const msg = activeUsersCount > 0
+        ? `Remove "${target}" from the permissions matrix? (${activeUsersCount} active staff still hold this role — their permissions stay active until reassigned.)`
+        : `Remove "${target}" column from the permissions matrix?`;
+
+    showConfirmModal(msg, async () => {
+        showLoadingOverlay();
+        try {
+            const nextRoles = resolveActiveRoles(getActiveRoles().filter(r => r !== target));
+            await setDoc(doc(state.db, 'settings', 'roles'), { roles: nextRoles, updatedAt: serverTimestamp() });
+            state.rolesCache = nextRoles;
+            refreshRoleSelects();
+            renderPermissionsMatrix();
+            writeAuditLog({ action: 'ROLE_REMOVED', entityType: 'settings', entityId: 'roles', summary: `Removed role column "${target}" (${activeUsersCount} assigned staff)` });
+            showNotification(`Role column "${target}" removed.`);
+        } catch (error) {
+            console.error("Error removing role:", error);
+            showNotification("Failed to remove role.", true);
+        } finally {
+            hideLoadingOverlay();
+        }
+    });
+}
+
+/**
+ * Replaces the generic 'User' column with all active hotel departments (copying 'User' permissions).
+ * Keeps fallback 'User' permissions in Firestore so existing accounts continue working until migrated.
+ */
+export function handleReplaceUserWithDepartments() {
+    if (!hasPermission(state.userRole, 'manage_roles_permissions')) {
+        showNotification("You do not have permission to modify role levels.", true);
+        return;
+    }
+    const depts = getActiveDepartments();
+    if (!depts.length) {
+        showNotification("No hotel departments found to convert into roles.", true);
+        return;
+    }
+    const preview = buildDepartmentRolesReplacement({
+        currentRoles: getActiveRoles(),
+        departments: depts,
+        currentPermissions: state.rolePermissions || {}
+    });
+    const addedNote = preview.addedDeptRoles.length > 0
+        ? `Adding: ${preview.addedDeptRoles.join(', ')}. `
+        : 'All departments are already present. ';
+    showConfirmModal(
+        `Replace generic "User" column with your hotel departments? ${addedNote}(Note: Store maps to Storekeeper. Existing "User" staff keep access until migrated.)`,
+        async () => {
+            showLoadingOverlay();
+            try {
+                const batch = writeBatch(state.db);
+                batch.set(doc(state.db, 'settings', 'roles'), { roles: preview.roles, updatedAt: serverTimestamp() });
+                batch.set(doc(state.db, 'settings', 'permissions'), preview.permissions);
+                await batch.commit();
+
+                state.rolesCache = preview.roles;
+                state.rolePermissions = preview.permissions;
+                refreshRoleSelects();
+                renderPermissionsMatrix();
+                writeAuditLog({ action: 'ROLES_REPLACED_WITH_DEPTS', entityType: 'settings', entityId: 'roles', summary: `Replaced "User" with ${preview.addedDeptRoles.length} department roles` });
+                showNotification(`Replaced "User" with department role columns (${preview.addedDeptRoles.length} added).`);
+            } catch (error) {
+                console.error("Error replacing User role with departments:", error);
+                showNotification("Failed to update role columns.", true);
+            } finally {
+                hideLoadingOverlay();
+            }
+        }
+    );
+}
+
+/**
+ * Batch-updates active staff accounts currently assigned to generic role 'User'
+ * so their role matches their assigned hotel Department (Store -> Storekeeper).
+ */
+export function handleMigrateUserStaffToDepartments() {
+    if (!hasPermission(state.userRole, 'manage_users')) {
+        showNotification("You need Manage Staff Accounts permission to migrate user roles.", true);
+        return;
+    }
+    const targets = (state.allUsersCache || []).filter(u =>
+        u && u.status !== 'Deleted' && normalizeRole(u.role) === 'User' && String(u.department || '').trim()
+    ).slice(0, 400);
+    if (targets.length === 0) {
+        showNotification("No active staff accounts are currently assigned to generic 'User'.");
+        return;
+    }
+    showConfirmModal(
+        `Update ${targets.length} active staff account(s) from role "User" to match their Department (e.g. Kitchen, Housekeeping; Store → Storekeeper)?`,
+        async () => {
+            showLoadingOverlay();
+            try {
+                const batch = writeBatch(state.db);
+                let count = 0;
+                targets.forEach(u => {
+                    const nextRole = normalizeRole(u.department);
+                    if (!nextRole || isProtectedSystemRole(nextRole)) return;
+                    batch.update(doc(state.db, 'users', u.id), { role: nextRole });
+                    count += 1;
+                });
+                if (count === 0) {
+                    showNotification("No eligible accounts to migrate.");
+                    return;
+                }
+                await batch.commit();
+                writeAuditLog({ action: 'USER_ROLES_MIGRATED', entityType: 'user', entityId: 'batch', summary: `Migrated ${count} generic "User" accounts to department roles` });
+                showNotification(`Migrated ${count} staff account(s) to their department role!`);
+            } catch (error) {
+                console.error("Error migrating User accounts:", error);
+                showNotification("Failed to migrate staff accounts.", true);
+            } finally {
+                hideLoadingOverlay();
+            }
+        }
+    );
+}
+
+/**
+ * Resets built-in role permissions to standard hotel defaults while preserving custom/department role columns.
  */
 export function handleResetRolePermissions() {
     if (!hasPermission(state.userRole, 'manage_roles_permissions')) {
@@ -5498,11 +5698,15 @@ export function handleResetRolePermissions() {
         return;
     }
 
-    showConfirmModal("Are you sure you want to reset all role permissions to standard hotel defaults?", async () => {
+    showConfirmModal("Reset built-in roles to standard hotel defaults? Custom/department role columns will keep ['create_request'] so nobody loses access.", async () => {
         showLoadingOverlay();
         try {
-            await setDoc(doc(state.db, 'settings', 'permissions'), DEFAULT_ROLE_PERMISSIONS);
-            state.rolePermissions = { ...DEFAULT_ROLE_PERMISSIONS };
+            const nextPerms = { ...DEFAULT_ROLE_PERMISSIONS };
+            getActiveRoles().forEach(r => {
+                if (!nextPerms[r]) nextPerms[r] = ['create_request'];
+            });
+            await setDoc(doc(state.db, 'settings', 'permissions'), nextPerms);
+            state.rolePermissions = nextPerms;
             writeAuditLog({ action: 'PERMISSIONS_RESET', entityType: 'settings', entityId: 'permissions', summary: 'Reset RBAC permissions matrix to hotel defaults' });
             updateUIVisibility();
             renderPermissionsMatrix();

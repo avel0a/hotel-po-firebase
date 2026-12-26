@@ -16,6 +16,10 @@ import {
     roundQty,
     formatMoney,
     normalizeRole,
+    isProtectedSystemRole,
+    buildShortRoleLabel,
+    resolveActiveRoles,
+    buildDepartmentRolesReplacement,
     ROLES,
     DEFAULT_ROLE_PERMISSIONS,
     INVENTORY_ACCESS_PERMISSIONS,
@@ -218,8 +222,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.23.5) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.23.5';
+// 5. Verify cache-buster consistency (?v=3.24.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.24.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -742,7 +746,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.23.5`), 'sw.js cache version must match 3.23.5');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.24.0`), 'sw.js cache version must match 3.24.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1505,4 +1509,37 @@ assert.ok(
     cssSrc.includes('html.dark #approvals .approval-item-row'),
     'Dark mode must define Tailwind gray-750, high-contrast dark text, dark glassy modal shell, and dark approval card headers/items'
 );
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, unified unpaid banner & dark-mode contrast checks passed (v3.23.5)');
+// v3.24.0 Dynamic Custom & Department Role Columns (replace 'User' with departments + add/remove roles + migrate staff)
+assert.equal(isProtectedSystemRole('System Administrator'), true);
+assert.equal(isProtectedSystemRole('Kitchen'), false);
+assert.equal(buildShortRoleLabel('System Administrator'), 'Admin');
+assert.equal(buildShortRoleLabel('Information Technology'), 'IT');
+assert.equal(buildShortRoleLabel('Food&Beverage'), 'F&B');
+assert.equal(buildShortRoleLabel('Head Chef'), 'Head Chef');
+
+const customRoleList = resolveActiveRoles(['Kitchen', 'kitchen', 'System Administrator', 'Store', 'Head Chef']);
+assert.deepEqual(customRoleList, ['Kitchen', 'Storekeeper', 'Head Chef', 'System Administrator']);
+
+const replaced = buildDepartmentRolesReplacement({
+    currentRoles: ROLES,
+    departments: ['Store', 'Purchasing', 'Housekeeping', 'Kitchen', 'Food&Beverage', 'Finance'],
+    currentPermissions: {
+        User: ['create_request', 'view_vendors'],
+        Purchasing: ['create_request', 'place_purchase_orders'],
+        Storekeeper: ['create_request', 'manage_inventory']
+    }
+});
+assert.ok(!replaced.roles.includes('User'), 'Replaced role list must drop generic User');
+assert.ok(replaced.roles.includes('Housekeeping') && replaced.roles.includes('Kitchen') && replaced.roles.includes('Food&Beverage') && replaced.roles.includes('Finance'));
+assert.ok(replaced.roles.includes('Purchasing') && replaced.roles.includes('Storekeeper'));
+assert.equal(replaced.roles[replaced.roles.length - 1], 'System Administrator', 'System Administrator must remain last');
+assert.deepEqual(replaced.permissions['Kitchen'], ['create_request', 'view_vendors'], 'Department roles must inherit User permissions');
+assert.deepEqual(replaced.permissions['User'], ['create_request', 'view_vendors'], 'Legacy User fallback permissions must be preserved until staff migration');
+assert.equal(replaced.permissions['System Administrator'].length, AVAILABLE_PERMISSIONS.length);
+
+assert.ok(rulesSrc.includes("settingId == 'permissions' || settingId == 'roles'"), 'firestore.rules must gate settings/roles with manage_roles_permissions');
+assert.ok(indexHtml.includes('id="add-role-form"') && indexHtml.includes('id="replace-user-with-depts-btn"') && indexHtml.includes('id="migrate-user-staff-btn"') && indexHtml.includes('id="permissions-matrix-thead"'), 'index.html missing dynamic role manager UI');
+assert.ok(uiSrc.includes('export function getActiveRoles(') && uiSrc.includes('export function refreshRoleSelects(') && uiSrc.includes('remove-role-btn'), 'ui.js must render dynamic role columns & dropdowns');
+assert.ok(actionsSrc.includes('export async function handleAddRole(') && actionsSrc.includes('export function handleRemoveRole(') && actionsSrc.includes('export function handleReplaceUserWithDepartments(') && actionsSrc.includes('export function handleMigrateUserStaffToDepartments('), 'actions.js missing dynamic role management handlers');
+assert.ok(authSrc.includes("'settings', 'roles'") && authSrc.includes('state.rolesCache'), 'auth.js must preload and listen to settings/roles');
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode & dynamic roles checks passed (v3.24.0)');
