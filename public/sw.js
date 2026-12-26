@@ -3,11 +3,11 @@
  * - Network-first for HTML/JS/CSS so new deploys always activate immediately.
  * - Strictly bypasses Firebase Auth/Firestore/Storage APIs and non-GET requests.
  */
-const CACHE_NAME = 'hotel-po-shell-v3.23.4';
+const CACHE_NAME = 'hotel-po-shell-v3.23.5';
 const SHELL_ASSETS = [
     '/',
     '/index.html',
-    '/css/styles.css?v=3.23.4',
+    '/css/styles.css?v=3.23.5',
     '/manifest.json',
     '/icon.svg',
     '/icons/icon-192.png',

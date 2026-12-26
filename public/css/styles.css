@@ -677,6 +677,13 @@ html.dark #login-page .login-card {
     box-shadow: 0 8px 32px rgba(99,179,237,0.12);
     border: 1px solid rgba(255,255,255,0.18);
 }
+html.dark .modal > div,
+body.dark .modal > div {
+    background: linear-gradient(135deg, rgba(26,54,93,0.82) 0%, rgba(17,24,39,0.88) 100%);
+    box-shadow: 0 12px 40px rgba(0,0,0,0.55);
+    border: 1px solid rgba(148,163,184,0.24);
+    color: #f1f5f9;
+}
 .notification {
     animation: popIn 0.5s cubic-bezier(.68,-0.55,.27,1.55);
 }
@@ -778,46 +785,78 @@ body.dark .svg-bg, html.dark .svg-bg {
 }
 
 /* --------------------------------------------------------------------------
-   Dark Mode Overrides
+   Dark Mode Overrides (Strictly scoped — Light Mode untouched)
    -------------------------------------------------------------------------- */
 html.dark {
-    background-color: #1a202c;
-    color: #e2e8f0;
+    background-color: #0f172a;
+    color: #f1f5f9;
 }
-html.dark .bg-gray-100 { background-color: #1a202c; }
-html.dark .bg-gray-50 { background-color: #2d3748; }
-html.dark .bg-white { background-color: #2d3748; color: #e2e8f0; }
+html.dark .bg-gray-100 { background-color: #111827; }
+html.dark .bg-gray-50,
+html.dark .bg-slate-50 { background-color: #1e293b; }
+html.dark .bg-gray-50\/90,
+html.dark .bg-gray-50\/70,
+html.dark .bg-gray-50\/60,
+html.dark .bg-gray-50\/50 { background-color: rgba(30, 41, 59, 0.92); }
+html.dark .bg-orange-50\/40 { background-color: rgba(67, 20, 7, 0.45); }
+html.dark .bg-orange-50\/90 { background-color: rgba(67, 20, 7, 0.58); }
+html.dark .bg-white { background-color: #1f2937; color: #f1f5f9; }
+html.dark .bg-white\/90 { background-color: rgba(31, 41, 55, 0.92); }
 html.dark .shadow, html.dark .shadow-sm, html.dark .shadow-xl, html.dark .shadow-2xl { box-shadow: 0 0 15px rgba(0,0,0,0.5); }
-html.dark .text-gray-700 { color: #cbd5e0; }
-html.dark .text-gray-500 { color: #a0aec0; }
-html.dark .border-gray-300 { border-color: #4a5568; }
-html.dark .divide-gray-200 { border-color: #4a5568; }
-html.dark .hover\:bg-gray-100:hover { background-color: #4a5568; }
-html.dark .hover\:bg-gray-200:hover { background-color: #4a5568; }
-html.dark .bg-blue-100 { background-color: #2b6cb0; }
-html.dark .text-blue-800 { color: #bee3f8; }
-html.dark .bg-green-100 { background-color: #38a169; }
-html.dark .text-green-800 { color: #9ae6b4; }
-html.dark .bg-red-100 { background-color: #e53e3e; }
-html.dark .text-red-800 { color: #feb2b2; }
-html.dark .bg-yellow-100 { background-color: #d69e2e; }
-html.dark .text-yellow-800 { color: #f6e05e; }
-html.dark .bg-purple-100 { background-color: #805ad5; }
-html.dark .text-purple-800 { color: #d6bcfa; }
+html.dark .text-gray-900:not(.bg-amber-400):not(.bg-emerald-400):not(.bg-yellow-400),
+html.dark .text-slate-900:not(.bg-amber-400):not(.bg-emerald-400):not(.bg-yellow-400) { color: #f8fafc; }
+html.dark .text-gray-800,
+html.dark .text-slate-800 { color: #f1f5f9; }
+html.dark .text-gray-700,
+html.dark .text-slate-700 { color: #e2e8f0; }
+html.dark .text-gray-600,
+html.dark .text-slate-600 { color: #cbd5e1; }
+html.dark .text-gray-500,
+html.dark .text-slate-500 { color: #cbd5e1; }
+html.dark .text-gray-400 { color: #b6c2d2; }
+html.dark .sidebar-badge.text-gray-900,
+html.dark .mobile-nav-badge.text-gray-900 { color: #111827 !important; }
+html.dark .text-amber-700 { color: #fcd34d; }
+html.dark .text-amber-800 { color: #fde68a; }
+html.dark .text-amber-900 { color: #fef3c7; }
+html.dark .text-orange-700 { color: #fdba74; }
+html.dark .text-orange-800 { color: #fed7aa; }
+html.dark .text-emerald-700 { color: #6ee7b7; }
+html.dark .text-rose-600 { color: #fda4af; }
+html.dark .text-indigo-700 { color: #a5b4fc; }
+html.dark .text-purple-700 { color: #d8b4fe; }
+html.dark .border-gray-200,
+html.dark .border-slate-200 { border-color: #334155; }
+html.dark .border-gray-300 { border-color: #475569; }
+html.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) { border-color: #334155; }
+html.dark .hover\:bg-gray-100:hover { background-color: #334155; }
+html.dark .hover\:bg-gray-200:hover { background-color: #475569; }
+html.dark .bg-blue-100 { background-color: rgba(30, 58, 138, 0.72); }
+html.dark .text-blue-800 { color: #bfdbfe; }
+html.dark .bg-green-100 { background-color: rgba(20, 83, 45, 0.78); }
+html.dark .text-green-800 { color: #bbf7d0; }
+html.dark .bg-red-100 { background-color: rgba(127, 29, 29, 0.78); }
+html.dark .text-red-800 { color: #fecaca; }
+html.dark .bg-yellow-100 { background-color: rgba(113, 63, 18, 0.85); }
+html.dark .text-yellow-800 { color: #fef08a; }
+html.dark .bg-amber-100 { background-color: rgba(120, 53, 15, 0.78); }
+html.dark .bg-amber-100:hover { background-color: rgba(146, 64, 14, 0.88); }
+html.dark .bg-purple-100 { background-color: rgba(88, 28, 135, 0.78); }
+html.dark .text-purple-800 { color: #e9d5ff; }
 html.dark .text-hotel-primary { color: #90cdf4; }
 html.dark .bg-hotel-primary { background-color: #2a4365; }
 html.dark .hover\:bg-hotel-secondary:hover { background-color: #4a5568; }
 html.dark .text-hotel-accent { color: #63b3ed; }
-html.dark .hover\:text-hotel-secondary:hover { color: #a0aec0; }
+html.dark .hover\:text-hotel-secondary:hover { color: #cbd5e1; }
 html.dark input, html.dark select, html.dark textarea {
-    background-color: #4a5568;
-    border-color: #636b6f;
-    color: #e2e8f0;
+    background-color: #1e293b;
+    border-color: #475569;
+    color: #f8fafc;
 }
-html.dark input::placeholder, html.dark textarea::placeholder { color: #a0aec0; }
+html.dark input::placeholder, html.dark textarea::placeholder { color: #94a3b8; }
 html.dark .focus\:border-hotel-accent:focus { border-color: #63b3ed; }
 html.dark .focus\:ring-hotel-accent:focus { --tw-ring-color: #63b3ed; }
-html.dark #report-printable-content { background-color: #2d3748; }
+html.dark #report-printable-content { background-color: #1f2937; }
 
 /* --------------------------------------------------------------------------
    New Request Form
@@ -968,9 +1007,9 @@ html.dark .section-content > .bg-white {
 html.dark .section-content input,
 html.dark .section-content select,
 html.dark .section-content textarea {
-    border-color: #4a5568;
-    background-color: #2d3748;
-    color: #e2e8f0;
+    border-color: #475569;
+    background-color: #1e293b;
+    color: #f8fafc;
 }
 .section-content input:focus,
 .section-content select:focus,
@@ -997,7 +1036,7 @@ html.dark .section-content textarea:focus {
     background-color: #f7fafc;
 }
 html.dark .section-content table thead {
-    background-color: #4a5568;
+    background-color: #0f172a;
 }
 .section-content table th {
     padding: 0.75rem 1.5rem;
@@ -1009,8 +1048,8 @@ html.dark .section-content table thead {
     border-bottom: 1px solid #edf2f7;
 }
 html.dark .section-content table th {
-    color: #cbd5e0;
-    border-bottom-color: #4a5568;
+    color: #e2e8f0;
+    border-bottom-color: #334155;
 }
 .section-content table td {
     padding: 1rem 1.5rem;
@@ -1018,8 +1057,8 @@ html.dark .section-content table th {
     color: #2d3748;
 }
 html.dark .section-content table td {
-    border-bottom-color: #4a5568;
-    color: #e2e8f0;
+    border-bottom-color: #334155;
+    color: #f1f5f9;
 }
 .section-content table tbody tr:last-child td {
     border-bottom: none;
@@ -1028,7 +1067,7 @@ html.dark .section-content table td {
     background-color: #f0f4f8;
 }
 html.dark .section-content table tbody tr:hover {
-    background-color: #3a475a;
+    background-color: #334155;
 }
 
 /* --------------------------------------------------------------------------
@@ -1039,7 +1078,9 @@ html.dark .section-content table tbody tr:hover {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
 }
 html.dark #approvals .approval-card {
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    background-color: #1f2937;
+    border-color: #475569;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 #approvals .approval-card .bg-gray-50 {
     border-top-left-radius: 0.75rem;
@@ -1047,7 +1088,12 @@ html.dark #approvals .approval-card {
     padding: 1rem 1.5rem;
 }
 html.dark #approvals .approval-card .bg-gray-50 {
-    background-color: #4a5568;
+    background-color: #0f172a;
+    border-bottom-color: #334155;
+}
+html.dark #approvals .approval-item-row {
+    background-color: #1e293b;
+    border-color: #475569;
 }
 #approvals .approval-card .approve-btn,
 #approvals .approval-card .reject-btn {
