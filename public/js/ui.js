@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.24.1';
-import { doc, getDoc } from './firebase.js?v=3.24.1';
+import state from './state.js?v=3.24.2';
+import { doc, getDoc } from './firebase.js?v=3.24.2';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -28,7 +28,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.24.1';
+} from './config.js?v=3.24.2';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -1095,11 +1095,9 @@ function renderPermFocusPanel() {
         rose: 'text-rose-600 dark:text-rose-400'
     };
 
-    const rolePillsHtml = roles.map(r => {
-        const active = r === role;
-        const cnt = isProtectedSystemRole(r) ? total : AVAILABLE_PERMISSIONS.filter(p => isPermCheckedInView(r, p.id)).length;
-        return `<button type="button" class="perm-focus-pill shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap ${active ? 'bg-hotel-primary text-white border-hotel-primary shadow-sm' : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:border-hotel-accent'}" data-role="${escapeHtml(r)}">${escapeHtml(buildShortRoleLabel(r))} <span class="opacity-75 text-[10px]">${cnt}/${total}</span></button>`;
-    }).join('');
+    const roleIdx = Math.max(0, roles.indexOf(role));
+    const prevRole = roles[(roleIdx - 1 + roles.length) % roles.length];
+    const nextRole = roles[(roleIdx + 1) % roles.length];
 
     const roleSelectOpts = roles.map(r => {
         const cnt = isProtectedSystemRole(r) ? total : AVAILABLE_PERMISSIONS.filter(p => isPermCheckedInView(r, p.id)).length;
@@ -1123,14 +1121,14 @@ function renderPermFocusPanel() {
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                 : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800';
             const searchBlob = `${perm.label} ${perm.desc} ${perm.level} ${cat.label} ${perm.id} ${scopeLabel}`;
-            return `<label class="perm-focus-row flex items-center justify-between gap-3 p-3.5 min-h-[58px] border-t border-gray-100 dark:border-gray-700/80 ${isAdmin ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-blue-50/50 dark:hover:bg-blue-950/25 active:bg-blue-50 dark:active:bg-blue-950/40'} transition-colors" data-category="${escapeHtml(cat.id)}" data-level="${escapeHtml(perm.level)}" data-search="${escapeHtml(searchBlob)}">
-                <div class="min-w-0 flex-1">
+            return `<label class="perm-focus-row w-full max-w-full min-w-0 flex items-center justify-between gap-3 p-3.5 min-h-[58px] border-t border-gray-100 dark:border-gray-700/80 ${isAdmin ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-blue-50/50 dark:hover:bg-blue-950/25 active:bg-blue-50 dark:active:bg-blue-950/40'} transition-colors" data-category="${escapeHtml(cat.id)}" data-level="${escapeHtml(perm.level)}" data-search="${escapeHtml(searchBlob)}">
+                <div class="min-w-0 flex-1 overflow-hidden">
                     <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-sm sm:text-xs font-semibold text-gray-800 dark:text-gray-100 leading-snug">${escapeHtml(perm.label)}</span>
+                        <span class="text-sm sm:text-xs font-semibold text-gray-800 dark:text-gray-100 leading-snug break-words">${escapeHtml(perm.label)}</span>
                         <span class="inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${lvlBadgeCls}">${escapeHtml(perm.level)}</span>
                         <span class="inline-flex px-1.5 py-0.5 rounded text-[9px] font-semibold border ${scopeCls}">${escapeHtml(scopeLabel)}</span>
                     </div>
-                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">${escapeHtml(perm.desc)}</p>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug break-words">${escapeHtml(perm.desc)}</p>
                 </div>
                 <span class="perm-switch">
                     <input type="checkbox" class="perm-focus-switch" data-role="${escapeHtml(role)}" data-permission="${escapeHtml(perm.id)}" data-category="${escapeHtml(cat.id)}" ${isChecked ? 'checked' : ''} ${isAdmin ? 'disabled' : ''}>
@@ -1139,12 +1137,12 @@ function renderPermFocusPanel() {
             </label>`;
         }).join('');
 
-        return `<div class="perm-focus-cat-card rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-hidden shadow-sm" data-category="${escapeHtml(cat.id)}">
+        return `<div class="perm-focus-cat-card min-w-0 max-w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-hidden shadow-sm" data-category="${escapeHtml(cat.id)}">
             <div class="px-3.5 py-2.5 bg-gray-50 dark:bg-gray-750 flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
-                    <i class="fas ${escapeHtml(cat.icon)} ${iconCls}"></i>
+                    <i class="fas ${escapeHtml(cat.icon)} ${iconCls} shrink-0"></i>
                     <span class="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-100 truncate">${escapeHtml(cat.label)}</span>
-                    <span class="text-[11px] font-semibold text-gray-500 dark:text-gray-400">(${catOn}/${catPerms.length})</span>
+                    <span class="text-[11px] font-semibold text-gray-500 dark:text-gray-400 shrink-0">(${catOn}/${catPerms.length})</span>
                 </div>
                 ${isAdmin ? '<span class="text-[10px] font-bold text-purple-600 dark:text-purple-300">Locked Full Access</span>' : `
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -1157,21 +1155,24 @@ function renderPermFocusPanel() {
     }).join('');
 
     panel.innerHTML = `
-        <div class="p-3.5 rounded-xl border border-hotel-primary/25 dark:border-hotel-accent/30 bg-blue-50/40 dark:bg-slate-900/40 space-y-3">
-            <div class="perm-role-pills-scroll flex items-center gap-1.5 overflow-x-auto pb-1">${rolePillsHtml}</div>
-            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                <div class="md:col-span-5">
-                    <label for="perm-focus-role-select" class="block text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 mb-1">Editing Role / Department</label>
-                    <select id="perm-focus-role-select" class="w-full p-2.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100">${roleSelectOpts}</select>
-                </div>
-                <div class="md:col-span-4">
-                    <label for="perm-focus-copy-select" class="block text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 mb-1">Quick Copy Permissions From</label>
-                    <div class="flex gap-1.5">
-                        <select id="perm-focus-copy-select" class="flex-1 min-w-0 p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" ${isAdmin ? 'disabled' : ''}>${copyOpts}</select>
-                        <button type="button" id="perm-focus-copy-btn" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50" ${isAdmin ? 'disabled' : ''}>Copy</button>
+        <div class="min-w-0 max-w-full p-3.5 rounded-xl border border-hotel-primary/25 dark:border-hotel-accent/30 bg-blue-50/40 dark:bg-slate-900/40 space-y-3">
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end min-w-0">
+                <div class="md:col-span-5 min-w-0">
+                    <label for="perm-focus-role-select" class="block text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 mb-1">Editing Role / Department (${roleIdx + 1} of ${roles.length})</label>
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <button type="button" class="perm-focus-pill shrink-0 w-10 h-10 inline-flex items-center justify-center rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-100 hover:border-hotel-accent" data-role="${escapeHtml(prevRole)}" title="Previous role (${escapeHtml(buildShortRoleLabel(prevRole))})" aria-label="Previous role"><i class="fas fa-chevron-left text-xs"></i></button>
+                        <select id="perm-focus-role-select" class="flex-1 min-w-0 h-10 px-2.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100">${roleSelectOpts}</select>
+                        <button type="button" class="perm-focus-pill shrink-0 w-10 h-10 inline-flex items-center justify-center rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-100 hover:border-hotel-accent" data-role="${escapeHtml(nextRole)}" title="Next role (${escapeHtml(buildShortRoleLabel(nextRole))})" aria-label="Next role"><i class="fas fa-chevron-right text-xs"></i></button>
                     </div>
                 </div>
-                <div class="md:col-span-3 flex items-center justify-between gap-2">
+                <div class="md:col-span-4 min-w-0">
+                    <label for="perm-focus-copy-select" class="block text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 mb-1">Quick Copy Permissions From</label>
+                    <div class="flex gap-1.5 min-w-0">
+                        <select id="perm-focus-copy-select" class="flex-1 min-w-0 h-10 px-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" ${isAdmin ? 'disabled' : ''}>${copyOpts}</select>
+                        <button type="button" id="perm-focus-copy-btn" class="px-3 h-10 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50" ${isAdmin ? 'disabled' : ''}>Copy</button>
+                    </div>
+                </div>
+                <div class="md:col-span-3 flex items-center justify-between gap-2 min-w-0">
                     <div class="flex-1 min-w-0">
                         <div class="flex items-center justify-between text-[11px] font-bold text-gray-700 dark:text-gray-200 mb-1">
                             <span id="perm-focus-role-count">${enabledCount} of ${total} enabled</span>
@@ -1181,11 +1182,11 @@ function renderPermFocusPanel() {
                             <div id="perm-focus-role-progress" class="h-full rounded-full bg-hotel-primary dark:bg-hotel-accent transition-all" style="width:${pct}%"></div>
                         </div>
                     </div>
-                    ${isAdmin ? '' : `<button type="button" class="remove-role-btn shrink-0 px-2.5 py-2 rounded-lg border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold" data-role="${escapeHtml(role)}" title="Remove ${escapeHtml(role)} role"><i class="fas fa-trash-alt"></i></button>`}
+                    ${isAdmin ? '' : `<button type="button" class="remove-role-btn shrink-0 w-10 h-10 inline-flex items-center justify-center rounded-lg border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold" data-role="${escapeHtml(role)}" title="Remove ${escapeHtml(role)} role"><i class="fas fa-trash-alt"></i></button>`}
                 </div>
             </div>
         </div>
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${catCardsHtml}</div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 min-w-0 max-w-full">${catCardsHtml}</div>
     `;
 }
 
@@ -1463,7 +1464,6 @@ export function renderPermissionsMatrix() {
             const chip = e.target.closest('.perm-jump-role-chip');
             if (!chip) return;
             setPermissionsViewMode('focus', chip.dataset.role || '');
-            document.getElementById('perm-focus-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         });
     }
 

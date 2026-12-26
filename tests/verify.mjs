@@ -222,8 +222,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.24.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.24.1';
+// 5. Verify cache-buster consistency (?v=3.24.2) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.24.2';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -746,7 +746,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.24.1`), 'sw.js cache version must match 3.24.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.24.2`), 'sw.js cache version must match 3.24.2');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1554,4 +1554,14 @@ assert.ok(
     uiSrc.includes('perm-focus-copy-btn'),
     'Permissions GUI must provide Single Role Focus toggle switches, Copy From, sticky matrix, and unsaved indicator'
 );
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode, dynamic roles & mobile/PC permissions GUI checks passed (v3.24.1)');
+// v3.24.2 Fix Permissions GUI wiggle & floating mid-screen Reset bar
+assert.ok(
+    !indexHtml.includes('sticky bottom-0 z-20 bg-white/95') &&
+    indexHtml.includes('overscroll-x-contain') &&
+    cssSrc.includes('overscroll-behavior-x: contain;') &&
+    !uiSrc.includes('perm-role-pills-scroll') &&
+    uiSrc.includes('aria-label="Previous role"') &&
+    uiSrc.includes('aria-label="Next role"'),
+    'Permissions GUI must not float Reset bar mid-screen, must contain horizontal scroll, and must use Prev/Next role picker without wiggling pill overflow'
+);
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode, dynamic roles & stable permissions GUI checks passed (v3.24.2)');
