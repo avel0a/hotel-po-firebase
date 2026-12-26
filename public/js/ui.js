@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.23.1';
-import { doc, getDoc } from './firebase.js?v=3.23.1';
+import state from './state.js?v=3.23.2';
+import { doc, getDoc } from './firebase.js?v=3.23.2';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -27,7 +27,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.23.1';
+} from './config.js?v=3.23.2';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -1291,7 +1291,7 @@ export function showItemModal(item = null) {
                                 ${INVENTORY_CATEGORIES.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
                             </select>
                         </div>
-                        <div class="grid grid-cols-2 gap-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                                 <label for="item-unit" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Base Unit</label>
                                 <select id="item-unit" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm">
@@ -1304,7 +1304,7 @@ export function showItemModal(item = null) {
                                 <input type="number" min="1" step="1" id="item-package-size" value="1" placeholder="e.g. 25" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm">
                             </div>
                         </div>
-                        <div class="grid grid-cols-2 gap-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                                 <label for="item-stock" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Current Stock</label>
                                 <input type="number" step="any" id="item-stock" min="0" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 font-bold transition-colors duration-300 text-sm" required>
@@ -1314,7 +1314,7 @@ export function showItemModal(item = null) {
                                 <input type="number" step="any" id="item-min" min="0" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm" required>
                             </div>
                         </div>
-                        <div class="grid grid-cols-2 gap-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                                 <label for="item-price" class="block text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider mb-1">Base Unit Price (${escapeHtml(getHotelSettings().currency)})</label>
                                 <input type="number" step="0.01" min="0" id="item-price" class="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 transition-colors duration-300 text-sm" required>
@@ -1565,7 +1565,7 @@ export function showReceiveModal(item = null) {
             <form id="receive-stock-form" class="p-6 space-y-4">
                 ${itemSelectHtml}
 
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-gray-300 mb-1">Quantity Received</label>
                         <input type="number" step="any" id="receive-quantity" min="0.01" placeholder="e.g. 50" class="w-full p-2.5 text-sm border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-emerald-500 focus:border-emerald-500 transition-colors" required>
@@ -3165,7 +3165,7 @@ export function showCompleteServiceModal(req) {
             </div>
             <form id="complete-service-form" class="p-5 space-y-3.5 overflow-y-auto flex-1 text-xs">
                 <input type="hidden" id="svc-complete-id" value="${escapeHtml(req.id)}">
-                <div class="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 grid grid-cols-2 gap-2">
+                <div class="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div><span class="text-gray-500 block">Asset / Ref</span><strong class="text-gray-900 dark:text-gray-100">${escapeHtml(req.assetReference || 'N/A')}</strong></div>
                     <div><span class="text-gray-500 block">Vendor / Provider</span><strong class="text-gray-900 dark:text-gray-100">${escapeHtml(req.supplier || 'Vendor')}</strong></div>
                     <div><span class="text-gray-500 block">Service Type</span><strong class="text-gray-900 dark:text-gray-100">${escapeHtml(req.serviceType || 'Maintenance')}</strong></div>
@@ -3706,17 +3706,17 @@ export function showRequestDetailsModal(req) {
         : money(effectiveTotal);
 
     modal.innerHTML = `
-        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl transition-colors duration-300 relative overflow-hidden mx-4 max-h-[90vh] flex flex-col">
-            <div class="p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center bg-gray-50 dark:bg-gray-750">
-                <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100">Request ${escapeHtml(getDisplayRequestRef(req))}</h3>
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-2xl transition-colors duration-300 relative overflow-hidden sm:mx-4 max-h-[90vh] flex flex-col">
+            <div class="p-4 sm:p-5 border-b border-gray-200 dark:border-gray-700 flex justify-between items-start gap-2 bg-gray-50 dark:bg-gray-750 shrink-0">
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                    <h3 class="text-base sm:text-lg font-bold text-gray-800 dark:text-gray-100 break-words">Request ${escapeHtml(getDisplayRequestRef(req))}</h3>
                     ${typeBadge}
                     ${buildCreditBadgeHtml(req, paySummary)}
                     ${req.archived === true ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">ARCHIVED</span>' : ''}
                 </div>
-                <button id="close-request-details-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors" aria-label="Close details modal"><i class="fas fa-times"></i></button>
+                <button type="button" id="close-request-details-modal-btn" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors p-2 -mr-1 shrink-0 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg" aria-label="Close details modal"><i class="fas fa-times text-lg"></i></button>
             </div>
-            <div class="p-6 space-y-4 overflow-y-auto flex-1">
+            <div class="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
                 ${req._qrVerified ? `
                 <div class="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-400 dark:border-emerald-700 text-xs text-emerald-950 dark:text-emerald-100 flex items-start gap-2.5">
                     <i class="fas fa-check-circle text-emerald-600 dark:text-emerald-400 text-base mt-0.5 shrink-0"></i>
@@ -3825,7 +3825,7 @@ export function showRequestDetailsModal(req) {
                 </div>
                 ${rejectedItemsBox}
                 ${hasFinBreakdown ? `
-                <div class="bg-gray-50 dark:bg-gray-750 p-3 rounded-lg border border-gray-200 dark:border-gray-700 text-xs space-y-1 max-w-xs ml-auto">
+                <div class="bg-gray-50 dark:bg-gray-750 p-3 rounded-lg border border-gray-200 dark:border-gray-700 text-xs space-y-1 w-full sm:max-w-xs sm:ml-auto">
                     ${hasPriceVariance ? `<div class="flex justify-between text-gray-500"><span>Original Estimate:</span><span>${money(origEstimate)}</span></div>` : ''}
                     <div class="flex justify-between"><span class="text-gray-500">Items Subtotal:</span><span class="font-semibold">${money(req.actualSubtotalCost ?? req.subtotalCost ?? 0)}</span></div>
                     ${Number(req.discountAmount || 0) > 0 ? `<div class="flex justify-between text-emerald-700 dark:text-emerald-400"><span>Discount:</span><span>-${money(req.discountAmount)}</span></div>` : ''}
@@ -3834,7 +3834,7 @@ export function showRequestDetailsModal(req) {
                 </div>
                 ` : ''}
             </div>
-            <div class="p-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 flex flex-wrap justify-between items-center gap-2">
+            <div class="p-3 sm:p-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 flex flex-wrap justify-between items-center gap-2 shrink-0">
                 <button type="button" id="footer-close-details-btn" class="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">Close</button>
                 <div class="flex flex-wrap items-center gap-2">
                     ${officialVoucherBtnsHtml}
@@ -3928,7 +3928,7 @@ export function showRecordPaymentModal(req) {
                     <label for="pay-amount" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Payment Amount (${escapeHtml(getHotelSettings().currency)}) *</label>
                     <input type="number" id="pay-amount" step="0.01" min="0.01" max="${summary.balanceDue.toFixed(2)}" value="${summary.balanceDue.toFixed(2)}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label for="pay-date" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Payment Date *</label>
                         <input type="date" id="pay-date" value="${todayIso}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
@@ -3998,7 +3998,7 @@ export function showReturnVendorModal(req) {
             </div>
             <form id="rtv-form" class="p-5 space-y-3 text-xs">
                 <input type="hidden" id="rtv-req-id" value="${escapeHtml(req.id)}">
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label for="rtv-credit-note" class="block font-semibold text-gray-700 dark:text-gray-200 mb-1">Credit Note / RTV # *</label>
                         <input type="text" id="rtv-credit-note" placeholder="e.g. CN-${escapeHtml(req.id.substring(0, 6).toUpperCase())}" required class="w-full p-2 border border-gray-300 dark:border-gray-600 dark:bg-gray-700 rounded">
@@ -8684,7 +8684,7 @@ export function showWasteModal() {
                     <label for="waste-item-id" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Inventory Item *</label>
                     <select id="waste-item-id" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700"><option value="">-- Select Store Item --</option>${itemOpts}</select>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label for="waste-quantity" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Write-Off Qty *</label>
                         <input type="number" step="any" min="0.001" id="waste-quantity" required placeholder="0" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-right font-bold">
@@ -8760,7 +8760,7 @@ export function showTransferModal() {
                     <label for="transfer-item-id" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Inventory Item *</label>
                     <select id="transfer-item-id" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700"><option value="">-- Select Item --</option>${itemOpts}</select>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label for="transfer-from-store" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">From Store *</label>
                         <select id="transfer-from-store" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">${locOpts(0)}</select>
@@ -8770,7 +8770,7 @@ export function showTransferModal() {
                         <select id="transfer-to-store" required class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700">${locOpts(Math.min(1, locs.length - 1))}</select>
                     </div>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label for="transfer-qty" class="block font-semibold uppercase text-[10px] text-gray-500 mb-0.5">Quantity *</label>
                         <input type="number" step="any" min="0.001" id="transfer-qty" required placeholder="0" class="w-full p-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-right font-bold">

@@ -3,9 +3,9 @@
  * All event handlers are registered here using event delegation where appropriate.
  */
 
-import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.1';
-import { doc, getDoc } from './firebase.js?v=3.23.1';
-import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.1';
+import state, { rebuildMergedRequestsCache } from './state.js?v=3.23.2';
+import { doc, getDoc } from './firebase.js?v=3.23.2';
+import { DEPARTMENTS, debounce, isRequiredByDateValid, getPresetDateRangeIso } from './config.js?v=3.23.2';
 import {
     loadTheme, showSection, showNotification, toggleTheme,
     addRequestItemRow, updateTotalCost, updateItemSubtotal,
@@ -35,7 +35,7 @@ import {
     showRfqModal, hideRfqModal, hideAssetHistoryModal,
     showRsnModal, hideRsnModal, showWasteModal, hideWasteModal, showTransferModal, hideTransferModal, hideTransferHistoryModal,
     applyLanguagePreference
-} from './ui.js?v=3.23.1';
+} from './ui.js?v=3.23.2';
 import {
     handleLogin, handleForgotPassword, handleLogout, handleCreateUser,
     handleEditUser, handleSaveUserEdit, handleResetUserPassword, handleDeleteUser,
@@ -62,8 +62,8 @@ import {
     handleStoreTransferSubmit, handleLoadTransferHistory, downloadStvPdf,
     downloadShelfLabelsPdf,
     downloadStocktakeSheetPdf, handlePostStocktakeAdjustments
-} from './actions.js?v=3.23.1';
-import { initializeFirebase } from './auth.js?v=3.23.1';
+} from './actions.js?v=3.23.2';
+import { initializeFirebase } from './auth.js?v=3.23.2';
 
 // ============================================================================
 // DOM Content Loaded — Wire everything up
@@ -78,6 +78,18 @@ document.addEventListener('DOMContentLoaded', () => {
     syncReqDateMin();
 
     // QR deep-link handled automatically by auth.js once signed in (opens verified voucher or shelf SKU)
+
+    // Lock background scroll whenever any pop-out modal is open (eliminates mobile scroll chaining & wiggle)
+    const modalEls = Array.from(document.querySelectorAll('.modal'));
+    if (modalEls.length > 0 && typeof MutationObserver === 'function') {
+        const syncBodyModalLock = () => {
+            const anyOpen = modalEls.some(m => !m.classList.contains('hidden'));
+            document.body.classList.toggle('modal-open', anyOpen);
+        };
+        const modalObserver = new MutationObserver(syncBodyModalLock);
+        modalEls.forEach(m => modalObserver.observe(m, { attributes: true, attributeFilter: ['class'] }));
+        syncBodyModalLock();
+    }
 
     const langToggleBtn = document.getElementById('lang-toggle-btn');
     if (langToggleBtn) {

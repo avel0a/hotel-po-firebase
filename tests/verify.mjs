@@ -217,8 +217,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.23.1) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.23.1';
+// 5. Verify cache-buster consistency (?v=3.23.2) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.23.2';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -741,7 +741,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.23.1`), 'sw.js cache version must match 3.23.1');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.23.2`), 'sw.js cache version must match 3.23.2');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1454,4 +1454,14 @@ const cssSrc = fs.readFileSync(path.join(rootDir, 'public', 'css', 'styles.css')
 assert.ok(cssSrc.includes('order-po-shell') && cssSrc.includes('order-po-items-table') && cssSrc.includes('order-po-scroll-body'), 'styles.css must contain mobile Place Order single-scroll & stacked card layout rules');
 assert.ok(uiSrc.includes('order-po-shell') && uiSrc.includes('order-po-scroll-body') && uiSrc.includes('Verified Authentic Live Record'), 'ui.js must expose mobile Place Order shell & QR verified banner');
 assert.ok(authSrc.includes('resolvePendingQrDeepLink') && authSrc.includes('parseVoucherRefCandidates'), 'auth.js must auto-open QR-scanned voucher/SKU after login');
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1, Tier 2, Tier 3 & v3.23.1 mobile/QR checks passed');
+
+// v3.23.2 Global Mobile Modal Stability (All 25 Pop-outs + Vendors Mobile Card Columns)
+assert.ok(
+    cssSrc.includes('body.modal-open') &&
+    cssSrc.includes('backdrop-filter: none !important;') &&
+    cssSrc.includes('overscroll-behavior: contain;') &&
+    cssSrc.includes('table.mobile-cards-vendors tbody td:nth-child(9)'),
+    'styles.css must lock background scroll, disable mobile modal blur wiggle, contain overscroll, and align Vendors mobile card col 9'
+);
+assert.ok(appSrc.includes('MutationObserver') && appSrc.includes("classList.toggle('modal-open'"), 'app.js must lock background scroll automatically via MutationObserver when any modal opens');
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR & global modal stability checks passed (v3.23.2)');
