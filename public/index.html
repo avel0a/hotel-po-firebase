@@ -29,6 +29,8 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
     <!-- QR Code Generation (version-pinned + SRI) -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1" crossorigin="anonymous"></script>
+    <!-- Styled Multi-Sheet Excel (.xlsx) Export (version-pinned + SRI) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js" integrity="sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz" crossorigin="anonymous"></script>
 
     <!-- Tailwind Configuration -->
     <script>
@@ -66,7 +68,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.24.2">
+    <link rel="stylesheet" href="/css/styles.css?v=3.25.0">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -974,8 +976,8 @@
                                 <button id="report-stock-reconciliation-btn" class="px-3 md:px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 requires-role transition-colors flex items-center text-xs md:text-sm font-medium shadow-sm" data-permission="view_audit_logs,manage_inventory" title="Reconcile inventory stock with movements log">
                                     <i class="fas fa-balance-scale mr-2"></i> Stock Reconciliation
                                 </button>
-                                <button id="download-csv-btn" class="px-3 md:px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 requires-role transition-colors flex items-center text-xs md:text-sm font-medium shadow-sm" data-permission="export_reports" title="Export as Excel / CSV file">
-                                    <i class="fas fa-file-excel mr-2"></i> Download Excel/CSV
+                                <button id="download-csv-btn" class="px-3 md:px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 requires-role transition-colors flex items-center text-xs md:text-sm font-medium shadow-sm" data-permission="export_reports" title="Export classified multi-sheet Excel (.xlsx) workbook">
+                                    <i class="fas fa-file-excel mr-2"></i> Download Excel (.xlsx)
                                 </button>
                                 <button id="download-pdf-btn" class="px-3 md:px-4 py-2 bg-hotel-accent text-white rounded-lg hover:bg-blue-600 requires-role transition-colors flex items-center text-xs md:text-sm font-medium shadow-sm" data-permission="export_reports" title="Export as PDF document">
                                     <i class="fas fa-file-pdf mr-2"></i> Download PDF
@@ -1803,6 +1805,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.24.2"></script>
+    <script type="module" src="/js/app.js?v=3.25.0"></script>
 </body>
 </html>

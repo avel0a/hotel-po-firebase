@@ -2692,3 +2692,279 @@ export function computeReportAnalytics(requests = []) {
     };
 }
 
+/** Sanitizes user-supplied strings against spreadsheet formula injection without corrupting numbers. */
+export function safeExcelText(val) {
+    if (val === null || val === undefined) return '';
+    const str = String(val);
+    if (/^[=+\-@\t\r]/.test(str) && !/^-\d+(\.\d+)?$/.test(str)) {
+        return `'${str}`;
+    }
+    return str;
+}
+
+/**
+ * Classifies & organizes filtered requests into a structured, Excel-ready multi-sheet dataset
+ * (Executive Summary, By Department, By Vendor, Purchase Orders, Store Requisitions, Service Orders,
+ * AP & Unpaid Credits, and All Line Items) with numeric fields for native Excel formulas & pivot tables.
+ */
+export function buildExcelReportDataset(requests = [], { users = [], refDate = new Date(), showEcDates = false } = {}) {
+    const list = Array.isArray(requests) ? requests : [];
+    const userEmailById = new Map();
+    (Array.isArray(users) ? users : []).forEach(u => {
+        if (u && u.id && u.email) userEmailById.set(u.id, u.email);
+    });
+
+    const analytics = computeReportAnalytics(list);
+    const ap = computeApPaymentAnalytics(list, refDate);
+    const statusMap = new Map();
+    const priorityMap = new Map();
+    const vendorPayMap = new Map();
+
+    const poRows = [];
+    const reqRows = [];
+    const svcRows = [];
+    const apRows = [];
+    const lineItemRows = [];
+
+    const fmtDate = (ts) => {
+        if (!ts) return '';
+        const d = typeof ts.toDate === 'function' ? ts.toDate() : (typeof ts.seconds === 'number' ? new Date(ts.seconds * 1000) : new Date(ts));
+        return Number.isNaN(d.getTime()) ? '' : getLocalDateIsoString(d);
+    };
+
+    for (const req of list) {
+        const isSvc = isServiceRequest(req);
+        const isPO = isPurchaseRequest(req);
+        const isExt = isPO || isSvc;
+        const ref = getDisplayRequestRef(req);
+        const isoDate = fmtDate(req.createdAt);
+        const ecDate = (showEcDates && isoDate) ? formatEthiopianDate(isoDate) : '';
+        const requestedBy = userEmailById.get(req.createdBy) || req.createdByEmail || '';
+        const approvedBy = req.processedByEmail ? `${req.processedByEmail}${req.processedByRole ? ` (${req.processedByRole})` : ''}` : '';
+        const orderedBy = req.orderedByEmail || '';
+        const vendorsList = isExt ? extractRequestVendors(req).map(v => (typeof v === 'string' ? v : v.name)).filter(Boolean) : [];
+        const vendorsStr = isExt ? (vendorsList.join(', ') || 'Unassigned') : 'Central Store';
+        const effective = roundQty(getEffectiveRequestCost(req), 2);
+        const estimated = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null
+            ? roundQty(Number(req.estimatedTotalCost), 2)
+            : effective;
+        const variance = roundQty(effective - estimated, 2);
+        const pay = isExt && isApTrackablePO(req) ? computePaymentSummary(req, refDate) : null;
+        const isCredit = isExt && (Boolean(req.isCreditPurchase) || isCreditPaymentTerm(req.paymentTerms));
+        const termsLabel = isExt ? normalizePaymentTerm(req.paymentTerms) : '';
+        const shortageNote = req.shortagePending
+            ? `Pending Dept Consent: ${req.shortageReason || ''}`
+            : (req.shortageConsentDecision ? `${req.shortageConsentDecision}: ${req.shortageReason || ''}` : '');
+        const combinedNotes = [req.notes, req.approvalNotes ? `Approval: ${req.approvalNotes}` : '', shortageNote].filter(Boolean).join(' | ');
+        const items = Array.isArray(req.items) ? req.items : [];
+
+        // Status & Priority summaries
+        const stKey = req.status || 'Unknown';
+        const stEntry = statusMap.get(stKey) || { status: stKey, count: 0, totalValue: 0 };
+        stEntry.count += 1;
+        stEntry.totalValue = roundQty(stEntry.totalValue + effective, 2);
+        statusMap.set(stKey, stEntry);
+
+        const prKey = req.priority || 'Normal';
+        const prEntry = priorityMap.get(prKey) || { priority: prKey, count: 0, totalValue: 0 };
+        prEntry.count += 1;
+        prEntry.totalValue = roundQty(prEntry.totalValue + effective, 2);
+        priorityMap.set(prKey, prEntry);
+
+        // Vendor payment rollup (attributed cleanly to primary vendor)
+        if (pay && isExt) {
+            const pvKey = vendorsList[0] || req.supplier || 'Unassigned Vendor';
+            const vp = vendorPayMap.get(pvKey) || { paid: 0, balanceDue: 0, overdue: 0 };
+            vp.paid = roundQty(vp.paid + pay.paidAmount, 2);
+            vp.balanceDue = roundQty(vp.balanceDue + pay.balanceDue, 2);
+            if (pay.isOverdue) vp.overdue = roundQty(vp.overdue + pay.balanceDue, 2);
+            vendorPayMap.set(pvKey, vp);
+        }
+
+        if (isPO) {
+            poRows.push({
+                ref,
+                date: isoDate,
+                ecDate,
+                department: req.department || '',
+                status: req.status || '',
+                vendors: vendorsStr,
+                paymentTerms: termsLabel,
+                isCredit: isCredit ? 'Yes' : 'No',
+                requestedBy,
+                approvedBy,
+                orderedBy,
+                invoiceRef: req.invoiceNumber || req.deliveryNote || req.orderRef || '',
+                estimated,
+                subtotal: roundQty(Number(req.subtotalCost || 0), 2),
+                tax: roundQty(Number(req.taxAmount || 0), 2),
+                discount: roundQty(Number(req.discountAmount || 0), 2),
+                actualTotal: effective,
+                variance,
+                whtRate: pay ? roundQty(pay.whtRate || 0, 2) : 0,
+                whtAmount: pay ? roundQty(pay.whtAmount || 0, 2) : 0,
+                rtvCredit: pay ? roundQty(pay.creditNoteTotal || 0, 2) : 0,
+                netPayable: pay ? pay.netPayable : 0,
+                paid: pay ? pay.paidAmount : 0,
+                balanceDue: pay ? pay.balanceDue : 0,
+                paymentStatus: pay ? pay.paymentStatus : 'N/A (Not Ordered)',
+                dueDate: pay ? (pay.dueDate || '') : '',
+                priority: req.priority || 'Normal',
+                archived: req.archived === true ? 'Yes' : 'No',
+                notes: combinedNotes
+            });
+        } else if (isSvc) {
+            svcRows.push({
+                ref,
+                date: isoDate,
+                category: req.serviceCategory || 'Service',
+                serviceType: req.serviceType || '',
+                assetReference: req.assetReference || '',
+                department: req.department || '',
+                status: req.status || '',
+                vendor: vendorsStr,
+                paymentTerms: termsLabel,
+                isCredit: isCredit ? 'Yes' : 'No',
+                estimated,
+                actualTotal: effective,
+                variance,
+                whtAmount: pay ? roundQty(pay.whtAmount || 0, 2) : 0,
+                netPayable: pay ? pay.netPayable : 0,
+                paid: pay ? pay.paidAmount : 0,
+                balanceDue: pay ? pay.balanceDue : 0,
+                paymentStatus: pay ? pay.paymentStatus : 'N/A (Not Ordered)',
+                dueDate: pay ? (pay.dueDate || '') : '',
+                nextServiceDue: req.nextServiceDue || '',
+                mileage: req.nextMileage || req.currentMileage || '',
+                notes: combinedNotes
+            });
+        } else {
+            const returned = roundQty(Number(req.returnedToStoreTotal || 0), 2);
+            reqRows.push({
+                ref,
+                date: isoDate,
+                department: req.department || '',
+                status: req.status || '',
+                requestedBy,
+                approvedBy,
+                itemCount: items.length,
+                issuedValue: effective,
+                returnedRsn: returned,
+                netDeptCharge: roundQty(Math.max(0, effective - returned), 2),
+                priority: req.priority || 'Normal',
+                archived: req.archived === true ? 'Yes' : 'No',
+                notes: combinedNotes
+            });
+        }
+
+        if (pay && isExt) {
+            apRows.push({
+                ref,
+                flow: isSvc ? 'Service (WO)' : 'Purchase (PO)',
+                date: isoDate,
+                department: req.department || '',
+                vendor: vendorsStr,
+                orderStatus: req.status || '',
+                paymentTerms: termsLabel,
+                creditType: isCredit ? 'Credit' : 'Non-Credit',
+                dueDate: pay.dueDate || '',
+                isOverdue: pay.isOverdue,
+                netPayable: pay.netPayable,
+                whtAmount: pay.whtAmount || 0,
+                rtvCredit: pay.creditNoteTotal || 0,
+                paid: pay.paidAmount,
+                balanceDue: pay.balanceDue,
+                paymentStatus: pay.isOverdue ? 'OVERDUE' : pay.paymentStatus,
+                lastPaymentRef: req.lastPaymentRef || '',
+                lastPaymentDate: req.lastPaymentDate || ''
+            });
+        }
+
+        // Individual line items (1 row per SKU/service line — ready for Excel Pivot Tables!)
+        items.forEach(it => {
+            if (!it) return;
+            const qty = roundQty(Number(it.quantity || 0), 3);
+            const origQty = it.originalRequestedQuantity !== undefined && it.originalRequestedQuantity !== null
+                ? roundQty(Number(it.originalRequestedQuantity), 3)
+                : qty;
+            const unitPrice = roundQty(Number(it.actualPrice ?? it.price ?? it.unitPrice ?? it.estimatedPrice ?? 0), 2);
+            const lineTotal = (it.rejectedByApprover || it.notPurchased) ? 0 : roundQty(qty * unitPrice, 2);
+            let itemState = 'OK';
+            if (it.rejectedByApprover) itemState = 'REJECTED';
+            else if (it.notPurchased) itemState = 'NOT BOUGHT';
+            else if (it.overPurchased) itemState = 'OVER-PURCHASED';
+            else if (it.unitChanged) itemState = 'UNIT CHANGED';
+
+            lineItemRows.push({
+                ref,
+                date: isoDate,
+                flow: isSvc ? 'Service (WO)' : (isPO ? 'Purchase (PO)' : 'Store Req'),
+                department: req.department || '',
+                status: req.status || '',
+                vendor: isExt ? (it.supplier || it.vendor || req.supplier || 'Unassigned') : 'Central Store',
+                itemName: it.name || 'Item',
+                specification: it.specification || '',
+                unit: formatUnitLabel(it.unit || 'Each'),
+                origQty,
+                finalQty: qty,
+                receivedQty: roundQty(Number(it.receivedQuantity || 0), 3),
+                issuedQty: roundQty(Number(it.issuedQuantity || 0), 3),
+                returnedQty: roundQty(Number(it.returnedQuantity || 0), 3),
+                unitPrice,
+                lineTotal,
+                itemState
+            });
+        });
+    }
+
+    // Sort AP sheet: OVERDUE first -> Unpaid Credit -> Partially Paid -> Unpaid Non-Credit -> Paid
+    const apRank = (row) => {
+        if (row.isOverdue) return 0;
+        if (row.paymentStatus !== 'Paid' && row.creditType === 'Credit') return 1;
+        if (row.paymentStatus === 'Partially Paid') return 2;
+        if (row.paymentStatus !== 'Paid') return 3;
+        return 4;
+    };
+    apRows.sort((a, b) => apRank(a) - apRank(b) || (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || b.balanceDue - a.balanceDue);
+
+    const statusBreakdown = Array.from(statusMap.values())
+        .map(s => ({ ...s, sharePct: list.length > 0 ? roundQty((s.count / list.length) * 100, 1) : 0 }))
+        .sort((a, b) => b.count - a.count);
+
+    const priorityBreakdown = Array.from(priorityMap.values())
+        .sort((a, b) => b.count - a.count);
+
+    const vendorRows = analytics.vendors.map(v => {
+        const vp = vendorPayMap.get(v.vendor) || { paid: 0, balanceDue: 0, overdue: 0 };
+        const sc = computeVendorScorecard(list, v.vendor, { vendorName: v.vendor, refDate });
+        return {
+            vendor: v.vendor,
+            poCount: v.poCount,
+            itemCount: v.itemCount,
+            committedSpend: v.committedSpend,
+            sharePct: v.sharePct,
+            paid: vp.paid,
+            balanceDue: vp.balanceDue,
+            overdue: vp.overdue,
+            score: sc.score,
+            onTimePct: sc.onTimePct,
+            rejectionPct: sc.rejectionPct,
+            avgLeadDays: sc.avgLeadDays
+        };
+    });
+
+    return {
+        analytics,
+        ap,
+        statusBreakdown,
+        priorityBreakdown,
+        deptRows: analytics.departments,
+        vendorRows,
+        poRows,
+        reqRows,
+        svcRows,
+        apRows,
+        lineItemRows
+    };
+}
+

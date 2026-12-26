@@ -1,15 +1,15 @@
-# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.24.2`)
+# Hotel Purchase Order & Store Inventory System — Technical Documentation (`v3.25.0`)
 
 **System Name:** Hotel PO & Requisition Management System  
 **Production Hosting URL:** [https://purchase-70a3f.web.app](https://purchase-70a3f.web.app)  
-**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.24.2`), Tailwind CSS, Chart.js, jsPDF + AutoTable, qrcode-generator, Capacitor Android SDK.
+**Platform Stack:** Firebase v10.7 (Auth, Cloud Firestore, Hosting, Cloud Functions), Vanilla ES Modules (`?v=3.25.0`), Tailwind CSS, Chart.js, jsPDF + AutoTable, qrcode-generator, Capacitor Android SDK.
 
 ---
 
 ## 1. System Architecture & Technology Stack
 
 ### Frontend & Mobile Shell
-* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.24.2`) and live RBAC listener re-scoping in `auth.js`.
+* **Pure Client-Side ES Modules:** Structured into focused modules under `public/js/` (`config.js`, `state.js`, `firebase.js`, `backup.js`, `ui.js`, `actions.js`, `auth.js`, `app.js`) with cache-busted module versioning (`?v=3.25.0`) and live RBAC listener re-scoping in `auth.js`.
 * **Accessible Responsive UI:**
   * Desktop (`>= 1024px`): Persistent collapsible `#app-sidebar` rail (`256px` expanded / `76px` compact icon rail, saved in `localStorage`) with semantic `<aside>` / `<nav>`, grouped links (`Workspace`, `Operations`, `Administration`), `.nav-label` spans, `aria-current="page"`, and `:focus-visible` outlines.
   * Tablet/Phone (`< 1024px`): Accessible slide-over drawer with interactive `#sidebar-backdrop`, `Escape` key handler + focus restoration, body scroll lock, and `< 768px` quick bottom navigation bar.
@@ -92,7 +92,7 @@ Centralized constants and shared pure business logic reside in `public/js/config
 * **Spark Date-Range & Read Guard Helpers:** `ACTIVE_WORKFLOW_STATUSES`, `SPARK_QUERY_LIMITS`, `getPresetDateRangeIso`, `validateDateRangeBounds`, `filterRequestsByDateRange` (bounds Dashboard, Orders, Reports, Stock Log & Reconciliation reads within Spark free quota)
 * **Strict Unit, Catalog Price, Date & Cancel Helpers:** `getLockedStoreUnit`, `isUnitValidForStoreItem`, `resolveRequestItemUnitPrice`, `getLocalDateIsoString`, `isRequiredByDateValid`, `buildCancelRequestPayload`
 * **DB-Level Notification Privacy & Hosting Hygiene:** `buildNotificationAudience` (`visibleTo` tags enforced in `firestore.rules` + composite index `(visibleTo CONTAINS, createdAt DESC)`); `firebase.json` excludes `**/*.log`.
-* **Budget Rollups, Request Cloning & App Shell SW:** `computeMonthlyBudgetSpendMap`, `buildDuplicateRequestDraft`, `duplicateRequestToForm`, `handleSyncBudgetYearSpend`, network-first `public/sw.js` (`hotel-po-shell-v3.24.2`), and optional `android/key.properties` release signing in `android/app/build.gradle`.
+* **Budget Rollups, Request Cloning & App Shell SW:** `computeMonthlyBudgetSpendMap`, `buildDuplicateRequestDraft`, `duplicateRequestToForm`, `handleSyncBudgetYearSpend`, network-first `public/sw.js` (`hotel-po-shell-v3.25.0`), and optional `android/key.properties` release signing in `android/app/build.gradle`.
 * **Tier 3 Smart Approvals, Analytics, QR & Localization (`v3.23.0`):** `approvalTier1Max` + `needsMdSecondStageApproval` + `MD Approval Pending` dual sign-off in `firestore.rules`; `computeVendorScorecard` (0–100 score, on-time %, rejection %, price variance %, avg lead days in Vendors & Reports); `qrcode-generator@1.4.4` (pinned SHA-384 SRI) + `generateQrDataUrl` + header QR on all 9 vouchers + `downloadShelfLabelsPdf` + `?ref=`/`?sku=` deep-link handling; and `gregorianToEthiopian` / `formatEthiopianDate` (verified JDN epoch `1723856`) + `I18N_DICT` / `applyLanguagePreference` (`EN | አማ`).
 * **Tier 2 Store, Kitchen & F&B Control (`v3.22.0`):** `DEFAULT_STORE_LOCATIONS`, `WASTE_REASONS`, `mergeInventoryBatches`, `computeExpiringBatches`, `computeWasteSummary`, `computeLocationStockAfterTransfer`; Batch/Expiry inputs in Receive Goods + `renderExpiringBatchesBanner`; `RSN` atomic return-to-store (`handleReturnToStoreSubmit`, `downloadRsnPdf`, `returnedToStoreTotal` budget credit in `computeMonthlyBudgetSpendMap`); Spoilage/Waste/Staff-Meal modal (`handleWasteLogSubmit`, optional Cloudinary upload, `handleLoadWasteReport`); and Multi-Store `STV` transfers (`store_transfers` collection, `STV` counter in `firestore.rules`, `handleStoreTransferSubmit`, `downloadStvPdf`).
 * **Tier 1 Financial & Governance Suite (`v3.21.0`):** `computeWhtAmount`, `evaluateRfqCompliance`, `computeAssetLifetimeStats`, `defaultWhtRate` & `rfqThresholdAmount` in `settings/general`, WHT deduction inside `computePaymentSummary` (`netPayable = max(0, grossTotal - creditNoteTotal - whtAmount)`), PO/WO PDFs & CSV columns, `#rfq-modal` / `handleSaveRfqQuotes` / `downloadRfqPdf` (`rfqQuotes` rule in `firestore.rules`), `#asset-history-modal` / `handleOpenAssetHistory` (single-field bounded `assetReference` query), and immutable append-only `audit_logs` (`allow update, delete: if false`, in `BACKUP_COLLECTIONS`) with `writeAuditLog` & date-bounded `#audit-logs-card` viewer.
@@ -115,4 +115,4 @@ firebase deploy --only "hosting,firestore:rules,firestore:indexes"
 
 ---
 
-*Technical Documentation updated for v3.24.2 — Hotel PO System (`purchase-70a3f`).*
+*Technical Documentation updated for v3.25.0 — Hotel PO System (`purchase-70a3f`).*

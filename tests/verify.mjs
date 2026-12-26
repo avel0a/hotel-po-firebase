@@ -38,6 +38,8 @@ import {
     isDepartmentDirectPurchase,
     PURCHASE_STATUSES,
     computeReportAnalytics,
+    safeExcelText,
+    buildExcelReportDataset,
     PAYMENT_TERMS,
     DEFAULT_PAYMENT_TERM,
     normalizePaymentTerm,
@@ -222,8 +224,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.24.2) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.24.2';
+// 5. Verify cache-buster consistency (?v=3.25.0) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.25.0';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -746,7 +748,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.24.2`), 'sw.js cache version must match 3.24.2');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.25.0`), 'sw.js cache version must match 3.25.0');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1564,4 +1566,43 @@ assert.ok(
     uiSrc.includes('aria-label="Next role"'),
     'Permissions GUI must not float Reset bar mid-screen, must contain horizontal scroll, and must use Prev/Next role picker without wiggling pill overflow'
 );
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode, dynamic roles & stable permissions GUI checks passed (v3.24.2)');
+// v3.25.0 Styled 8-Sheet Excel (.xlsx) Executive Report Export (ExcelJS + verified SRI + clean numeric CSV fallback)
+assert.equal(safeExcelText('=SUM(A1)'), "'=SUM(A1)");
+assert.equal(safeExcelText('-500.25'), '-500.25');
+const xlSet = buildExcelReportDataset([
+    {
+        id: 'po-xl', requestNumber: 'PO-2026-0001', requestType: 'Purchase Order', department: 'Kitchen',
+        status: 'Received', paymentTerms: 'Pay Within 30 Days', isCreditPurchase: true, supplier: 'Bole Foods',
+        totalCost: 2300, estimatedTotalCost: 2000, subtotalCost: 2000, taxAmount: 300, paidAmount: 500, paymentDueDate: '2026-12-20',
+        createdAt: new Date(2026, 11, 5), createdBy: 'u1', priority: 'High',
+        items: [
+            { name: 'Sugar', unit: 'Kg', quantity: 10, originalRequestedQuantity: 10, receivedQuantity: 10, price: 150 },
+            { name: 'Salt', unit: 'Kg', quantity: 5, originalRequestedQuantity: 5, notPurchased: true, price: 50 }
+        ]
+    },
+    {
+        id: 'req-xl', requestNumber: 'REQ-2026-0002', requestType: 'Requisition', department: 'Housekeeping',
+        status: 'Issued', totalCost: 800, returnedToStoreTotal: 200, createdAt: new Date(2026, 11, 6), priority: 'Normal',
+        items: [{ name: 'Soap', unit: 'Pcs', quantity: 20, issuedQuantity: 20, price: 40 }]
+    },
+    {
+        id: 'wo-xl', requestNumber: 'WO-2026-0003', requestType: 'Service Order', department: 'Maintenance',
+        status: 'Completed', serviceCategory: 'Elevator / Lift Service', assetReference: 'Main Lift',
+        paymentTerms: 'Cash on Delivery', supplier: 'Kone Lifts', totalCost: 15000, paidAmount: 15000,
+        createdAt: new Date(2026, 11, 10), priority: 'Urgent',
+        items: [{ name: 'Quarterly AMC', unit: 'Service', quantity: 1, price: 15000 }]
+    }
+], { users: [{ id: 'u1', email: 'chef@hotel.com' }], refDate: new Date(2026, 11, 26) });
+assert.equal(xlSet.poRows.length, 1);
+assert.equal(xlSet.reqRows.length, 1);
+assert.equal(xlSet.svcRows.length, 1);
+assert.equal(xlSet.reqRows[0].netDeptCharge, 600);
+assert.equal(xlSet.apRows.length, 2);
+assert.equal(xlSet.apRows[0].paymentStatus, 'OVERDUE', 'AP sheet must sort Overdue credit PO first');
+assert.equal(xlSet.apRows[1].paymentStatus, 'Paid');
+assert.equal(xlSet.lineItemRows.length, 4);
+assert.equal(xlSet.lineItemRows.find(l => l.itemName === 'Salt').itemState, 'NOT BOUGHT');
+assert.equal(xlSet.lineItemRows.find(l => l.itemName === 'Salt').lineTotal, 0);
+assert.ok(indexHtml.includes('exceljs/4.4.0/exceljs.min.js') && indexHtml.includes('sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz'), 'index.html must load ExcelJS 4.4.0 with verified SHA-384 SRI');
+assert.ok(actionsSrc.includes('buildExcelReportDataset(') && actionsSrc.includes("'Purchase Orders (PO)'") && actionsSrc.includes("'AP & Unpaid Credits'") && actionsSrc.includes("'All Line Items'"), 'actions.js must export classified 8-sheet Excel workbook');
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode, dynamic roles & 8-sheet Excel checks passed (v3.25.0)');

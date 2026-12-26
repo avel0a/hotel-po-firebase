@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.24.2';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.25.0';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -16,7 +16,7 @@ import {
     safeCsvCell, formatMoney, roundQty, formatUnitLabel,
     computeRequestTotals, computeBudgetImpact, computePriceChangePct, computeMonthlyBudgetSpendMap,
     getEffectiveRequestCost, evaluatePriceAmendment,
-    extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics,
+    extractRequestVendors, isDepartmentDirectPurchase, computeReportAnalytics, buildExcelReportDataset, safeExcelText,
     DEFAULT_PAYMENT_TERM, normalizePaymentTerm,
     saveBlobFile, saveJsPdfDocument,
     isNotificationVisibleToUser, buildNotificationAudience, isUnitValidForStoreItem, getLockedStoreUnit, doesInventoryMatchDepartment,
@@ -29,7 +29,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.24.2';
+} from './config.js?v=3.25.0';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -37,7 +37,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.24.2';
+} from './firebase.js?v=3.25.0';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -61,14 +61,14 @@ import {
     getActiveServiceCategories, hideServiceItemModal,
     hideRfqModal, showAssetHistoryModal, renderAuditLogsTable,
     hideRsnModal, hideWasteModal, renderWasteSummary, hideTransferModal, showTransferHistoryModal
-} from './ui.js?v=3.24.2';
+} from './ui.js?v=3.25.0';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.24.2';
+} from './backup.js?v=3.25.0';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -4698,7 +4698,7 @@ export async function handleAddAttachmentSubmit(e) {
 /**
  * Generates and downloads a formula-safe CSV report from currently filtered requests.
  */
-export function downloadReportCsv() {
+export async function downloadReportCsv() {
     if (!hasPermission(state.userRole, 'export_reports')) {
         showNotification("You don't have permission to export reports.", true);
         return;
@@ -4715,83 +4715,530 @@ export function downloadReportCsv() {
         }
 
         const cfg = getHotelSettings();
-        const headers = [
-            'Request Ref #', 'Request ID', 'Date', 'Flow Type', 'Department', 'Status', 'Archived',
-            'Requested By', 'Approved By', 'Ordered By', 'Vendors', 'Invoice / Ref',
-            'Item Count', 'Line Items Detail', 'Est. Total', 'Subtotal',
-            'Tax / VAT', 'Discount', 'Actual / Effective Total', 'Variance vs Est.',
-            'WHT (%)', 'WHT Amount', 'Credit Notes (RTV)', 'Net Payable', 'Paid Amount', 'Balance Due', 'Payment Status', 'Payment Due Date',
-            'Priority', 'Shortage / Consent', 'Notes', 'Approval Notes'
-        ];
-
-        const rows = activeList.map(req => {
-            const isSvc = isServiceRequest(req);
-            const isPO = isPurchaseRequest(req);
-            const isExt = isPO || isSvc;
-            const date = req.createdAt?.toDate ? req.createdAt.toDate().toLocaleDateString() : 'N/A';
-            const typeLabel = isSvc ? 'Service Order' : (isPO ? 'Purchase Order' : 'Department Requisition');
-            const requestedBy = state.allUsersCache.find(u => u.id === req.createdBy)?.email || req.createdByEmail || 'N/A';
-            const vendorsList = isExt ? (extractRequestVendors(req).map(v => typeof v === 'string' ? v : v.name).join('; ') || '') : 'Central Store';
-            const pay = isExt ? computePaymentSummary(req) : null;
-            const itemsSummary = (req.items || []).map(i => {
-                const vTag = (i.supplier || i.vendor) ? ` [${i.supplier || i.vendor}]` : '';
-                const origTag = i.originalRequestedQuantity && Number(i.originalRequestedQuantity) !== Number(i.quantity)
-                    ? ` (orig ${i.originalRequestedQuantity})`
-                    : '';
-                const unitPrice = i.actualPrice ?? i.price ?? i.unitPrice ?? 0;
-                const rejTag = i.rejectedByApprover ? ' [REJECTED]' : (i.notPurchased ? ' [NOT BOUGHT]' : '');
-                return `${i.name} x${i.quantity} ${formatUnitLabel(i.unit || 'Each')}${origTag} @ ${unitPrice}${vTag}${rejTag}`;
-            }).join('; ');
-            const effective = getEffectiveRequestCost(req);
-            const est = req.estimatedTotalCost !== undefined && req.estimatedTotalCost !== null ? Number(req.estimatedTotalCost) : effective;
-            const variance = roundQty(effective - est, 2);
-            const shortageNote = req.shortagePending
-                ? `Pending Dept Consent: ${req.shortageReason || ''}`
-                : (req.shortageConsentDecision ? `${req.shortageConsentDecision}: ${req.shortageReason || ''}` : '');
-
-            return [
-                getDisplayRequestRef(req),
-                req.id || '',
-                date,
-                typeLabel,
-                req.department || '',
-                req.status || '',
-                req.archived === true ? 'Yes' : 'No',
-                requestedBy,
-                req.processedByEmail ? `${req.processedByEmail} (${req.processedByRole || ''})` : '',
-                req.orderedByEmail || '',
-                vendorsList,
-                req.invoiceNumber || req.deliveryNote || '',
-                String((req.items || []).length),
-                itemsSummary,
-                formatMoney(est, cfg.currency),
-                formatMoney(req.subtotalCost || 0, cfg.currency),
-                formatMoney(req.taxAmount || 0, cfg.currency),
-                formatMoney(req.discountAmount || 0, cfg.currency),
-                formatMoney(effective, cfg.currency),
-                formatMoney(variance, cfg.currency),
-                pay ? String(pay.whtRate || 0) : '',
-                pay ? formatMoney(pay.whtAmount || 0, cfg.currency) : '',
-                pay ? formatMoney(pay.creditNoteTotal, cfg.currency) : '',
-                pay ? formatMoney(pay.netPayable, cfg.currency) : '',
-                pay ? formatMoney(pay.paidAmount, cfg.currency) : '',
-                pay ? formatMoney(pay.balanceDue, cfg.currency) : '',
-                pay ? pay.paymentStatus : '',
-                pay ? (pay.dueDate || '') : '',
-                req.priority || 'N/A',
-                shortageNote,
-                req.notes || '',
-                req.approvalNotes || ''
-            ].map(safeCsvCell).join(',');
+        const curr = cfg.currency || 'Birr';
+        const fromStr = state.reportsRangeFrom || '';
+        const toStr = state.reportsRangeTo || '';
+        const dateTag = (fromStr && toStr) ? `${fromStr}_to_${toStr}` : new Date().toISOString().split('T')[0];
+        const safeHotel = (cfg.hotelName || 'Hotel_PO').replace(/[^a-z0-9]/gi, '_');
+        const ds = buildExcelReportDataset(activeList, {
+            users: state.allUsersCache,
+            showEcDates: cfg.showEthiopianDates !== false
         });
 
-        const csvContent = [headers.join(','), ...rows].join('\n');
-        const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-        saveBlobFile(blob, `Hotel_PO_Detailed_Report_${new Date().toISOString().split('T')[0]}.csv`, 'text/csv;charset=utf-8;');
-        showNotification("Detailed CSV report downloaded successfully!");
+        const ExcelJS = typeof window !== 'undefined' ? window.ExcelJS : null;
+        if (!ExcelJS || !ExcelJS.Workbook) {
+            // Offline fallback: clean numeric CSV (no embedded currency strings so Excel can SUM)
+            const headers = [
+                'Ref #', 'Date', 'Flow', 'Department', 'Status', 'Vendor', 'Item Name', 'Unit',
+                'Orig Qty', 'Final Qty', 'Received Qty', 'Issued Qty', `Unit Price (${curr})`, `Line Total (${curr})`, 'Item State'
+            ];
+            const csvRows = ds.lineItemRows.map(r => [
+                r.ref, r.date, r.flow, r.department, r.status, r.vendor, r.itemName, r.unit,
+                r.origQty, r.finalQty, r.receivedQty, r.issuedQty, r.unitPrice, r.lineTotal, r.itemState
+            ].map(safeCsvCell).join(','));
+            const csvContent = [headers.join(','), ...csvRows].join('\n');
+            const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+            saveBlobFile(blob, `${safeHotel}_Line_Items_${dateTag}.csv`, 'text/csv;charset=utf-8;');
+            showNotification("Excel library unavailable offline — downloaded clean numeric CSV fallback.");
+            return;
+        }
+
+        showNotification("Building organized Excel (.xlsx) workbook...", false);
+        const wb = new ExcelJS.Workbook();
+        wb.creator = cfg.hotelName || 'Hotel PO System';
+        wb.created = new Date();
+        wb.modified = new Date();
+
+        const NAVY = 'FF1A365D';
+        const GOLD = 'FFBFA76F';
+        const SUB_BG = 'FFF1F5F9';
+        const ZEBRA = 'FFF8FAFC';
+        const BORDER_COLOR = 'FFD1D5DB';
+        const MONEY_FMT = '#,##0.00';
+        const QTY_FMT = '#,##0.##';
+        const PCT_FMT = '0.0"%"';
+        const thinBorder = {
+            top: { style: 'thin', color: { argb: BORDER_COLOR } },
+            left: { style: 'thin', color: { argb: BORDER_COLOR } },
+            bottom: { style: 'thin', color: { argb: BORDER_COLOR } },
+            right: { style: 'thin', color: { argb: BORDER_COLOR } }
+        };
+
+        const colLetter = (n) => {
+            let s = '';
+            let num = n;
+            while (num > 0) {
+                const mod = (num - 1) % 26;
+                s = String.fromCharCode(65 + mod) + s;
+                num = Math.floor((num - mod) / 26);
+            }
+            return s;
+        };
+
+        const applyBanner = (ws, colCount, title, subtitle, tabColor = NAVY) => {
+            ws.properties.tabColor = { argb: tabColor };
+            ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.35, right: 0.35, top: 0.45, bottom: 0.45, header: 0.2, footer: 0.2 } };
+            const lastCol = colLetter(Math.max(1, colCount));
+            ws.mergeCells(`A1:${lastCol}1`);
+            const c1 = ws.getCell('A1');
+            c1.value = `${cfg.hotelName || 'Hotel PO System'} — ${title}`;
+            c1.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+            c1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: tabColor } };
+            c1.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+            ws.getRow(1).height = 28;
+
+            ws.mergeCells(`A2:${lastCol}2`);
+            const c2 = ws.getCell('A2');
+            c2.value = `${subtitle}  |  Period: ${fromStr && toStr ? `${fromStr} to ${toStr}` : 'Filtered View'}  |  Currency: ${curr}  |  Generated: ${new Date().toLocaleString()}`;
+            c2.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF1E293B' } };
+            c2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: SUB_BG } };
+            c2.border = { bottom: { style: 'medium', color: { argb: GOLD } } };
+            c2.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+            ws.getRow(2).height = 19;
+        };
+
+        const styleStatusCell = (cell, val) => {
+            const v = String(val || '').toUpperCase();
+            if (['PAID', 'ISSUED', 'RECEIVED', 'COMPLETED', 'OK'].includes(v)) {
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+                cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF166534' } };
+            } else if (['OVERDUE', 'REJECTED', 'CANCELLED', 'NOT BOUGHT'].includes(v)) {
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF991B1B' } };
+            } else if (['UNPAID', 'PARTIALLY PAID', 'PENDING', 'AMENDMENT PENDING', 'QTY CONSENT PENDING', 'MD APPROVAL PENDING', 'OVER-PURCHASED', 'UNIT CHANGED'].includes(v)) {
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+                cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF92400E' } };
+            } else if (['ORDERED', 'APPROVED', 'PARTIALLY RECEIVED', 'PARTIALLY ISSUED'].includes(v)) {
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
+                cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF1E40AF' } };
+            }
+        };
+
+        const buildDataSheet = ({ name, title, subtitle, tabColor, columns, rows, totalKeys = [], statusKeys = [], emptyMsg = 'No records in this category for the selected filters.' }) => {
+            const ws = wb.addWorksheet(name);
+            applyBanner(ws, columns.length, title, subtitle, tabColor);
+            const hdrRowIdx = 4;
+            const hdrRow = ws.getRow(hdrRowIdx);
+            hdrRow.height = 24;
+            columns.forEach((col, i) => {
+                const cell = hdrRow.getCell(i + 1);
+                cell.value = col.header;
+                cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: tabColor } };
+                cell.alignment = { vertical: 'middle', horizontal: col.align || 'left', wrapText: true };
+                cell.border = thinBorder;
+            });
+
+            if (rows.length === 0) {
+                ws.mergeCells(`A5:${colLetter(columns.length)}5`);
+                const ec = ws.getCell('A5');
+                ec.value = emptyMsg;
+                ec.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+                ec.alignment = { horizontal: 'center', vertical: 'middle' };
+                ws.getRow(5).height = 26;
+            } else {
+                const startRow = 5;
+                rows.forEach((rowObj, rIdx) => {
+                    const exRow = ws.getRow(startRow + rIdx);
+                    const isEven = rIdx % 2 === 1;
+                    columns.forEach((col, cIdx) => {
+                        const cell = exRow.getCell(cIdx + 1);
+                        const raw = rowObj[col.key];
+                        const isNum = col.type === 'money' || col.type === 'qty' || col.type === 'int' || col.type === 'pct';
+                        const isBlankNum = isNum && col.allowBlank && (raw === null || raw === undefined || raw === '');
+                        cell.value = isBlankNum ? '—' : (isNum ? (Number.isFinite(Number(raw)) ? Number(raw) : 0) : safeExcelText(raw));
+                        cell.font = { name: 'Calibri', size: 9.5, color: { argb: 'FF1E293B' }, bold: Boolean(col.bold) };
+                        cell.border = thinBorder;
+                        if (isEven) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+                        if (!isBlankNum) {
+                            if (col.type === 'money') cell.numFmt = MONEY_FMT;
+                            else if (col.type === 'qty') cell.numFmt = QTY_FMT;
+                            else if (col.type === 'int') cell.numFmt = '#,##0';
+                            else if (col.type === 'pct') cell.numFmt = PCT_FMT;
+                        }
+                        cell.alignment = { vertical: 'middle', horizontal: col.align || (isBlankNum ? 'center' : (isNum ? 'right' : 'left')), wrapText: Boolean(col.wrap) };
+                        if (statusKeys.includes(col.key)) styleStatusCell(cell, raw);
+                    });
+                });
+
+                const endRow = startRow + rows.length - 1;
+                if (totalKeys.length > 0) {
+                    const totRow = ws.getRow(endRow + 1);
+                    totRow.height = 22;
+                    columns.forEach((col, cIdx) => {
+                        const cell = totRow.getCell(cIdx + 1);
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+                        cell.border = {
+                            top: { style: 'thin', color: { argb: NAVY } },
+                            bottom: { style: 'double', color: { argb: NAVY } },
+                            left: thinBorder.left,
+                            right: thinBorder.right
+                        };
+                        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+                        if (cIdx === 0) {
+                            cell.value = `TOTAL (${rows.length})`;
+                            cell.alignment = { vertical: 'middle', horizontal: 'left' };
+                        } else if (totalKeys.includes(col.key)) {
+                            const letter = colLetter(cIdx + 1);
+                            const sumVal = roundQty(rows.reduce((s, r) => s + (Number(r[col.key]) || 0), 0), 2);
+                            cell.value = { formula: `SUM(${letter}${startRow}:${letter}${endRow})`, result: sumVal };
+                            cell.numFmt = col.type === 'int' ? '#,##0' : (col.type === 'qty' ? QTY_FMT : MONEY_FMT);
+                            cell.alignment = { vertical: 'middle', horizontal: 'right' };
+                        }
+                    });
+                }
+
+                ws.autoFilter = {
+                    from: { row: hdrRowIdx, column: 1 },
+                    to: { row: endRow, column: columns.length }
+                };
+            }
+
+            ws.views = [{ state: 'frozen', ySplit: hdrRowIdx, xSplit: 1 }];
+            columns.forEach((col, i) => {
+                let maxLen = String(col.header || '').length;
+                if (!col.wrap) {
+                    rows.slice(0, 120).forEach(r => {
+                        const len = String(r[col.key] ?? '').length;
+                        if (len > maxLen) maxLen = len;
+                    });
+                }
+                const targetW = col.width || Math.min(40, Math.max(11, maxLen + 3));
+                ws.getColumn(i + 1).width = targetW;
+            });
+            return ws;
+        };
+
+        // ---- Tab 1: Executive Summary ----
+        const sumWs = wb.addWorksheet('Executive Summary');
+        applyBanner(sumWs, 9, 'Executive Monthly Procurement & Store Report', `All Flows Classified (${ds.analytics.totalCount} total records)`, NAVY);
+
+        // Left block: Executive KPI Summary (cols A-C)
+        const addSubHeader = (ws, range, text, bg = 'FF2C5282') => {
+            ws.mergeCells(range);
+            const cell = ws.getCell(range.split(':')[0]);
+            cell.value = text;
+            cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+            cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+        };
+        sumWs.getRow(4).height = 22;
+        addSubHeader(sumWs, 'A4:C4', 'EXECUTIVE KPI SUMMARY', NAVY);
+        addSubHeader(sumWs, 'E4:I4', 'MONTHLY PERIOD BREAKDOWN', 'FF2C5282');
+
+        const kpiRows = [
+            ['Total Requests / Orders', ds.analytics.totalCount, 'int'],
+            ['Purchase Orders (Flow B — PO)', ds.analytics.purchaseCount, 'int'],
+            ['Store Requisitions (Flow A — SRV/SIV)', ds.analytics.storeCount, 'int'],
+            ['Service Orders (Flow C — WO/JCC)', ds.analytics.serviceCount, 'int'],
+            ['Completed / Fulfilled', ds.analytics.completedCount, 'int'],
+            ['Pending / In Approval', ds.analytics.pendingCount, 'int'],
+            ['Rejected / Cancelled', ds.analytics.rejectedOrCancelledCount, 'int'],
+            ['Completion Rate (%)', ds.analytics.completionRatePct, 'pct'],
+            [`Estimated External Spend (${curr})`, ds.analytics.poEstimatedOnCommitted, 'money'],
+            [`Committed PO Spend (${curr})`, ds.analytics.poCommittedSpend, 'money'],
+            [`Committed Store Issues (${curr})`, ds.analytics.storeCommittedSpend, 'money'],
+            [`Committed Service Orders (${curr})`, ds.analytics.serviceCommittedSpend, 'money'],
+            [`Total Committed Spend (${curr})`, ds.analytics.totalCommittedSpend, 'money'],
+            [`Variance vs Estimate (${curr})`, ds.analytics.varianceAmount, 'money'],
+            [`AP Net Payable (${curr})`, ds.ap.totalNetPayable, 'money'],
+            [`AP Total Paid (${curr})`, ds.ap.totalPaid, 'money'],
+            [`AP Balance Due (${curr})`, ds.ap.totalBalanceDue, 'money'],
+            [`Open Unpaid Credits (${ds.ap.unpaidCreditCount})`, ds.ap.unpaidCreditBalance, 'money'],
+            [`Overdue AP Balance (${ds.ap.overdueCount})`, ds.ap.overdueAmount, 'money']
+        ];
+        kpiRows.forEach(([label, val, type], i) => {
+            const r = 5 + i;
+            sumWs.mergeCells(`A${r}:B${r}`);
+            const lc = sumWs.getCell(`A${r}`);
+            lc.value = label;
+            lc.font = { name: 'Calibri', size: 9.5, bold: label.includes('Total Committed') || label.includes('AP Balance Due') || label.includes('Overdue') };
+            lc.border = thinBorder;
+            if (i % 2 === 1) lc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+            lc.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+            const vc = sumWs.getCell(`C${r}`);
+            vc.value = Number(val) || 0;
+            vc.numFmt = type === 'int' ? '#,##0' : (type === 'pct' ? PCT_FMT : MONEY_FMT);
+            vc.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: label.includes('Overdue') && Number(val) > 0 ? 'FF991B1B' : (label.includes('AP Total Paid') ? 'FF166534' : 'FF0F172A') } };
+            vc.border = thinBorder;
+            if (i % 2 === 1) vc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+            vc.alignment = { vertical: 'middle', horizontal: 'right' };
+            sumWs.getRow(r).height = 19;
+        });
+
+        // Right block: Monthly Period Breakdown (cols E-I)
+        const pHdrs = ['Period', 'Reqs', `PO + WO (${curr})`, `Store (${curr})`, `Variance (${curr})`];
+        pHdrs.forEach((h, idx) => {
+            const c = sumWs.getCell(5, 5 + idx);
+            c.value = h;
+            c.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF1E293B' } };
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+            c.border = thinBorder;
+            c.alignment = { horizontal: idx === 0 ? 'left' : 'right', vertical: 'middle' };
+        });
+        ds.analytics.periods.forEach((p, idx) => {
+            const r = 6 + idx;
+            const extAmt = roundQty(Number(p.poCommitted || 0) + Number(p.serviceCommitted || 0), 2);
+            const vals = [p.label, p.count, extAmt, roundQty(p.storeCommitted || 0, 2), roundQty(p.variance || 0, 2)];
+            vals.forEach((v, cIdx) => {
+                const c = sumWs.getCell(r, 5 + cIdx);
+                c.value = v;
+                c.font = { name: 'Calibri', size: 9.5 };
+                c.border = thinBorder;
+                if (cIdx > 0) c.numFmt = cIdx === 1 ? '#,##0' : MONEY_FMT;
+                c.alignment = { horizontal: cIdx === 0 ? 'left' : 'right', vertical: 'middle' };
+            });
+        });
+
+        // Status & Priority tables below Monthly Breakdown
+        const stStart = Math.max(8 + ds.analytics.periods.length, 13);
+        addSubHeader(sumWs, `E${stStart}:G${stStart}`, 'BY REQUEST STATUS', 'FF334155');
+        addSubHeader(sumWs, `H${stStart}:I${stStart}`, 'BY PRIORITY', 'FF475569');
+        ['Status', 'Count', `Total (${curr})`].forEach((h, i) => {
+            const c = sumWs.getCell(stStart + 1, 5 + i);
+            c.value = h;
+            c.font = { name: 'Calibri', size: 9, bold: true };
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+            c.border = thinBorder;
+        });
+        ds.statusBreakdown.forEach((s, idx) => {
+            const r = stStart + 2 + idx;
+            const c1 = sumWs.getCell(r, 5); c1.value = s.status; c1.border = thinBorder; styleStatusCell(c1, s.status);
+            const c2 = sumWs.getCell(r, 6); c2.value = s.count; c2.numFmt = '#,##0'; c2.border = thinBorder; c2.alignment = { horizontal: 'right' };
+            const c3 = sumWs.getCell(r, 7); c3.value = s.totalValue; c3.numFmt = MONEY_FMT; c3.border = thinBorder; c3.alignment = { horizontal: 'right' };
+        });
+        ['Priority', 'Count'].forEach((h, i) => {
+            const c = sumWs.getCell(stStart + 1, 8 + i);
+            c.value = h;
+            c.font = { name: 'Calibri', size: 9, bold: true };
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+            c.border = thinBorder;
+        });
+        ds.priorityBreakdown.forEach((p, idx) => {
+            const r = stStart + 2 + idx;
+            const c1 = sumWs.getCell(r, 8); c1.value = p.priority; c1.border = thinBorder;
+            const c2 = sumWs.getCell(r, 9); c2.value = p.count; c2.numFmt = '#,##0'; c2.border = thinBorder; c2.alignment = { horizontal: 'right' };
+        });
+
+        [22, 16, 18, 4, 22, 10, 17, 16, 16].forEach((w, i) => { sumWs.getColumn(i + 1).width = w; });
+        sumWs.views = [{ state: 'frozen', ySplit: 2 }];
+
+        // ---- Tab 2: By Department ----
+        buildDataSheet({
+            name: 'By Department',
+            title: 'Spend & Volume by Department',
+            subtitle: 'Internal Store Issues, External POs & Service Orders combined',
+            tabColor: 'FF2C5282',
+            columns: [
+                { header: 'Department', key: 'department', width: 24, bold: true },
+                { header: 'Total Reqs', key: 'count', type: 'int', width: 12 },
+                { header: 'PO Count', key: 'poCount', type: 'int', width: 11 },
+                { header: 'Store Count', key: 'storeCount', type: 'int', width: 12 },
+                { header: 'Service Count', key: 'serviceCount', type: 'int', width: 13 },
+                { header: `PO Spend (${curr})`, key: 'poSpend', type: 'money', width: 18 },
+                { header: `Store Value (${curr})`, key: 'storeSpend', type: 'money', width: 18 },
+                { header: `Service Spend (${curr})`, key: 'serviceSpend', type: 'money', width: 18 },
+                { header: `Total Committed (${curr})`, key: 'committedTotal', type: 'money', width: 20, bold: true },
+                { header: 'Share %', key: 'sharePct', type: 'pct', width: 11 }
+            ],
+            rows: ds.deptRows,
+            totalKeys: ['count', 'poCount', 'storeCount', 'serviceCount', 'poSpend', 'storeSpend', 'serviceSpend', 'committedTotal']
+        });
+
+        // ---- Tab 3: By Vendor ----
+        buildDataSheet({
+            name: 'By Vendor',
+            title: 'Vendor Spend, AP Balances & Scorecard',
+            subtitle: 'Pro-rated spend allocation across POs & Service Orders plus delivery/price performance',
+            tabColor: 'FF6B46C1',
+            columns: [
+                { header: 'Vendor / Supplier', key: 'vendor', width: 28, bold: true },
+                { header: 'PO / WO #', key: 'poCount', type: 'int', width: 11 },
+                { header: 'Line Items', key: 'itemCount', type: 'int', width: 11 },
+                { header: `Committed Spend (${curr})`, key: 'committedSpend', type: 'money', width: 20, bold: true },
+                { header: 'Share %', key: 'sharePct', type: 'pct', width: 10 },
+                { header: `Paid (${curr})`, key: 'paid', type: 'money', width: 16 },
+                { header: `Balance Due (${curr})`, key: 'balanceDue', type: 'money', width: 17 },
+                { header: `Overdue (${curr})`, key: 'overdue', type: 'money', width: 16 },
+                { header: 'Score (0-100)', key: 'score', type: 'int', width: 13, allowBlank: true },
+                { header: 'On-Time %', key: 'onTimePct', type: 'pct', width: 12, allowBlank: true },
+                { header: 'Reject/Ret %', key: 'rejectionPct', type: 'pct', width: 12 },
+                { header: 'Avg Lead Days', key: 'avgLeadDays', type: 'qty', width: 14, allowBlank: true }
+            ],
+            rows: ds.vendorRows,
+            totalKeys: ['poCount', 'itemCount', 'committedSpend', 'paid', 'balanceDue', 'overdue']
+        });
+
+        // ---- Tab 4: Purchase Orders (PO) ----
+        buildDataSheet({
+            name: 'Purchase Orders (PO)',
+            title: 'Purchase Orders Register (Flow B — External Vendors)',
+            subtitle: 'Full PO financials, taxes, WHT, RTV credit notes & payment status',
+            tabColor: 'FF047857',
+            columns: [
+                { header: 'Ref #', key: 'ref', width: 16, bold: true },
+                { header: 'Date', key: 'date', width: 12 },
+                { header: 'EC Date', key: 'ecDate', width: 17 },
+                { header: 'Department', key: 'department', width: 18 },
+                { header: 'Status', key: 'status', width: 18, align: 'center' },
+                { header: 'Vendor(s)', key: 'vendors', width: 24 },
+                { header: 'Payment Terms', key: 'paymentTerms', width: 22 },
+                { header: 'Credit?', key: 'isCredit', width: 9, align: 'center' },
+                { header: 'Requested By', key: 'requestedBy', width: 22 },
+                { header: 'Approved By', key: 'approvedBy', width: 24 },
+                { header: 'Ordered By', key: 'orderedBy', width: 20 },
+                { header: 'Invoice / Ref', key: 'invoiceRef', width: 15 },
+                { header: `Est. Total (${curr})`, key: 'estimated', type: 'money', width: 16 },
+                { header: `Subtotal (${curr})`, key: 'subtotal', type: 'money', width: 15 },
+                { header: `VAT / Tax (${curr})`, key: 'tax', type: 'money', width: 15 },
+                { header: `Discount (${curr})`, key: 'discount', type: 'money', width: 14 },
+                { header: `Actual Total (${curr})`, key: 'actualTotal', type: 'money', width: 17, bold: true },
+                { header: `Variance (${curr})`, key: 'variance', type: 'money', width: 15 },
+                { header: 'WHT %', key: 'whtRate', type: 'pct', width: 9 },
+                { header: `WHT Amt (${curr})`, key: 'whtAmount', type: 'money', width: 14 },
+                { header: `RTV Credit (${curr})`, key: 'rtvCredit', type: 'money', width: 14 },
+                { header: `Net Payable (${curr})`, key: 'netPayable', type: 'money', width: 16 },
+                { header: `Paid (${curr})`, key: 'paid', type: 'money', width: 15 },
+                { header: `Balance Due (${curr})`, key: 'balanceDue', type: 'money', width: 16 },
+                { header: 'Payment Status', key: 'paymentStatus', width: 16, align: 'center' },
+                { header: 'Due Date', key: 'dueDate', width: 12 },
+                { header: 'Priority', key: 'priority', width: 10, align: 'center' },
+                { header: 'Archived', key: 'archived', width: 9, align: 'center' },
+                { header: 'Notes / Approval / Shortage', key: 'notes', width: 34, wrap: true }
+            ],
+            rows: ds.poRows,
+            totalKeys: ['estimated', 'subtotal', 'tax', 'discount', 'actualTotal', 'variance', 'whtAmount', 'rtvCredit', 'netPayable', 'paid', 'balanceDue'],
+            statusKeys: ['status', 'paymentStatus']
+        });
+
+        // ---- Tab 5: Store Requisitions ----
+        buildDataSheet({
+            name: 'Store Requisitions',
+            title: 'Store Requisitions Register (Flow A — Internal Stock Out)',
+            subtitle: 'Internal warehouse issues & Return-to-Store (RSN) budget credits',
+            tabColor: 'FF0369A1',
+            columns: [
+                { header: 'Ref #', key: 'ref', width: 16, bold: true },
+                { header: 'Date', key: 'date', width: 12 },
+                { header: 'Department', key: 'department', width: 20 },
+                { header: 'Status', key: 'status', width: 17, align: 'center' },
+                { header: 'Requested By', key: 'requestedBy', width: 24 },
+                { header: 'Approved By', key: 'approvedBy', width: 26 },
+                { header: 'Items #', key: 'itemCount', type: 'int', width: 10 },
+                { header: `Issued Value (${curr})`, key: 'issuedValue', type: 'money', width: 18 },
+                { header: `Returned RSN (${curr})`, key: 'returnedRsn', type: 'money', width: 17 },
+                { header: `Net Dept Charge (${curr})`, key: 'netDeptCharge', type: 'money', width: 18, bold: true },
+                { header: 'Priority', key: 'priority', width: 11, align: 'center' },
+                { header: 'Archived', key: 'archived', width: 10, align: 'center' },
+                { header: 'Notes / Approval', key: 'notes', width: 36, wrap: true }
+            ],
+            rows: ds.reqRows,
+            totalKeys: ['itemCount', 'issuedValue', 'returnedRsn', 'netDeptCharge'],
+            statusKeys: ['status']
+        });
+
+        // ---- Tab 6: Service Orders (WO) ----
+        buildDataSheet({
+            name: 'Service Orders (WO)',
+            title: 'Service & Maintenance Work Orders (Flow C)',
+            subtitle: 'TV, Printer, DSTV, Lift, Car, HVAC & Generator contracts (no Store stock impact)',
+            tabColor: 'FF4338CA',
+            columns: [
+                { header: 'Ref #', key: 'ref', width: 16, bold: true },
+                { header: 'Date', key: 'date', width: 12 },
+                { header: 'Category', key: 'category', width: 24 },
+                { header: 'Service Type', key: 'serviceType', width: 20 },
+                { header: 'Asset / Room / Plate', key: 'assetReference', width: 22 },
+                { header: 'Department', key: 'department', width: 18 },
+                { header: 'Status', key: 'status', width: 17, align: 'center' },
+                { header: 'Provider / Vendor', key: 'vendor', width: 24 },
+                { header: 'Payment Terms', key: 'paymentTerms', width: 22 },
+                { header: 'Credit?', key: 'isCredit', width: 9, align: 'center' },
+                { header: `Est. Total (${curr})`, key: 'estimated', type: 'money', width: 16 },
+                { header: `Actual Cost (${curr})`, key: 'actualTotal', type: 'money', width: 16, bold: true },
+                { header: `Variance (${curr})`, key: 'variance', type: 'money', width: 15 },
+                { header: `WHT (${curr})`, key: 'whtAmount', type: 'money', width: 14 },
+                { header: `Net Payable (${curr})`, key: 'netPayable', type: 'money', width: 16 },
+                { header: `Paid (${curr})`, key: 'paid', type: 'money', width: 14 },
+                { header: `Balance Due (${curr})`, key: 'balanceDue', type: 'money', width: 16 },
+                { header: 'Payment Status', key: 'paymentStatus', width: 16, align: 'center' },
+                { header: 'Next Due / Renewal', key: 'nextServiceDue', width: 16 },
+                { header: 'Mileage / Meter', key: 'mileage', width: 14 },
+                { header: 'Notes', key: 'notes', width: 32, wrap: true }
+            ],
+            rows: ds.svcRows,
+            totalKeys: ['estimated', 'actualTotal', 'variance', 'whtAmount', 'netPayable', 'paid', 'balanceDue'],
+            statusKeys: ['status', 'paymentStatus']
+        });
+
+        // ---- Tab 7: AP & Unpaid Credits ----
+        buildDataSheet({
+            name: 'AP & Unpaid Credits',
+            title: 'Accounts Payable & Unpaid Credit Tracker',
+            subtitle: 'Sorted by urgency: Overdue first, then Unpaid Credit, Partially Paid, Non-Credit, and Paid',
+            tabColor: 'FFB45309',
+            columns: [
+                { header: 'Ref #', key: 'ref', width: 16, bold: true },
+                { header: 'Flow', key: 'flow', width: 14 },
+                { header: 'Date', key: 'date', width: 12 },
+                { header: 'Department', key: 'department', width: 18 },
+                { header: 'Vendor / Provider', key: 'vendor', width: 25 },
+                { header: 'Order Status', key: 'orderStatus', width: 17, align: 'center' },
+                { header: 'Payment Terms', key: 'paymentTerms', width: 24 },
+                { header: 'Type', key: 'creditType', width: 12, align: 'center' },
+                { header: 'Due Date', key: 'dueDate', width: 12 },
+                { header: `Net Payable (${curr})`, key: 'netPayable', type: 'money', width: 16 },
+                { header: `WHT (${curr})`, key: 'whtAmount', type: 'money', width: 13 },
+                { header: `RTV Credit (${curr})`, key: 'rtvCredit', type: 'money', width: 14 },
+                { header: `Paid (${curr})`, key: 'paid', type: 'money', width: 15 },
+                { header: `Balance Due (${curr})`, key: 'balanceDue', type: 'money', width: 16, bold: true },
+                { header: 'Payment Status', key: 'paymentStatus', width: 16, align: 'center' },
+                { header: 'Last Payment Ref', key: 'lastPaymentRef', width: 18 },
+                { header: 'Last Paid Date', key: 'lastPaymentDate', width: 14 }
+            ],
+            rows: ds.apRows,
+            totalKeys: ['netPayable', 'whtAmount', 'rtvCredit', 'paid', 'balanceDue'],
+            statusKeys: ['orderStatus', 'paymentStatus']
+        });
+
+        // ---- Tab 8: All Line Items (1 row per item — Pivot Table Ready!) ----
+        buildDataSheet({
+            name: 'All Line Items',
+            title: 'Itemized Line-Item Ledger (1 Row per Item)',
+            subtitle: 'Clean SKU-level detail ready for Excel filtering, sorting, and Pivot Tables',
+            tabColor: 'FF334155',
+            columns: [
+                { header: 'Ref #', key: 'ref', width: 16, bold: true },
+                { header: 'Date', key: 'date', width: 12 },
+                { header: 'Flow', key: 'flow', width: 14 },
+                { header: 'Department', key: 'department', width: 18 },
+                { header: 'Order Status', key: 'status', width: 16, align: 'center' },
+                { header: 'Vendor / Source', key: 'vendor', width: 22 },
+                { header: 'Item / Service Name', key: 'itemName', width: 26, bold: true },
+                { header: 'Specification', key: 'specification', width: 22, wrap: true },
+                { header: 'Unit', key: 'unit', width: 13 },
+                { header: 'Orig. Qty', key: 'origQty', type: 'qty', width: 11 },
+                { header: 'Final Qty', key: 'finalQty', type: 'qty', width: 11 },
+                { header: 'Received', key: 'receivedQty', type: 'qty', width: 11 },
+                { header: 'Issued', key: 'issuedQty', type: 'qty', width: 11 },
+                { header: 'Returned', key: 'returnedQty', type: 'qty', width: 11 },
+                { header: `Unit Price (${curr})`, key: 'unitPrice', type: 'money', width: 15 },
+                { header: `Line Total (${curr})`, key: 'lineTotal', type: 'money', width: 16, bold: true },
+                { header: 'Line State', key: 'itemState', width: 15, align: 'center' }
+            ],
+            rows: ds.lineItemRows,
+            totalKeys: ['origQty', 'finalQty', 'receivedQty', 'issuedQty', 'returnedQty', 'lineTotal'],
+            statusKeys: ['status', 'itemState']
+        });
+
+        const buffer = await wb.xlsx.writeBuffer();
+        const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        saveBlobFile(blob, `${safeHotel}_Executive_Report_${dateTag}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        showNotification(`Excel report exported (8 organized sheets, ${activeList.length} records)!`);
     } catch (err) {
-        console.error('CSV generation failed:', err);
-        showNotification("CSV could not be downloaded. See console for details.", true);
+        console.error('Excel export failed:', err);
+        showNotification("Excel export failed. See console for details.", true);
     }
 }
 
