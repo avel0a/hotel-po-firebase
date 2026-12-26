@@ -3,7 +3,7 @@
  * Imports UI helpers for notifications/overlays but never does rendering.
  */
 
-import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.24.0';
+import state, { mergePaginatedCache, rebuildMergedRequestsCache, patchRequestInCaches } from './state.js?v=3.24.1';
 import {
     firebaseConfig, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, INVENTORY_ACCESS_PERMISSIONS,
     DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -29,7 +29,7 @@ import {
     computeReplenishmentSuggestions, buildEmailNotificationPayload,
     evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     promoteApprovedAmendmentItems
-} from './config.js?v=3.24.0';
+} from './config.js?v=3.24.1';
 import {
     signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
     sendPasswordResetEmail, initializeApp, deleteApp, getAuth,
@@ -37,7 +37,7 @@ import {
     query, where, orderBy, limit, startAfter, documentId, Timestamp,
     serverTimestamp, getDoc, getDocs, arrayUnion,
     runTransaction, writeBatch, increment
-} from './firebase.js?v=3.24.0';
+} from './firebase.js?v=3.24.1';
 import {
     showLoadingOverlay, hideLoadingOverlay, showNotification,
     showSection, showConfirmModal, addRequestItemRow, updateTotalCost, handleItemRowNameChange,
@@ -48,7 +48,7 @@ import {
     showCompleteServiceModal, hideCompleteServiceModal,
     showRequestDetailsModal, hideRequestDetailsModal, renderReconciliationContent, computeStockReconciliation,
     hideRecordPaymentModal, hideReturnVendorModal, hideAttachmentsModal,
-    hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, getActiveRoles, refreshRoleSelects, renderPermissionsMatrix, updateUIVisibility, getFilteredReportRequests,
+    hasPermission, hasAnyApprovalPermission, canUserViewAllRequests, canApproveRequest, getActiveDepartments, getActiveRoles, refreshRoleSelects, renderPermissionsMatrix, clearPermissionsDirtyState, updateUIVisibility, getFilteredReportRequests,
     findInventoryItem, getOpenReservedRequisitionQty, getHotelSettings, applyHotelBranding, syncReqTypeUI, syncReqDateMin,
     hasHotelWideStockVisibility, getScopedLowStockItems,
     renderDashboard, renderDashboardCharts, updateStats, renderMyRequests,
@@ -61,14 +61,14 @@ import {
     getActiveServiceCategories, hideServiceItemModal,
     hideRfqModal, showAssetHistoryModal, renderAuditLogsTable,
     hideRsnModal, hideWasteModal, renderWasteSummary, hideTransferModal, showTransferHistoryModal
-} from './ui.js?v=3.24.0';
+} from './ui.js?v=3.24.1';
 import {
     BACKUP_COLLECTIONS, BACKUP_PLAIN_FORMAT,
     serializeFirestoreValue, deserializeFirestoreValue,
     encryptBackupPayload, decryptBackupPayload,
     isEncryptedBackupEnvelope, validateBackupDataset, sha256Hex,
     uploadEncryptedBackupToCloudinary, uploadAttachmentToCloudinary
-} from './backup.js?v=3.24.0';
+} from './backup.js?v=3.24.1';
 
 /** Internal sentinel error to abort transactions cleanly with user-facing validation feedback. */
 class ValidationError extends Error {
@@ -5484,6 +5484,7 @@ export async function handleSaveRolePermissions(e) {
 
         await setDoc(doc(state.db, 'settings', 'permissions'), updatedPermissions);
         state.rolePermissions = updatedPermissions;
+        clearPermissionsDirtyState();
         writeAuditLog({ action: 'PERMISSIONS_SAVED', entityType: 'settings', entityId: 'permissions', summary: `Saved RBAC permissions matrix across ${activeRoles.length} roles` });
         updateUIVisibility();
         showNotification("Role permissions updated successfully!");
@@ -5707,6 +5708,7 @@ export function handleResetRolePermissions() {
             });
             await setDoc(doc(state.db, 'settings', 'permissions'), nextPerms);
             state.rolePermissions = nextPerms;
+            clearPermissionsDirtyState();
             writeAuditLog({ action: 'PERMISSIONS_RESET', entityType: 'settings', entityId: 'permissions', summary: 'Reset RBAC permissions matrix to hotel defaults' });
             updateUIVisibility();
             renderPermissionsMatrix();

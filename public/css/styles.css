@@ -1667,3 +1667,74 @@ html.dark .mobile-nav-cta-circle {
         align-self: center;
     }
 }
+
+/* --------------------------------------------------------------------------
+   Permissions Assignment GUI (Single Role Focus Switches + Sticky Matrix)
+   -------------------------------------------------------------------------- */
+.perm-matrix-table tbody td.sticky,
+.perm-matrix-table thead th.sticky {
+    box-shadow: 4px 0 10px -4px rgba(15, 23, 42, 0.14);
+}
+html.dark .perm-matrix-table tbody td.sticky,
+html.dark .perm-matrix-table thead th.sticky {
+    box-shadow: 4px 0 12px -4px rgba(0, 0, 0, 0.55);
+}
+.perm-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 48px;
+    height: 28px;
+    flex-shrink: 0;
+}
+.perm-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    cursor: pointer;
+}
+.perm-switch-track {
+    width: 48px;
+    height: 28px;
+    border-radius: 9999px;
+    background-color: #cbd5e1;
+    transition: background-color 0.18s ease;
+    position: relative;
+}
+html.dark .perm-switch-track {
+    background-color: #475569;
+}
+.perm-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background-color: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform 0.18s ease;
+}
+.perm-switch input:checked + .perm-switch-track {
+    background-color: #1a365d;
+}
+html.dark .perm-switch input:checked + .perm-switch-track {
+    background-color: #4299e1;
+}
+.perm-switch input:checked + .perm-switch-track .perm-switch-thumb {
+    transform: translateX(20px);
+}
+.perm-switch input:focus-visible + .perm-switch-track {
+    outline: 2px solid #4299e1;
+    outline-offset: 2px;
+}
+.perm-switch input:disabled + .perm-switch-track {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+.perm-role-pills-scroll {
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+}

@@ -3,8 +3,8 @@
  * All display logic lives here. No data mutations.
  */
 
-import state from './state.js?v=3.24.0';
-import { doc, getDoc } from './firebase.js?v=3.24.0';
+import state from './state.js?v=3.24.1';
+import { doc, getDoc } from './firebase.js?v=3.24.1';
 import {
     DEPARTMENTS, ROLES, AVAILABLE_PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATEGORIES, PERMISSION_LEVELS, LEGACY_PERMISSION_FALLBACK, INVENTORY_ACCESS_PERMISSIONS,
     UNITS, formatUnitLabel, PAYMENT_TERMS, DEFAULT_PAYMENT_TERM, normalizePaymentTerm, INVENTORY_CATEGORIES, DEFAULT_UNIT_MULTIPLIERS, DEFAULT_HOTEL_SETTINGS, COMMITTED_STATUSES,
@@ -28,7 +28,7 @@ import {
     getDisplayRequestRef, isSafeLogoDataUrl, formatItemCode, isRequestArchivable, computeReplenishmentSuggestions,
     buildMailtoHref, evaluatePoOrderLineVariance, resolveFactorToBaseUnit, resolvePoLineSelection,
     getEffectiveApprovedBaselineFactor
-} from './config.js?v=3.24.0';
+} from './config.js?v=3.24.1';
 
 function buildCreditBadgeHtml(req, paySummary = null, { compact = false } = {}) {
     if (!req || !isExternalOrder(req)) return '';
@@ -892,10 +892,10 @@ export function syncPermissionMatrixSummary() {
         const countEl = Array.from(matrixForm.querySelectorAll('.perm-role-count')).find(el => el.dataset.role === role);
         if (countEl) countEl.textContent = `${checkedCount}/${total}`;
         chipHtml.push(`
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 text-gray-700 dark:text-gray-200 font-medium">
+            <button type="button" class="perm-jump-role-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border transition-colors ${role === activePermFocusRole && activePermViewMode === 'focus' ? 'border-hotel-primary bg-hotel-primary/10 dark:border-hotel-accent dark:bg-hotel-accent/20 ring-1 ring-hotel-primary/40 dark:ring-hotel-accent/40' : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-750 hover:border-hotel-accent'} text-gray-700 dark:text-gray-200 font-medium" data-role="${escapeHtml(role)}" title="Edit ${escapeHtml(role)} in Single Role Focus">
                 <span>${escapeHtml(buildShortRoleLabel(role))}</span>
                 <span class="font-bold text-hotel-primary dark:text-hotel-accent">${checkedCount}/${total}</span>
-            </span>
+            </button>
         `);
     });
 
@@ -910,44 +910,283 @@ export function syncPermissionMatrixSummary() {
             if (countSpan) countSpan.textContent = `${catChecked}/${catBoxes.length}`;
         });
     });
+
+    const unsavedEl = document.getElementById('perm-unsaved-badge');
+    if (unsavedEl) unsavedEl.classList.toggle('hidden', !permMatrixDirty);
+
+    // Sync Focus role dropdown counts live
+    const focusSel = document.getElementById('perm-focus-role-select');
+    if (focusSel) {
+        Array.from(focusSel.options).forEach(opt => {
+            const r = opt.value;
+            const boxes = allCheckboxes.filter(cb => cb.dataset.role === r);
+            const cnt = isProtectedSystemRole(r) ? total : boxes.filter(cb => cb.checked).length;
+            opt.textContent = `${buildShortRoleLabel(r)} (${cnt}/${total})`;
+        });
+    }
+    const focusCountEl = document.getElementById('perm-focus-role-count');
+    if (focusCountEl && activePermFocusRole) {
+        const boxes = allCheckboxes.filter(cb => cb.dataset.role === activePermFocusRole);
+        const cnt = isProtectedSystemRole(activePermFocusRole) ? total : boxes.filter(cb => cb.checked).length;
+        focusCountEl.textContent = `${cnt} of ${total} enabled`;
+    }
+    const focusBarEl = document.getElementById('perm-focus-role-progress');
+    if (focusBarEl && activePermFocusRole) {
+        const boxes = allCheckboxes.filter(cb => cb.dataset.role === activePermFocusRole);
+        const cnt = isProtectedSystemRole(activePermFocusRole) ? total : boxes.filter(cb => cb.checked).length;
+        focusBarEl.style.width = `${total > 0 ? Math.round((cnt / total) * 100) : 0}%`;
+    }
 }
 
 let activePermCategoryFilter = 'all';
 let activePermLevelFilter = 'all';
+let activePermViewMode = (typeof window !== 'undefined' && window.innerWidth < 1024) ? 'focus' : 'matrix';
+let activePermFocusRole = '';
+let permMatrixDirty = false;
+let pendingPermDraft = null;
+
+export function clearPermissionsDirtyState() {
+    permMatrixDirty = false;
+    pendingPermDraft = null;
+    const unsavedEl = document.getElementById('perm-unsaved-badge');
+    if (unsavedEl) unsavedEl.classList.add('hidden');
+}
+
+function capturePermDraftFromDom() {
+    const tbody = document.getElementById('permissions-matrix-body');
+    if (!tbody) return;
+    const map = new Map();
+    tbody.querySelectorAll('.perm-checkbox').forEach(cb => {
+        const r = cb.dataset.role;
+        const p = cb.dataset.permission;
+        if (!r || !p) return;
+        if (!map.has(r)) map.set(r, new Set());
+        if (cb.checked) map.get(r).add(p);
+    });
+    pendingPermDraft = map;
+}
+
+function isPermCheckedInView(role, permId) {
+    if (isProtectedSystemRole(role)) return true;
+    if (pendingPermDraft && pendingPermDraft.has(role)) {
+        return pendingPermDraft.get(role).has(permId);
+    }
+    return hasPermission(role, permId);
+}
+
+function markPermDirty() {
+    permMatrixDirty = true;
+    capturePermDraftFromDom();
+}
+
+export function setPermissionsViewMode(mode, focusRole = '') {
+    activePermViewMode = mode === 'focus' ? 'focus' : 'matrix';
+    if (focusRole) activePermFocusRole = focusRole;
+    syncPermissionsViewModeUI();
+    if (activePermViewMode === 'focus') renderPermFocusPanel();
+    filterPermissionsMatrixRows();
+    syncPermissionMatrixSummary();
+}
+
+function syncPermissionsViewModeUI() {
+    const focusPanel = document.getElementById('perm-focus-panel');
+    const matrixWrap = document.getElementById('perm-matrix-wrap');
+    const focusBtn = document.getElementById('perm-mode-focus-btn');
+    const matrixBtn = document.getElementById('perm-mode-matrix-btn');
+    const isFocus = activePermViewMode === 'focus';
+    if (focusPanel) focusPanel.classList.toggle('hidden', !isFocus);
+    if (matrixWrap) matrixWrap.classList.toggle('hidden', isFocus);
+    if (focusBtn) {
+        focusBtn.className = `perm-view-mode-btn flex-1 sm:flex-none px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${isFocus ? 'bg-white dark:bg-gray-800 text-hotel-primary dark:text-hotel-accent shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'}`;
+    }
+    if (matrixBtn) {
+        matrixBtn.className = `perm-view-mode-btn flex-1 sm:flex-none px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${!isFocus ? 'bg-white dark:bg-gray-800 text-hotel-primary dark:text-hotel-accent shadow-sm' : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'}`;
+    }
+}
 
 export function filterPermissionsMatrixRows() {
     const searchVal = (document.getElementById('perm-search-input')?.value || '').trim().toLowerCase();
     const tbody = document.getElementById('permissions-matrix-body');
-    if (!tbody) return;
+    const focusPanel = document.getElementById('perm-focus-panel');
 
-    const rows = Array.from(tbody.querySelectorAll('tr.perm-row'));
-    const categoryVisibleCounts = new Map();
     let totalVisible = 0;
+    let totalAll = AVAILABLE_PERMISSIONS.length;
 
-    rows.forEach(row => {
-        const cat = row.dataset.category || '';
-        const lvl = row.dataset.level || '';
-        const text = (row.dataset.search || '').toLowerCase();
-        const catMatch = activePermCategoryFilter === 'all' || cat === activePermCategoryFilter;
-        const lvlMatch = activePermLevelFilter === 'all' || lvl === activePermLevelFilter;
-        const textMatch = !searchVal || text.includes(searchVal);
-        const visible = catMatch && lvlMatch && textMatch;
-        row.classList.toggle('hidden', !visible);
-        if (visible) {
-            totalVisible += 1;
-            categoryVisibleCounts.set(cat, (categoryVisibleCounts.get(cat) || 0) + 1);
-        }
-    });
+    if (tbody) {
+        const rows = Array.from(tbody.querySelectorAll('tr.perm-row'));
+        totalAll = rows.length || totalAll;
+        const categoryVisibleCounts = new Map();
 
-    tbody.querySelectorAll('tr.perm-category-header').forEach(hdr => {
-        const cat = hdr.dataset.category || '';
-        hdr.classList.toggle('hidden', (categoryVisibleCounts.get(cat) || 0) === 0);
-    });
+        rows.forEach(row => {
+            const cat = row.dataset.category || '';
+            const lvl = row.dataset.level || '';
+            const text = (row.dataset.search || '').toLowerCase();
+            const catMatch = activePermCategoryFilter === 'all' || cat === activePermCategoryFilter;
+            const lvlMatch = activePermLevelFilter === 'all' || lvl === activePermLevelFilter;
+            const textMatch = !searchVal || text.includes(searchVal);
+            const visible = catMatch && lvlMatch && textMatch;
+            row.classList.toggle('hidden', !visible);
+            if (visible) {
+                totalVisible += 1;
+                categoryVisibleCounts.set(cat, (categoryVisibleCounts.get(cat) || 0) + 1);
+            }
+        });
+
+        tbody.querySelectorAll('tr.perm-category-header').forEach(hdr => {
+            const cat = hdr.dataset.category || '';
+            hdr.classList.toggle('hidden', (categoryVisibleCounts.get(cat) || 0) === 0);
+        });
+    }
+
+    if (focusPanel) {
+        const focusRows = Array.from(focusPanel.querySelectorAll('.perm-focus-row'));
+        const focusCatCounts = new Map();
+        focusRows.forEach(row => {
+            const cat = row.dataset.category || '';
+            const lvl = row.dataset.level || '';
+            const text = (row.dataset.search || '').toLowerCase();
+            const catMatch = activePermCategoryFilter === 'all' || cat === activePermCategoryFilter;
+            const lvlMatch = activePermLevelFilter === 'all' || lvl === activePermLevelFilter;
+            const textMatch = !searchVal || text.includes(searchVal);
+            const visible = catMatch && lvlMatch && textMatch;
+            row.classList.toggle('hidden', !visible);
+            if (visible) focusCatCounts.set(cat, (focusCatCounts.get(cat) || 0) + 1);
+        });
+        focusPanel.querySelectorAll('.perm-focus-cat-card').forEach(card => {
+            const cat = card.dataset.category || '';
+            card.classList.toggle('hidden', (focusCatCounts.get(cat) || 0) === 0);
+        });
+    }
 
     const countEl = document.getElementById('perm-visible-count');
     if (countEl) {
-        countEl.textContent = `Showing ${totalVisible} of ${rows.length} permissions`;
+        countEl.textContent = `Showing ${totalVisible} of ${totalAll} permissions`;
     }
+}
+
+function renderPermFocusPanel() {
+    const panel = document.getElementById('perm-focus-panel');
+    if (!panel) return;
+    const roles = getActiveRoles();
+    if (!activePermFocusRole || !roles.includes(activePermFocusRole)) {
+        activePermFocusRole = roles.find(r => !isProtectedSystemRole(r)) || roles[0];
+    }
+    const role = activePermFocusRole;
+    const isAdmin = isProtectedSystemRole(role);
+    const total = AVAILABLE_PERMISSIONS.length;
+    const enabledCount = isAdmin
+        ? total
+        : AVAILABLE_PERMISSIONS.filter(p => isPermCheckedInView(role, p.id)).length;
+    const pct = total > 0 ? Math.round((enabledCount / total) * 100) : 0;
+
+    const levelClasses = {
+        'Basic': 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600',
+        'Operational': 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200 border-blue-300 dark:border-blue-700',
+        'Supervisory': 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border-amber-300 dark:border-amber-700',
+        'Executive': 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200 border-purple-300 dark:border-purple-700',
+        'Critical': 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+    };
+    const catIconClasses = {
+        blue: 'text-blue-600 dark:text-blue-400',
+        amber: 'text-amber-600 dark:text-amber-400',
+        purple: 'text-purple-600 dark:text-purple-400',
+        emerald: 'text-emerald-600 dark:text-emerald-400',
+        teal: 'text-teal-600 dark:text-teal-400',
+        rose: 'text-rose-600 dark:text-rose-400'
+    };
+
+    const rolePillsHtml = roles.map(r => {
+        const active = r === role;
+        const cnt = isProtectedSystemRole(r) ? total : AVAILABLE_PERMISSIONS.filter(p => isPermCheckedInView(r, p.id)).length;
+        return `<button type="button" class="perm-focus-pill shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap ${active ? 'bg-hotel-primary text-white border-hotel-primary shadow-sm' : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:border-hotel-accent'}" data-role="${escapeHtml(r)}">${escapeHtml(buildShortRoleLabel(r))} <span class="opacity-75 text-[10px]">${cnt}/${total}</span></button>`;
+    }).join('');
+
+    const roleSelectOpts = roles.map(r => {
+        const cnt = isProtectedSystemRole(r) ? total : AVAILABLE_PERMISSIONS.filter(p => isPermCheckedInView(r, p.id)).length;
+        return `<option value="${escapeHtml(r)}" ${r === role ? 'selected' : ''}>${escapeHtml(buildShortRoleLabel(r))} (${cnt}/${total})</option>`;
+    }).join('');
+
+    const copyOpts = roles.filter(r => r !== role).map(r =>
+        `<option value="${escapeHtml(r)}">${escapeHtml(buildShortRoleLabel(r))}</option>`
+    ).join('');
+
+    const catCardsHtml = PERMISSION_CATEGORIES.map(cat => {
+        const catPerms = AVAILABLE_PERMISSIONS.filter(p => p.category === cat.id);
+        if (catPerms.length === 0) return '';
+        const catOn = isAdmin ? catPerms.length : catPerms.filter(p => isPermCheckedInView(role, p.id)).length;
+        const iconCls = catIconClasses[cat.color] || 'text-gray-500';
+        const rowsHtml = catPerms.map(perm => {
+            const isChecked = isPermCheckedInView(role, perm.id);
+            const lvlBadgeCls = levelClasses[perm.level] || levelClasses['Basic'];
+            const scopeLabel = perm.scope === 'UI + DB' ? 'UI + DB' : 'UI';
+            const scopeCls = perm.scope === 'UI + DB'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800';
+            const searchBlob = `${perm.label} ${perm.desc} ${perm.level} ${cat.label} ${perm.id} ${scopeLabel}`;
+            return `<label class="perm-focus-row flex items-center justify-between gap-3 p-3.5 min-h-[58px] border-t border-gray-100 dark:border-gray-700/80 ${isAdmin ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-blue-50/50 dark:hover:bg-blue-950/25 active:bg-blue-50 dark:active:bg-blue-950/40'} transition-colors" data-category="${escapeHtml(cat.id)}" data-level="${escapeHtml(perm.level)}" data-search="${escapeHtml(searchBlob)}">
+                <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-sm sm:text-xs font-semibold text-gray-800 dark:text-gray-100 leading-snug">${escapeHtml(perm.label)}</span>
+                        <span class="inline-flex px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${lvlBadgeCls}">${escapeHtml(perm.level)}</span>
+                        <span class="inline-flex px-1.5 py-0.5 rounded text-[9px] font-semibold border ${scopeCls}">${escapeHtml(scopeLabel)}</span>
+                    </div>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">${escapeHtml(perm.desc)}</p>
+                </div>
+                <span class="perm-switch">
+                    <input type="checkbox" class="perm-focus-switch" data-role="${escapeHtml(role)}" data-permission="${escapeHtml(perm.id)}" data-category="${escapeHtml(cat.id)}" ${isChecked ? 'checked' : ''} ${isAdmin ? 'disabled' : ''}>
+                    <span class="perm-switch-track"><span class="perm-switch-thumb"></span></span>
+                </span>
+            </label>`;
+        }).join('');
+
+        return `<div class="perm-focus-cat-card rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-hidden shadow-sm" data-category="${escapeHtml(cat.id)}">
+            <div class="px-3.5 py-2.5 bg-gray-50 dark:bg-gray-750 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                    <i class="fas ${escapeHtml(cat.icon)} ${iconCls}"></i>
+                    <span class="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-100 truncate">${escapeHtml(cat.label)}</span>
+                    <span class="text-[11px] font-semibold text-gray-500 dark:text-gray-400">(${catOn}/${catPerms.length})</span>
+                </div>
+                ${isAdmin ? '<span class="text-[10px] font-bold text-purple-600 dark:text-purple-300">Locked Full Access</span>' : `
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" class="perm-focus-cat-set-btn px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50" data-category="${escapeHtml(cat.id)}" data-action="all">Enable All</button>
+                    <button type="button" class="perm-focus-cat-set-btn px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-600 dark:text-gray-200 text-[10px] font-bold hover:bg-gray-100 dark:hover:bg-gray-600" data-category="${escapeHtml(cat.id)}" data-action="none">Clear</button>
+                </div>`}
+            </div>
+            <div>${rowsHtml}</div>
+        </div>`;
+    }).join('');
+
+    panel.innerHTML = `
+        <div class="p-3.5 rounded-xl border border-hotel-primary/25 dark:border-hotel-accent/30 bg-blue-50/40 dark:bg-slate-900/40 space-y-3">
+            <div class="perm-role-pills-scroll flex items-center gap-1.5 overflow-x-auto pb-1">${rolePillsHtml}</div>
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <div class="md:col-span-5">
+                    <label for="perm-focus-role-select" class="block text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 mb-1">Editing Role / Department</label>
+                    <select id="perm-focus-role-select" class="w-full p-2.5 text-sm font-semibold border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100">${roleSelectOpts}</select>
+                </div>
+                <div class="md:col-span-4">
+                    <label for="perm-focus-copy-select" class="block text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300 mb-1">Quick Copy Permissions From</label>
+                    <div class="flex gap-1.5">
+                        <select id="perm-focus-copy-select" class="flex-1 min-w-0 p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100" ${isAdmin ? 'disabled' : ''}>${copyOpts}</select>
+                        <button type="button" id="perm-focus-copy-btn" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50" ${isAdmin ? 'disabled' : ''}>Copy</button>
+                    </div>
+                </div>
+                <div class="md:col-span-3 flex items-center justify-between gap-2">
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-center justify-between text-[11px] font-bold text-gray-700 dark:text-gray-200 mb-1">
+                            <span id="perm-focus-role-count">${enabledCount} of ${total} enabled</span>
+                            <span>${pct}%</span>
+                        </div>
+                        <div class="w-full h-2 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
+                            <div id="perm-focus-role-progress" class="h-full rounded-full bg-hotel-primary dark:bg-hotel-accent transition-all" style="width:${pct}%"></div>
+                        </div>
+                    </div>
+                    ${isAdmin ? '' : `<button type="button" class="remove-role-btn shrink-0 px-2.5 py-2 rounded-lg border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold" data-role="${escapeHtml(role)}" title="Remove ${escapeHtml(role)} role"><i class="fas fa-trash-alt"></i></button>`}
+                </div>
+            </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${catCardsHtml}</div>
+    `;
 }
 
 /**
@@ -978,17 +1217,17 @@ export function renderPermissionsMatrix() {
             const protectedRole = isProtectedSystemRole(role);
             const removeBtn = protectedRole
                 ? ''
-                : `<button type="button" class="remove-role-btn ml-1 inline-flex items-center justify-center w-4 h-4 rounded-full text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors" data-role="${escapeHtml(role)}" title="Remove ${escapeHtml(role)} column" aria-label="Remove role ${escapeHtml(role)}">&times;</button>`;
-            return `<th class="px-2 py-3 text-center text-xs font-semibold ${roleHeaderColor(role)} uppercase tracking-wider whitespace-nowrap min-w-[96px]">
+                : `<button type="button" class="remove-role-btn ml-0.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors" data-role="${escapeHtml(role)}" title="Remove ${escapeHtml(role)} column" aria-label="Remove role ${escapeHtml(role)}">&times;</button>`;
+            return `<th class="px-1.5 py-3 text-center text-xs font-semibold ${roleHeaderColor(role)} uppercase tracking-wider whitespace-nowrap min-w-[92px]">
                 <div class="inline-flex items-center justify-center gap-0.5">
-                    <span title="${escapeHtml(role)}">${escapeHtml(buildShortRoleLabel(role))}</span>
+                    <button type="button" class="perm-jump-role-chip hover:underline cursor-pointer" data-role="${escapeHtml(role)}" title="Open ${escapeHtml(role)} in Single Role Focus">${escapeHtml(buildShortRoleLabel(role))}</button>
                     ${removeBtn}
                 </div>
                 <span class="perm-role-count block text-[10px] font-normal opacity-80" data-role="${escapeHtml(role)}"></span>
             </th>`;
         }).join('');
         thead.innerHTML = `<tr>
-            <th class="sticky left-0 z-30 bg-gray-50 dark:bg-gray-750 px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase tracking-wider min-w-[260px]">Capability, Category &amp; Level</th>
+            <th class="sticky left-0 z-30 bg-gray-50 dark:bg-gray-750 px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-gray-300 uppercase tracking-wider min-w-[240px] max-w-[300px]">Capability, Category &amp; Level</th>
             ${colsHtml}
         </tr>`;
     }
@@ -1069,18 +1308,19 @@ export function renderPermissionsMatrix() {
 
         catPerms.forEach(perm => {
             const cellsHtml = roles.map(role => {
-                const isChecked = hasPermission(role, perm.id);
+                const isChecked = isPermCheckedInView(role, perm.id);
                 const isAdmin = role === 'System Administrator';
                 return `
-                    <td class="px-2 py-2.5 text-center">
-                        <input type="checkbox"
-                               class="perm-checkbox w-4 h-4 text-hotel-primary rounded border-gray-300 dark:border-gray-600 focus:ring-hotel-accent cursor-pointer ${isAdmin ? 'opacity-60 cursor-not-allowed' : ''}"
-                               data-role="${escapeHtml(role)}"
-                               data-permission="${escapeHtml(perm.id)}"
-                               data-category="${escapeHtml(cat.id)}"
-                               ${isChecked ? 'checked' : ''}
-                               ${isAdmin ? 'disabled' : ''}
-                               title="${isAdmin ? 'System Administrator always has full access' : `${role} - ${perm.label} (${perm.level})`}">
+                    <td class="p-0 text-center">
+                        <label class="flex items-center justify-center min-h-[44px] min-w-[76px] w-full h-full ${isAdmin ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-blue-100/50 dark:hover:bg-blue-900/30'} transition-colors" title="${isAdmin ? 'System Administrator always has full access' : `${escapeHtml(role)} — ${escapeHtml(perm.label)}`}">
+                            <input type="checkbox"
+                                   class="perm-checkbox w-4 h-4 text-hotel-primary rounded border-gray-300 dark:border-gray-600 focus:ring-hotel-accent ${isAdmin ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}"
+                                   data-role="${escapeHtml(role)}"
+                                   data-permission="${escapeHtml(perm.id)}"
+                                   data-category="${escapeHtml(cat.id)}"
+                                   ${isChecked ? 'checked' : ''}
+                                   ${isAdmin ? 'disabled' : ''}>
+                        </label>
                     </td>
                 `;
             }).join('');
@@ -1092,8 +1332,8 @@ export function renderPermissionsMatrix() {
                 : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800';
             const searchBlob = `${perm.label} ${perm.desc} ${perm.level} ${cat.label} ${perm.id} ${scopeLabel}`;
             htmlChunks.push(`
-                <tr class="perm-row group hover:bg-gray-50 dark:hover:bg-gray-750/70 transition-colors" data-category="${escapeHtml(cat.id)}" data-level="${escapeHtml(perm.level)}" data-search="${escapeHtml(searchBlob)}">
-                    <td class="sticky left-0 z-10 bg-white dark:bg-gray-800 group-hover:bg-gray-50 dark:group-hover:bg-gray-750/70 px-4 py-2.5 min-w-[260px]">
+                <tr class="perm-row group odd:bg-white even:bg-slate-50/70 dark:odd:bg-gray-800 dark:even:bg-gray-750/35 hover:bg-blue-50/75 dark:hover:bg-blue-950/35 transition-colors" data-category="${escapeHtml(cat.id)}" data-level="${escapeHtml(perm.level)}" data-search="${escapeHtml(searchBlob)}">
+                    <td class="sticky left-0 z-10 bg-white dark:bg-gray-800 group-even:bg-slate-50 dark:group-even:bg-gray-750 group-hover:bg-blue-50 dark:group-hover:bg-slate-700 px-4 py-2.5 min-w-[240px] max-w-[300px]">
                         <div class="flex flex-wrap items-center gap-1.5">
                             <span class="text-xs font-semibold text-gray-800 dark:text-gray-100">${escapeHtml(perm.label)}</span>
                             <span class="inline-flex px-1.5 py-0.2 rounded-full text-[9px] font-bold border ${lvlBadgeCls}">${escapeHtml(perm.level)}</span>
@@ -1114,6 +1354,7 @@ export function renderPermissionsMatrix() {
         tbody.dataset.permEventsBound = '1';
         tbody.addEventListener('change', (e) => {
             if (e.target.classList.contains('perm-checkbox')) {
+                markPermDirty();
                 syncPermissionMatrixSummary();
             }
         });
@@ -1127,7 +1368,102 @@ export function renderPermissionsMatrix() {
             if (targets.length === 0) return;
             const allChecked = targets.every(cb => cb.checked);
             targets.forEach(cb => { cb.checked = !allChecked; });
+            markPermDirty();
             syncPermissionMatrixSummary();
+        });
+    }
+
+    const focusPanel = document.getElementById('perm-focus-panel');
+    if (focusPanel && !focusPanel.dataset.permFocusBound) {
+        focusPanel.dataset.permFocusBound = '1';
+        focusPanel.addEventListener('click', (e) => {
+            const pill = e.target.closest('.perm-focus-pill');
+            if (pill) {
+                activePermFocusRole = pill.dataset.role || activePermFocusRole;
+                renderPermFocusPanel();
+                filterPermissionsMatrixRows();
+                syncPermissionMatrixSummary();
+                return;
+            }
+            const setBtn = e.target.closest('.perm-focus-cat-set-btn');
+            if (setBtn) {
+                const cat = setBtn.dataset.category;
+                const enableAll = setBtn.dataset.action === 'all';
+                const role = activePermFocusRole;
+                if (!role || isProtectedSystemRole(role)) return;
+                Array.from(tbody.querySelectorAll('.perm-checkbox'))
+                    .filter(cb => !cb.disabled && cb.dataset.category === cat && cb.dataset.role === role)
+                    .forEach(cb => { cb.checked = enableAll; });
+                markPermDirty();
+                renderPermFocusPanel();
+                filterPermissionsMatrixRows();
+                syncPermissionMatrixSummary();
+                return;
+            }
+            if (e.target.closest('#perm-focus-copy-btn')) {
+                const srcRole = document.getElementById('perm-focus-copy-select')?.value || '';
+                const dstRole = activePermFocusRole;
+                if (!srcRole || !dstRole || isProtectedSystemRole(dstRole)) return;
+                const srcChecked = new Set(
+                    Array.from(tbody.querySelectorAll('.perm-checkbox'))
+                        .filter(cb => cb.dataset.role === srcRole && cb.checked)
+                        .map(cb => cb.dataset.permission)
+                );
+                Array.from(tbody.querySelectorAll('.perm-checkbox'))
+                    .filter(cb => !cb.disabled && cb.dataset.role === dstRole)
+                    .forEach(cb => { cb.checked = srcChecked.has(cb.dataset.permission); });
+                markPermDirty();
+                renderPermFocusPanel();
+                filterPermissionsMatrixRows();
+                syncPermissionMatrixSummary();
+                showNotification(`Copied ${srcChecked.size} permission(s) from ${buildShortRoleLabel(srcRole)} to ${buildShortRoleLabel(dstRole)} — click Save Permissions to apply.`);
+            }
+        });
+        focusPanel.addEventListener('change', (e) => {
+            if (e.target.id === 'perm-focus-role-select') {
+                activePermFocusRole = e.target.value;
+                renderPermFocusPanel();
+                filterPermissionsMatrixRows();
+                syncPermissionMatrixSummary();
+                return;
+            }
+            if (e.target.classList.contains('perm-focus-switch')) {
+                const role = e.target.dataset.role;
+                const perm = e.target.dataset.permission;
+                const match = Array.from(tbody.querySelectorAll('.perm-checkbox'))
+                    .find(cb => cb.dataset.role === role && cb.dataset.permission === perm);
+                if (match && !match.disabled) {
+                    match.checked = e.target.checked;
+                    markPermDirty();
+                    syncPermissionMatrixSummary();
+                    const cat = e.target.dataset.category;
+                    const card = e.target.closest('.perm-focus-cat-card');
+                    const catBoxes = Array.from(tbody.querySelectorAll('.perm-checkbox')).filter(cb => cb.dataset.role === role && cb.dataset.category === cat);
+                    const catHdrSpan = card?.querySelector('div > span.text-gray-500');
+                    if (catHdrSpan) catHdrSpan.textContent = `(${catBoxes.filter(c => c.checked).length}/${catBoxes.length})`;
+                }
+            }
+        });
+    }
+
+    const modeToggle = document.getElementById('perm-view-toggle');
+    if (modeToggle && !modeToggle.dataset.permModeBound) {
+        modeToggle.dataset.permModeBound = '1';
+        modeToggle.addEventListener('click', (e) => {
+            const btn = e.target.closest('.perm-view-mode-btn');
+            if (!btn) return;
+            setPermissionsViewMode(btn.dataset.mode);
+        });
+    }
+
+    const settingsSection = document.getElementById('settings');
+    if (settingsSection && !settingsSection.dataset.permJumpBound) {
+        settingsSection.dataset.permJumpBound = '1';
+        settingsSection.addEventListener('click', (e) => {
+            const chip = e.target.closest('.perm-jump-role-chip');
+            if (!chip) return;
+            setPermissionsViewMode('focus', chip.dataset.role || '');
+            document.getElementById('perm-focus-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         });
     }
 
@@ -1161,6 +1497,8 @@ export function renderPermissionsMatrix() {
         searchInp.addEventListener('input', filterPermissionsMatrixRows);
     }
 
+    syncPermissionsViewModeUI();
+    renderPermFocusPanel();
     filterPermissionsMatrixRows();
     syncPermissionMatrixSummary();
 }

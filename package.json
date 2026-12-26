@@ -1,6 +1,6 @@
 {
   "name": "hotel-po-firebase-v2",
-  "version": "3.24.0",
+  "version": "3.24.1",
   "description": "A full-featured **Hotel Procurement, Inventory, & Requisition Management** web application built for hotel operations, powered by **Firebase** (Authentication, Firestore, Cloud Functions, Hosting).",
   "main": "index.js",
   "directories": {

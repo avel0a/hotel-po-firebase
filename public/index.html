@@ -66,7 +66,7 @@
     </script>
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="/css/styles.css?v=3.24.0">
+    <link rel="stylesheet" href="/css/styles.css?v=3.24.1">
 </head>
 <body class="font-sans transition-colors duration-300 relative">
     <!-- SVG Blob Background -->
@@ -1355,38 +1355,49 @@
                                     </div>
                                 </div>
                                 <div id="role-perm-summary-chips" class="flex flex-wrap gap-2 pt-3 border-t border-gray-200 dark:border-gray-700 text-xs"></div>
+                                <p class="text-[10px] text-gray-400 dark:text-gray-400 mt-1.5"><i class="fas fa-hand-pointer mr-1"></i>Tip: Click any role chip above to jump straight into Single Role editing.</p>
                             </div>
                         </div>
 
                         <!-- Full-Width Classified Role Permissions Matrix Card -->
-                        <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-6 transition-colors duration-200 requires-role flex-col" data-permission="manage_roles_permissions">
+                        <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-4 sm:p-6 transition-colors duration-200 requires-role flex-col" data-permission="manage_roles_permissions">
                             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
                                 <div>
                                     <h3 class="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center">
                                         <i class="fas fa-user-shield mr-2 text-purple-600"></i> Role &amp; Classified Permissions Control
                                     </h3>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Filter by operational category, privilege tier, or keyword. Every checkbox is actively enforced (<strong>UI + DB</strong> = interface &amp; Firestore rules, <strong>UI</strong> = workflow scope). Click Save Permissions to apply live.</p>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Use <strong>Single Role</strong> on phones or quick edits, or <strong>All Roles Matrix</strong> on wide screens. Click <strong>Save Permissions</strong> to apply live (<strong>UI + DB</strong> = interface &amp; Firestore rules).</p>
                                 </div>
-                                <div class="w-full lg:w-72 flex flex-col gap-1">
-                                    <input type="text" id="perm-search-input" placeholder="Search capabilities, IDs, or levels..." class="w-full p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent">
-                                    <span id="perm-visible-count" class="text-[10px] text-right font-semibold text-gray-500 dark:text-gray-400"></span>
+                                <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+                                    <div id="perm-view-toggle" class="inline-flex rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-100 dark:bg-gray-750 p-1 shrink-0" role="group" aria-label="Permissions view mode">
+                                        <button type="button" id="perm-mode-focus-btn" data-mode="focus" class="perm-view-mode-btn flex-1 sm:flex-none px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap">
+                                            <i class="fas fa-sliders-h mr-1"></i>Single Role
+                                        </button>
+                                        <button type="button" id="perm-mode-matrix-btn" data-mode="matrix" class="perm-view-mode-btn flex-1 sm:flex-none px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap">
+                                            <i class="fas fa-table mr-1"></i>All Roles Matrix
+                                        </button>
+                                    </div>
+                                    <div class="flex flex-col gap-0.5 sm:w-60">
+                                        <input type="text" id="perm-search-input" placeholder="Search capabilities, IDs..." class="w-full p-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100 focus:ring-hotel-accent focus:border-hotel-accent">
+                                        <span id="perm-visible-count" class="text-[10px] text-right font-semibold text-gray-500 dark:text-gray-400"></span>
+                                    </div>
                                 </div>
                             </div>
 
                             <!-- Custom & Department Role Manager Toolbar -->
-                            <div class="mb-4 p-3.5 rounded-lg border border-purple-200 dark:border-purple-800/60 bg-purple-50/50 dark:bg-purple-950/20 space-y-2.5">
-                                <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="mb-4 p-3 sm:p-3.5 rounded-lg border border-purple-200 dark:border-purple-800/60 bg-purple-50/50 dark:bg-purple-950/20 space-y-2.5">
+                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                     <div>
                                         <h4 class="text-xs font-bold uppercase tracking-wider text-purple-900 dark:text-purple-200 flex items-center gap-1.5">
                                             <i class="fas fa-user-tag"></i> Role / Department Level Columns
                                         </h4>
-                                        <p class="text-[11px] text-gray-600 dark:text-gray-300 mt-0.5">Add custom roles (e.g. Head Chef, Night Auditor, Bar Manager) or replace generic <strong>User</strong> with your actual hotel departments. Existing <strong>Admin</strong> stays locked with full access.</p>
+                                        <p class="text-[11px] text-gray-600 dark:text-gray-300 mt-0.5">Add custom roles (e.g. Head Chef, Night Auditor) or replace generic <strong>User</strong> with your hotel departments.</p>
                                     </div>
-                                    <div class="flex flex-wrap gap-1.5">
-                                        <button type="button" id="replace-user-with-depts-btn" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold transition-colors shadow-sm">
+                                    <div class="grid grid-cols-1 sm:flex sm:flex-wrap gap-1.5 w-full sm:w-auto">
+                                        <button type="button" id="replace-user-with-depts-btn" class="px-3 py-2 sm:py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-xs font-semibold transition-colors shadow-sm">
                                             <i class="fas fa-exchange-alt mr-1"></i>Replace 'User' w/ Depts
                                         </button>
-                                        <button type="button" id="migrate-user-staff-btn" class="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-md text-xs font-semibold transition-colors shadow-sm">
+                                        <button type="button" id="migrate-user-staff-btn" class="px-3 py-2 sm:py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-md text-xs font-semibold transition-colors shadow-sm">
                                             <i class="fas fa-users-cog mr-1"></i>Migrate 'User' Staff &rarr; Dept
                                         </button>
                                     </div>
@@ -1416,17 +1427,28 @@
                             </div>
 
                             <form id="permissions-matrix-form" class="flex-1 flex flex-col">
-                                <div class="overflow-auto max-h-[68vh] rounded-lg border border-gray-200 dark:border-gray-700 mb-4 flex-1">
-                                    <table class="min-w-[880px] w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                                <!-- Single Role Focus Panel (Easy Mobile & Quick PC Editing) -->
+                                <div id="perm-focus-panel" class="hidden space-y-3 mb-4"></div>
+
+                                <!-- All Roles Side-by-Side Matrix Table -->
+                                <div id="perm-matrix-wrap" class="overflow-auto max-h-[68vh] rounded-lg border border-gray-200 dark:border-gray-700 mb-4 flex-1">
+                                    <table class="min-w-[880px] w-full divide-y divide-gray-200 dark:divide-gray-700 text-sm perm-matrix-table">
                                         <thead id="permissions-matrix-thead" class="bg-gray-50 dark:bg-gray-750 sticky top-0 z-20 shadow-sm"></thead>
                                         <tbody id="permissions-matrix-body" class="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-800"></tbody>
                                     </table>
                                 </div>
-                                <div class="flex flex-wrap justify-between items-center gap-3 pt-2 border-t border-gray-200 dark:border-gray-700">
-                                    <button type="button" id="reset-default-permissions-btn" class="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 underline">
-                                        Reset All Roles to Defaults
-                                    </button>
-                                    <button type="submit" class="px-5 py-2.5 bg-hotel-primary hover:bg-hotel-secondary text-white text-sm font-semibold rounded-lg transition-colors flex items-center shadow-md">
+
+                                <!-- Sticky Save Bar -->
+                                <div class="sticky bottom-0 z-20 bg-white/95 dark:bg-gray-800/95 backdrop-blur-sm flex flex-wrap justify-between items-center gap-3 py-3 px-1 border-t border-gray-200 dark:border-gray-700">
+                                    <div class="flex flex-wrap items-center gap-3">
+                                        <button type="button" id="reset-default-permissions-btn" class="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 underline">
+                                            Reset All Roles to Defaults
+                                        </button>
+                                        <span id="perm-unsaved-badge" class="hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-300 dark:border-amber-700 text-[11px] font-bold">
+                                            <i class="fas fa-circle text-[7px]"></i> Unsaved changes
+                                        </span>
+                                    </div>
+                                    <button type="submit" class="w-full sm:w-auto justify-center px-5 py-2.5 bg-hotel-primary hover:bg-hotel-secondary text-white text-sm font-semibold rounded-lg transition-colors flex items-center shadow-md">
                                         <i class="fas fa-save mr-2"></i> Save Permissions
                                     </button>
                                 </div>
@@ -1776,6 +1798,6 @@
     <div id="notification" class="notification fixed bottom-5 right-5 bg-green-500 text-white py-2 px-4 rounded-lg shadow-lg opacity-0 transform translate-y-10 z-[70]"></div>
 
     <!-- Application Scripts (ES Module) -->
-    <script type="module" src="/js/app.js?v=3.24.0"></script>
+    <script type="module" src="/js/app.js?v=3.24.1"></script>
 </body>
 </html>

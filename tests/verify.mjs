@@ -222,8 +222,8 @@ assert.ok(COMMITTED_STATUSES.includes('Received'));
 assert.ok(COMMITTED_STATUSES.includes('Issued'));
 console.log('✓ Role normalization & workflow status checks passed');
 
-// 5. Verify cache-buster consistency (?v=3.24.0) across entry points, ES module imports, and Firestore rules
-const EXPECTED_CACHE_VER = '?v=3.24.0';
+// 5. Verify cache-buster consistency (?v=3.24.1) across entry points, ES module imports, and Firestore rules
+const EXPECTED_CACHE_VER = '?v=3.24.1';
 const indexHtml = fs.readFileSync(path.join(rootDir, 'public', 'index.html'), 'utf8');
 assert.ok(indexHtml.includes(`/css/styles.css${EXPECTED_CACHE_VER}`), `index.html missing styles.css${EXPECTED_CACHE_VER}`);
 assert.ok(indexHtml.includes(`/js/app.js${EXPECTED_CACHE_VER}`), `index.html missing app.js${EXPECTED_CACHE_VER}`);
@@ -746,7 +746,7 @@ assert.equal(dupDraft.items[0].price, 120);
 assert.equal(dupDraft.taxIncluded, false);
 
 const swSrc = fs.readFileSync(path.join(rootDir, 'public', 'sw.js'), 'utf8');
-assert.ok(swSrc.includes(`hotel-po-shell-v3.24.0`), 'sw.js cache version must match 3.24.0');
+assert.ok(swSrc.includes(`hotel-po-shell-v3.24.1`), 'sw.js cache version must match 3.24.1');
 assert.ok(swSrc.includes('url.origin !== self.location.origin'), 'sw.js must bypass Firebase/external origins');
 assert.ok(indexHtml.includes('id="sync-budget-spend-btn"'), 'index.html must expose Sync Year Spend button');
 assert.ok(uiSrc.includes('export function duplicateRequestToForm'), 'ui.js must expose duplicateRequestToForm');
@@ -1542,4 +1542,16 @@ assert.ok(indexHtml.includes('id="add-role-form"') && indexHtml.includes('id="re
 assert.ok(uiSrc.includes('export function getActiveRoles(') && uiSrc.includes('export function refreshRoleSelects(') && uiSrc.includes('remove-role-btn'), 'ui.js must render dynamic role columns & dropdowns');
 assert.ok(actionsSrc.includes('export async function handleAddRole(') && actionsSrc.includes('export function handleRemoveRole(') && actionsSrc.includes('export function handleReplaceUserWithDepartments(') && actionsSrc.includes('export function handleMigrateUserStaffToDepartments('), 'actions.js missing dynamic role management handlers');
 assert.ok(authSrc.includes("'settings', 'roles'") && authSrc.includes('state.rolesCache'), 'auth.js must preload and listen to settings/roles');
-console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode & dynamic roles checks passed (v3.24.0)');
+// v3.24.1 Mobile & PC Friendly Permissions GUI (Single Role Focus switches + Enhanced Sticky Matrix + Unsaved Badge)
+assert.ok(
+    indexHtml.includes('id="perm-view-toggle"') &&
+    indexHtml.includes('id="perm-focus-panel"') &&
+    indexHtml.includes('id="perm-unsaved-badge"') &&
+    cssSrc.includes('.perm-switch-track') &&
+    cssSrc.includes('.perm-matrix-table tbody td.sticky') &&
+    uiSrc.includes('export function setPermissionsViewMode(') &&
+    uiSrc.includes('export function clearPermissionsDirtyState(') &&
+    uiSrc.includes('perm-focus-copy-btn'),
+    'Permissions GUI must provide Single Role Focus toggle switches, Copy From, sticky matrix, and unsaved indicator'
+);
+console.log('✓ ALL unit, RBAC, security, voucher, Flow C, Tier 1–3, QR, glassy modal, dark mode, dynamic roles & mobile/PC permissions GUI checks passed (v3.24.1)');
